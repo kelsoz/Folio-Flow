@@ -40,7 +40,7 @@ Screenshots show the running application. Sample document content and trademarks
 
 ## Features
 
-- **Reading and navigation:** Continuous scrolling, 10%–800% zoom, fit width or page, outline and thumbnail navigation, document links, and web and email links.
+- **Reading and navigation:** Continuous scrolling, 10%–800% zoom, fit width or page, outline and thumbnail navigation, document links, and web and email links. F5 starts a fullscreen presentation from page one; Shift+F5 starts from the current reader page or focused organizer page; Esc restores the prior window and reading layout.
 - **Search and selection:** Search as you type with highlighted matches, ignoring case and accents and handling phrases across lines and hyphenated words. Drag to select, double-click for a word, triple-click for a line, or copy all text.
 - **Page editing:** Reorder, rotate, delete, and insert pages with undo/redo. Reordering reuses thumbnails, rotation refreshes changed pages, and deletion retains surviving caches.
 - **Drop to insert:** Drop an image or PDF into the sidebar or organizer at the pointer position. PDFs insert all pages; one file is accepted per drop. Preview the position while hovering, commit on release.
@@ -115,7 +115,7 @@ cargo test
 
 Cross-packaging requires [cargo-xwin](https://github.com/rust-cross/cargo-xwin) and [NSIS](https://nsis.sourceforge.io), producing both a portable package and an installer. The installer is defined in `installer/folio.nsi`; set `PUBLISHER` to specify its publisher. After editing `assets/icon/folio.svg`, run `cargo run --example make-icon` to regenerate icons and installer artwork.
 
-Further reference: [user guide (Chinese)](docs/USAGE.zh-CN.md) and [development notes (Chinese)](docs/DEVELOPMENT.md).
+Further reference: [user guide (Chinese)](docs/USAGE.zh-CN.md), [development notes (Chinese)](docs/DEVELOPMENT.md), and the [2026-11-29 refactor report](docs/REFACTOR_REPORT.md).
 
 ## Rendering and interaction architecture
 
@@ -142,6 +142,7 @@ folio --bench book.pdf
 | Path | Responsibility |
 |---|---|
 | `src/main.rs`, `src/app.rs` | Command line, application state, messages, and updates |
+| `src/app/presentation.rs`, `navigation.rs`, `file_dialog.rs`, `native_window.rs` | Presentation sessions, navigation targets, file workflows, and native window handling |
 | `src/graphics.rs`, `src/trace.rs`, `src/bench.rs` | Graphics backend, diagnostics, and benchmarks |
 | `src/engine/` | PDFium worker, text, links, Markdown, tables, images, and printing |
 | `src/motion.rs` | Springs, tweens, and shared motion state |

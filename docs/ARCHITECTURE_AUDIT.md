@@ -4,8 +4,8 @@
 - 基线：`feature/fullscreen-presentation` 的 `550a5edfd05ea57031a622e7b325185a4b8f54e7`
 - 重构分支：`refactor/architecture-20261129`
 - 范围：Rust + Iced 正式应用；不含 Rune/WebView 实验
-- 性质：重构前静态审计、基线构建、自动测试、快照、原生探针和性能采样
-- 生产代码状态：本阶段未修改
+- 性质：重构前静态审计、基线构建，以及阶段 8 的最终自动测试、快照、原生探针、性能采样和差异复审
+- 生产代码状态：阶段 0 基线未修改；阶段 1–8 已形成本地候选，阶段 8 修复提交为 `1d37ab4`
 
 ## 1. 可重现基线
 
@@ -233,7 +233,7 @@ baseline 便携包位于 `../TEMP/refactor-20261129/run-550a5ed-01/baseline-550a
 
 - 证据：`SaveAs` 只为弹窗捕获当前文档路径/文件名，结果消息只有 `SaveTo(PathBuf)`；`SaveTo` 仅检查当前有文档且不 busy（`src/app.rs:2132-2177`）。同文件 `DialogDestination` 则携带 doc ID 和 serial 并校验（`src/app.rs:2340-2378`）。
 - 影响：文件选择期间若切换文档，迟到的路径可能被用于当前文档；存在错存风险。worker 还用 `dest != self.info.path` 的字面比较决定是否走同路径替换（`src/engine/worker.rs:782-795`），路径别名可能绕过同源重开路径。
-- 处置：阶段 1 加“旧 SaveTo 晚到”保护测试；阶段 5 验证后加文档/请求令牌和规范化路径判断。未在本阶段擅自修复。
+- 处置：阶段 1 加“旧 SaveTo 晚到”保护测试；阶段 5 增加文档/dialog serial 与 canonical `same_file` 判断；阶段 8 修正同文件/不同目标分支并补 Windows 路径别名回归。当前未再发现可复现的错存路径。
 
 ### P1：扩展与维护瓶颈
 
@@ -253,19 +253,19 @@ baseline 便携包位于 `../TEMP/refactor-20261129/run-550a5ed-01/baseline-550a
 
 - 证据：`App.order`、`edits.current().order`、`viewer_order` 分别代表预览、期望和实载顺序（`src/app.rs:481-484`）；映射在 `1085-1098`，编辑完成在 `2793-2802` 对齐。现有拖拽/链式编辑测试位于 `src/app.rs:4791`、`4846`、`4900`。
 - 影响：source 身份在重排、删除、撤销和导航间容易被 slot 混淆；当前阅读页缺少统一会话查询入口。
-- 处置：阶段 3 复用 `Viewer::current_page()` 和现有映射，明确唯一阅读页查询路径与导航请求；不重写成熟文档核心。
+- 处置：阶段 3 已复用 `Viewer::current_page()` 和现有映射，建立唯一阅读页查询路径与显式导航请求；没有重写成熟文档核心。当前规则见 `docs/ARCHITECTURE.md` 第 2–4 节。
 
 #### P1-4（疑似，现有测试部分保护）busy/pending 编辑状态依赖无任务 ID 的完成事件
 
 - 证据：`pending_edit_previous/animation/focus/selection` 与 `document_busy` 分散在 `src/app.rs:511-518`；`Event::Edited`、`Imported`、`Progress`、`Exported`、`Extracted`、`Compacted`、`Printed`、`JobFailed` 不都携带文档/请求 ID（`src/engine/mod.rs:119-196`）；处理集中在 `src/app.rs:2753-3047`。失败回滚已有测试 `src/app.rs:4423`。
 - 影响：串行 worker 和 UI busy 规则是当前安全网；晚到结果、重试或换文档时的归属需要显式验证。
-- 处置：阶段 1 补旧文档事件；阶段 5 按流程列出 busy/快照/结果标识，先证明状态等价再最小修复。
+- 处置：阶段 1 补旧文档事件；阶段 5 已实现请求族/kind 与当前 owner 匹配，`PendingJob` 保存请求、文档、kind 与路径；未知或过期结果不再推进新任务。阶段 8 最终复审另修复栅格导出完成事件的 kind 匹配。
 
 #### P1-5（疑似）`Opened` 没有打开请求令牌
 
 - 证据：`Event::Opened(Arc<DocInfo>)` 无请求 ID（`src/engine/mod.rs:120-136`）；接收方无条件 `opening = None` 并替换当前 Viewer（`src/app.rs:2687-2751`）。
 - 影响：单 worker 串行降低概率，但快速连续打开时，旧打开结果可能短暂成为当前 UI 文档。
-- 处置：阶段 1 增加可注入的晚到事件测试；阶段 5 若复现，再加最小打开令牌。当前仅记录，不预先改协议。
+- 处置：阶段 1 增加可注入的晚到事件测试；阶段 5 已加入打开请求令牌与当前 owner 校验，旧 `Opened` 不能替换新文档；Save/SaveAs/SaveTo 与关闭/切换在打开期间也被明确拦截，见阶段 8 回归测试。
 
 ### P2：明显重复或结构不合理
 
@@ -279,7 +279,7 @@ baseline 便携包位于 `../TEMP/refactor-20261129/run-550a5ed-01/baseline-550a
 
 - 证据：`tool`、`window_tool`、`operation` 分别组装相同尺寸、样式、hover_area 和 tooltip（`src/ui/chrome.rs:489-624`）。
 - 影响：相同视觉语义的按钮状态调整需要多点修改。
-- 处置：阶段 6 选取一组真实共享控件，先替换两个调用方并比较快照，再扩展。
+- 处置：阶段 6 已将 `chrome::tool` 与 `window_tool` 收敛到 `icon_tool`，保留各自颜色与消息语义，并用 v038/dialog 快照核对；动画 frame 判断提取为 `needs_animation_frames`，调度时序未改。
 
 ### P3：局部可读性与 API 一致性
 
@@ -309,8 +309,19 @@ baseline 便携包位于 `../TEMP/refactor-20261129/run-550a5ed-01/baseline-550a
 - 未单独记录实际 wgpu adapter；不能把 DX12 设置等同于实际 adapter 证据。
 - 未测空闲 CPU/GPU、显存、多显示器、最大化/还原的系统级还原、macOS 和物理触控板手感。
 - 混排样本覆盖 0° 横竖页，不覆盖非零 CropBox、UserUnit、MediaBox 异常和 90°/180°/270° 旋转；阶段 7 用已知几何真值补测。
-- SaveTo 令牌、Opened 令牌和无 ID 完成事件目前是疑似风险，未在生产代码中修复。
+- SaveTo 令牌、Opened 令牌和无 ID 完成事件已在阶段 5 按请求/文档/路径/家族修复；阶段 8 另修复打开期间保存与栅格导出完成归属，相关回归用例见 `docs/REGRESSION_BASELINE.md`。
 - 阶段 5 后续：上述打开/作业/编辑归属风险已按 request ID 与文档/路径/家族修复；保存失败、内容链和原子发布已有回归用例，详见 `docs/ARCHITECTURE.md` 第 6 节。
 - 放映中 Tab 是已复现的产品行为差异，未修复。
 - 阶段 6 后续：`chrome::tool` 与 `window_tool` 已收敛到 `icon_tool`，保留各自颜色与消息语义；动画 frame 判断提取为 `needs_animation_frames`，调度时序未改。缺少测量依据，仍保留放映翻页的双 `sync()` 和 Reader 独立滚轮运动。详见 `docs/ARCHITECTURE.md` 第 7 节。
 - 阶段 7 后续：增加五页确定性几何 fixture 和标注准备文档；验证 CropBox、四向旋转、混合页尺寸、严格页命中、source 覆盖层与零新增瓦片，但没有实现标注 UI、存储或生产绘制入口。详见 `docs/ANNOTATION_READINESS.md`。
+
+## 8. 阶段 8 最终复审结论
+
+- 自动检查：`cargo fmt --check`、235 项测试、Clippy `-D warnings`、`git diff --check`、Debug 构建和独立 Release 包全部退出码 0。Clippy 仅有文件系统 incremental hard-link 警告。
+- 最终修复：栅格 `Exported` 的 busy 泄漏、打开期间保存/关闭/切换、Save As 同文件分支与路径别名。三项均有先失败后通过的回归测试，修复集中在 `1d37ab4`。
+- 独立静态复审：未发现新增阻断回归。遗留中等风险为同文件发布成功后两条重载路径均失败时可能保留空占位文档；该路径来自基线，现有测试只覆盖单次发布/重载失败，未注入双重失败。最终报告首页将其列为待处理风险，不在本次候选中宣称已覆盖。
+- 快照：v037 4、v038 30、dialog 32，共 66 张。跨进程字面比较 17/66 一致；其余 49 张差异全部限于临时 fixture 文件名中的 PID，遮蔽该标签后 66/66 逐像素一致，没有发现布局或绘制回归。
+- 原生探针：普通样本与混合几何各 9/9 帧逐像素一致，覆盖 F5、光标移动/空闲画面、Tab、Esc、Shift+F5、Right 与窗口还原。最终环境无法使用桌面 `BitBlt`，改用 `PrintWindow` 和窗口消息；全局光标可见性标志不能作为最终断言，保留初步真实输入探针的观察。
+- 性能：最终 30 次交替运行与数值表见 `docs/REFACTOR_REPORT.md`。这些是温缓存/混合缓存数据，不替代冷启动、空闲 CPU/GPU、显存、多显示器和触控板实测。
+
+最终候选指纹、证据目录、已知差异和用户验收表统一见 `docs/REFACTOR_REPORT.md`。本审计没有把待产品判定的 Tab 行为或既有输入边界混入重构修复。

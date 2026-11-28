@@ -112,7 +112,7 @@ cargo test --locked ui::viewer::tests:: -- --nocapture
 | 不能据此宣称 | 创建后可编辑外观、保存/重开保留、跨阅读器兼容、页面导入/提取/压缩保留、矢量打印、签名/表单安全、扁平化输出 |
 | 已确认限制 | 该 crate 的 `page/flatten.rs` 当前为 `unimplemented!()`；本轮不引入其他 PDF 编辑库，也不决定标注存储格式 |
 
-运行库版本和哈希必须与候选包一起复核；仅锁定 Rust crate 版本不足以固定实际加载的 `pdfium.dll`。
+运行库版本和哈希必须与候选包一起复核；仅锁定 Rust crate 版本不足以固定实际加载的 `pdfium.dll`。阶段 8 候选包中的 `pdfium.dll` 仍为上表哈希；最终 EXE 指纹、自动化结果和未验证范围见 `docs/REFACTOR_REPORT.md`。
 
 ## 6. 撤销、删除与输出影响
 

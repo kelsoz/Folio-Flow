@@ -14,6 +14,7 @@
 - 阶段 5 补充：打开/编辑/导入/作业 request 归属、错误家族与旧文件选择器隔离；内容链、原子发布和保存失败恢复。
 - 阶段 6 补充：工具栏共享控件的点击与布局、悬停/弹窗动画的中间和最终帧、局部动画帧需求、空闲停止以及重复 sync 的 Wanted 稳定性。
 - 阶段 7 补充：CropBox 与 0/90/180/270° 的绝对坐标、严格页命中与最近页文字选择分离、source 重排、缩放/滚动/DPI/放映 resize 对齐，以及覆盖层移动不新增瓦片。fixture 与完整边界见 `docs/ANNOTATION_READINESS.md`。
+- 阶段 8 补充：栅格导出完成会清除自己的 busy；文档打开期间关闭/切换/保存被阻止；同文件 Save As 路径别名在 Windows 上先重开文档再原子发布；32 个 dialog 快照恢复生成。最终 235 项测试与对照证据见 `docs/REFACTOR_REPORT.md`。
 
 ## 已知差异与待定行为
 
@@ -41,11 +42,22 @@
 
 修复前失败日志：`stage-5/pre-fix-stale-events.log`。单 PDFium worker、编辑/作业优先级和既有阅读/偏好格式未改变。
 
+## 阶段 8 最终复审修复
+
+| 项目 | 失败原因 | 当前保护 |
+|---|---|---|
+| 栅格导出后永久 busy | worker 发送 `Event::Exported`，App 只接受 `JobKind::Export`，未清除 `JobKind::Raster` | `raster_export_completion_clears_its_pending_job`；request + path + 来源文档匹配后清除 |
+| 打开新文档期间保存/关闭 | `Save`、`SaveAs`、`SaveTo` 与 leave 流程未检查 `opening`，可能落到旧 PDF 或留下过期 leave 状态 | `saves_are_blocked_while_another_document_is_opening`；原字节、dirty 编辑与历史保留 |
+| Save As 同文件分支反转 | `same_file` 判断保留了旧分支方向，导致同路径 rename 撞上仍打开的 PDF | `save_as_to_the_current_path_alias_replaces_the_open_document`；不同目标副本、同文件重开发布 |
+
+生产修复提交为 `1d37ab4`。最终自动测试 235/235，快照、原生页面/窗口和性能对照见 `docs/REFACTOR_REPORT.md`。
+
 ## 复现材料
 
 证据根目录：`..\TEMP\refactor-20261129\run-550a5ed-01\`。
 
 - `presentation_probe.py`：原生 F5、Tab、Esc、Shift+F5 探针；使用隔离 APPDATA。
+- `stage-8/presentation_probe_{baseline_,}final.py`、`stage-8/mixed_geometry_probe_{baseline_,}final.py`：最终基线与候选探针；桌面 `BitBlt` 不可用时使用 `PrintWindow`，输入使用窗口消息。两组各 9/9 帧逐像素一致；光标全局可见性在该环境下不可作为最终断言。
 - `input_probe.py`：原生查找框与导出弹窗 Tab / Esc 探针。
 - `input-probe/probe.json` 与 `input-probe/*.png`：本次输入探针结果。
 - `presentation/probe.json` 与 `presentation/05-tab-during-presentation.png`：放映 Tab 结果。

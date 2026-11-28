@@ -40,7 +40,7 @@ Folio Flow 是一款基于 Rust 的 Windows PDF 阅读与页面编辑工具。�
 
 ## 功能
 
-- **阅读与导航：** 连续滚动、10%–800% 缩放、适合宽度或整页、书签与页面缩略图、文档内链接及网页和邮件链接。
+- **阅读与导航：** 连续滚动、10%–800% 缩放、适合宽度或整页、书签与页面缩略图、文档内链接及网页和邮件链接。F5 从首页全屏放映，Shift+F5 从当前阅读页或编排焦点页开始，Esc 恢复原窗口与阅读布局。
 - **搜索与复制：** 输入即搜索并高亮匹配，忽略大小写与重音，支持跨行词组和断词；拖动选择、双击选词、三击选行及复制全文。
 - **页面编辑：** 排序、旋转、删除、插页，支持撤销重做。排序复用缩略图，旋转仅刷新变化页，删除保留幸存页缓存。
 - **拖放插入：** 图片或 PDF 拖入导航栏、页面编排视图，按光标位置插入；PDF 插入全部页面，每次拖入一个文件。悬停预览位置，松手提交编辑。
@@ -85,6 +85,8 @@ Markdown 导出支持标题、段落、列表、粗斜体、代码与有线表�
 | 阅读视图：适合宽度 / 整页 | Ctrl+1 / Ctrl+2 |
 | 编排视图：返回阅读 / 页面编排 | Ctrl+1 / Ctrl+2 |
 | 切换侧栏 | Ctrl+B |
+| 从首页 / 当前页全屏放映 | F5 / Shift+F5 |
+| 退出放映 | Esc |
 | 沉浸模式 / 恢复工具栏 | Tab |
 | 滚动 | 滚轮、方向键、PgUp / PgDn、空格、Home / End |
 
@@ -116,7 +118,7 @@ cargo test
 
 交叉打包需要 [cargo-xwin](https://github.com/rust-cross/cargo-xwin) 和 [NSIS](https://nsis.sourceforge.io)，输出便携包及安装器。安装器定义在 `installer/folio.nsi`，可设置 `PUBLISHER` 指定发布者。修改 `assets/icon/folio.svg` 后，运行 `cargo run --example make-icon` 重新生成图标与安装器素材。
 
-更多内容见 [使用说明](docs/USAGE.zh-CN.md) 与 [开发说明](docs/DEVELOPMENT.md)。
+更多内容见 [使用说明](docs/USAGE.zh-CN.md)、[开发说明](docs/DEVELOPMENT.md) 与 [本次重构报告](docs/REFACTOR_REPORT.md)。
 
 ## 渲染与交互架构
 
@@ -143,6 +145,7 @@ folio --bench book.pdf
 | 路径 | 职责 |
 |---|---|
 | `src/main.rs`、`src/app.rs` | 命令行、应用状态、消息与更新 |
+| `src/app/presentation.rs`、`navigation.rs`、`file_dialog.rs`、`native_window.rs` | 放映会话、导航目标、文件流程与原生窗口处理 |
 | `src/graphics.rs`、`src/trace.rs`、`src/bench.rs` | 图形后端、诊断与性能测量 |
 | `src/engine/` | PDFium 工作线程、文字、链接、Markdown、表格、图片与打印 |
 | `src/motion.rs` | 弹簧、补间与共享动效状态 |

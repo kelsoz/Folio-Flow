@@ -4,7 +4,7 @@
 - 基线：`550a5edfd05ea57031a622e7b325185a4b8f54e7`
 - 重构分支：`refactor/architecture-20261129`
 - 范围：正式 Rust + Iced 应用；不含 Rune/WebView 实验
-- 当前进度：阶段 0–7；阶段 8 候选验收尚未完成
+- 当前进度：阶段 0–8 已完成；本地候选包已生成，用户实机验收与最终指导方复审记录见 `docs/REFACTOR_REPORT.md`
 
 ## 1. 模块边界
 
@@ -113,9 +113,11 @@ Engine 为打开、编辑、导入和非估算作业生成单调递增 request I
 | 打印 | `App.pending_print: (request, doc)` | 独立于编辑/文件作业，不把打印设为 document-busy；系统选择器结果另带文档和 dialog serial |
 | 栅格估算 | `dialog.estimate_revision` | 文档 ID + revision；只有当前 PDF 格式估算使用该通道 |
 
-`document_busy()` 只由 pending edit/job 派生，不再维护可分离的布尔值和多个 `pending_edit_*` 字段。编辑失败恢复 `PendingEdit.previous`；保存失败只清当前作业，编辑历史与文档保持可重试。原路径压缩的中间 `Saved` 更新已保存基线，但保留 Compact 所有者直到 `Compacted`。
+`document_busy()` 只由 pending edit/job 派生，不再维护可分离的布尔值和多个 `pending_edit_*` 字段。文档打开期间另由 `App.opening` 显式阻止关闭、切换、保存和另存，避免请求落到旧文档或留下过期离开状态。编辑失败恢复 `PendingEdit.previous`；保存失败只清当前作业，编辑历史与文档保持可重试。原路径压缩的中间 `Saved` 更新已保存基线，但保留 Compact 所有者直到 `Compacted`。
 
-文件输出统一先在目标同目录创建隐藏临时文件，写入、flush、`sync_all` 后再 rename 发布；失败清理临时文件。Markdown、提取、压缩、纯图 PDF 和保存均沿用它，原路径/符号链接同文件检查先比较字面路径，再比较 canonical 路径。阅读记录与主题/记忆开关仍使用原 JSON 路径和格式。
+`Event::Exported` 只接受当前 Markdown 或栅格导出所有者；request、目标路径和来源文档必须匹配，栅格导出完成后也会清除 `PendingJob`，不会把应用永久留在 busy。
+
+文件输出统一先在目标同目录创建隐藏临时文件，写入、flush、`sync_all` 后再 rename 发布；失败清理临时文件。Markdown、提取、压缩、纯图 PDF 和保存均沿用它，原路径/符号链接同文件检查先比较字面路径，再比较 canonical 路径。另存到不同目标使用原子副本语义并更新 `DocInfo.path`；同一文件（含 `alias/../saved.pdf` 这类路径别名）先关闭/重开 PDFium 文档，再发布临时文件，避免 Windows 文件占用。阅读记录与主题/记忆开关仍使用原 JSON 路径和格式。
 
 编辑完成后，Viewer 以新文档 ID 重键高清瓦片和文字；重排复用未变化 source 的缩略图，旋转刷新变化页，删除/导入保留幸存页缓存。阶段 5 未删除调用链代码，也没有在缺少大批量删除测量时改 `EditState::delete_slots`。
 
@@ -137,7 +139,7 @@ Engine 为打开、编辑、导入和非估算作业生成单调递增 request I
 
 `App` 是唯一的 `window::frames().map(Animate)` 订阅者。阶段 6 只把原内联判断提取为 `needs_animation_frames(now)`，没有改变订阅时序。放映翻页仍先 `sync()`，普通 `update` 再 `sync()`；`last_wanted` 对相同文档和完整 Wanted（含 received）去重。新增回归确认重复 sync 不改变请求，但没有删除该次计算：缺少单次输入的同步次数、want 次数和 PDFium 产出对照，保留现有调度。
 
-A/B 只临时改动公共控件半径和弹窗动画时长，用于验证共享调用点与快照，随后恢复，不属于最终视觉调整。悬停态工具栏半径 6→16 时 18/18 快照变化，恢复后 18/18 一致；弹窗时长 200→400 ms 时 200 ms 末帧断言观察到 0.5，恢复后通过。亮暗、悬停/禁用、窄宽工具栏快照和阶段 6 日志位于 `../TEMP/refactor-20261129/run-550a5ed-01/stage-6/`；原生手感与 GPU 差异留待阶段 8。
+A/B 只临时改动公共控件半径和弹窗动画时长，用于验证共享调用点与快照，随后恢复，不属于最终视觉调整。悬停态工具栏半径 6→16 时 18/18 快照变化，恢复后 18/18 一致；弹窗时长 200→400 ms 时 200 ms 末帧断言观察到 0.5，恢复后通过。亮暗、悬停/禁用、窄宽工具栏快照和阶段 6 日志位于 `../TEMP/refactor-20261129/run-550a5ed-01/stage-6/`；阶段 8 的最终对照、原生页面/窗口几何和环境限制见 `docs/REFACTOR_REPORT.md`，真实 GPU 手感仍由用户实机验收。
 
 ## 8. 已保护与待判定行为
 
@@ -161,6 +163,7 @@ A/B 只临时改动公共控件半径和弹窗动画时长，用于验证共享�
 - 放映中无修饰 Tab 仍可切换 `immersive`，等待产品判定。
 - 弹窗 Esc 在 Ignored 状态下可能被两条键盘路径消费；Organizer / Sidebar 失焦不取消拖动。
 - 删除当前阅读页后回到第一个幸存 source；undo 后仍停留该页。
+- 同文件发布成功后若从目标文件和恢复字节重载都失败，worker 可能保留空占位文档；这是基线遗留风险，现有失败测试未注入该双重失败。再次保存前应重新打开文档，后续修复需独立提交。
 
 详见 `docs/INPUT_DISPATCH.md`、`docs/REGRESSION_BASELINE.md`、`docs/ARCHITECTURE_AUDIT.md` 与 `docs/ANNOTATION_READINESS.md`。
 
@@ -176,4 +179,4 @@ A/B 只临时改动公共控件半径和弹窗动画时长，用于验证共享�
 | 5 编辑与后台任务 | 完成 | 请求归属、合并待处理状态、失败路径与原子文件发布 |
 | 6 公共 UI 与动画 | 完成 | 共享图标控件、动画所有者表、帧需求判断、末帧/重复 sync 保护与 A/B 记录 |
 | 7 标注准备 | 完成 | `docs/ANNOTATION_READINESS.md`、`geometry.pdf`、绝对坐标/严格命中/source 覆盖层/零新增渲染测试 |
-| 8 候选交付 | 待开始 | Release 候选包、`docs/REFACTOR_REPORT.md`、用户实测与最终复审 |
+| 8 候选交付 | 完成 | Release 候选包、`docs/REFACTOR_REPORT.md`、235 项自动测试、快照/原生/性能对照、用户实测清单与最终复审 |

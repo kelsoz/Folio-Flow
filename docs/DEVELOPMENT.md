@@ -9,14 +9,43 @@ Rust 工具链由 `rust-toolchain.toml` 指定。Windows 构建脚本使用 Powe
 ```powershell
 pwsh -File scripts/fetch-pdfium.ps1
 cargo fmt --check
-cargo test -- --test-threads=1
-cargo clippy --all-targets -- -D warnings
+cargo test --locked -- --test-threads=1
+cargo clippy --locked --all-targets -- -D warnings
+git diff --check
 pwsh -File scripts/build-windows.ps1
 ```
 
 最终程序始终为 `dist/Folio Flow/Folio Flow.exe`。Cargo 内部保留 `folio` 目标名称，统一构建脚本负责输出命名、许可证、PDFium 运行库、构建信息和独立运行检查。程序名称中的空格通过独立参数传递验证。运行中的旧实例不会被脚本自动结束。
 
 Linux/WSL 跨编译入口保留为 `scripts/package-windows.sh`；安装器定义在 `installer/folio.nsi`，两者也使用 Folio Flow 的交付命名。
+
+## 重构验证入口
+
+阶段 0–8 的基线、候选指纹、提交索引、性能与截图对照、失败/未验证项和用户验收表集中在 `docs/REFACTOR_REPORT.md`。架构与状态所有者见 `docs/ARCHITECTURE.md`，输入消费见 `docs/INPUT_DISPATCH.md`，标注几何边界见 `docs/ANNOTATION_READINESS.md`，基线刻意保留的行为见 `docs/REGRESSION_BASELINE.md`。
+
+快照默认不生成图片；必须显式开启对应开关：
+
+```powershell
+$env:FOLIO_V037_SNAPSHOTS = '1'
+cargo test --locked v037_visual_snapshots_when_requested -- --test-threads=1
+$env:FOLIO_V038_SNAPSHOTS = '1'
+cargo test --locked v038_transition_snapshots_when_requested -- --test-threads=1
+$env:FOLIO_DIALOG_SNAPSHOTS = '1'
+$env:FOLIO_SNAPSHOT_DIRECTORY = '..\TEMP\refactor-20261129\run-550a5ed-01\stage-8\snapshots-final\dialogs'
+cargo test --locked shared_dialog_layouts_keep_cancel_reachable -- --test-threads=1
+```
+
+v037/v038 输出到 `target/v037-reviewed/<pid>/` 与 `target/v038-reviewed/<pid>/`，文件名带 `-tiny-skia.png`。测试临时 PDF 名含进程 PID；跨进程比较时只能忽略文件名标签区域，不能把该差异当作 UI 回归。若在同一 PowerShell 会话继续跑普通测试，完成后用 `Remove-Item Env:FOLIO_V037_SNAPSHOTS, Env:FOLIO_V038_SNAPSHOTS, Env:FOLIO_DIALOG_SNAPSHOTS, Env:FOLIO_SNAPSHOT_DIRECTORY` 清除这些开关。
+
+Release 包的性能诊断使用同一 PDFium、同一 PDF 副本和隔离 `APPDATA`：
+
+```powershell
+& '.\Folio Flow.exe' --bench '.\sample.pdf'
+$env:FOLIO_TRACE = '.\scroll.trace'
+& '.\Folio Flow.exe' '.\sample.pdf' --sidebar hidden --size 1360x870 --scroll-test 1500 --light
+```
+
+这些是温缓存/混合缓存观察，不是严格冷启动或空闲 CPU/GPU 测量。详细限制与最终数值见 `docs/REFACTOR_REPORT.md`。
 
 ## GitHub 云端构建
 

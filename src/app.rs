@@ -745,6 +745,22 @@ impl App {
         }
     }
 
+    fn needs_animation_frames(&self, now: Instant) -> bool {
+        self.dialog_motion.is_active(now)
+            || self.motion.is_active(now)
+            || self.viewer.scrolling()
+            || self.sidebar.scrolling()
+            || self.organizer.scrolling()
+            || self.view_transition.is_some()
+            || self.toolbar_hover_amount.is_active(now)
+            || self.sidebar_animating
+            || self.organizer_animating
+            || self
+                .edit_animation
+                .as_ref()
+                .is_some_and(|animation| animation.is_active(now))
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             keyboard::listen().map(Message::Key),
@@ -786,21 +802,7 @@ impl App {
                 _ => None,
             }));
         }
-        let now = Instant::now();
-        if self.dialog_motion.is_active(now)
-            || self.motion.is_active(now)
-            || self.viewer.scrolling()
-            || self.sidebar.scrolling()
-            || self.organizer.scrolling()
-            || self.view_transition.is_some()
-            || self.toolbar_hover_amount.is_active(now)
-            || self.sidebar_animating
-            || self.organizer_animating
-            || self
-                .edit_animation
-                .as_ref()
-                .is_some_and(|animation| animation.is_active(now))
-        {
+        if self.needs_animation_frames(Instant::now()) {
             subscriptions.push(window::frames().map(Message::Animate));
         }
 
@@ -5265,6 +5267,85 @@ mod tests {
         assert_eq!(
             native_window::window_border_color(Palette::LIGHT),
             0x00cd_c9c9
+        );
+    }
+
+    #[test]
+    fn animation_frame_demand_ends_after_the_final_frame() {
+        let (mut app, _) = App::boot(Options::default());
+        let now = Instant::now();
+        assert!(!app.needs_animation_frames(now));
+
+        app.show_dialog(dialog::Kind::Settings);
+        let now = app.dialog_motion.started;
+        assert!(app.needs_animation_frames(now));
+        let _ = app.handle(Message::Animate(now));
+        assert!(app.needs_animation_frames(now + Duration::from_millis(199)));
+        let _ = app.handle(Message::Animate(now + Duration::from_millis(200)));
+        assert_eq!(app.dialog_motion.value, 1.0);
+        assert!(!app.needs_animation_frames(now + Duration::from_millis(200)));
+
+        let _ = app.handle(Message::ToolbarHover {
+            control: ToolbarControl::Open,
+            hovered: true,
+        });
+        let now = app.toolbar_hover_amount.started;
+        assert!(app.needs_animation_frames(now + Duration::from_millis(119)));
+        let _ = app.handle(Message::Animate(now + Duration::from_millis(120)));
+        assert_eq!(app.toolbar_hover(ToolbarControl::Open), 1.0);
+        assert!(
+            !app.toolbar_hover_amount
+                .is_active(now + Duration::from_millis(120))
+        );
+    }
+
+    #[test]
+    fn local_animation_flags_keep_frames_subscribed_until_cleared() {
+        let (mut app, _) = App::boot(Options::default());
+        let now = Instant::now();
+
+        app.sidebar_animating = true;
+        assert!(app.needs_animation_frames(now));
+        app.sidebar_animating = false;
+        assert!(!app.needs_animation_frames(now));
+
+        app.organizer_animating = true;
+        assert!(app.needs_animation_frames(now));
+        app.organizer_animating = false;
+        assert!(!app.needs_animation_frames(now));
+    }
+
+    #[test]
+    fn presentation_repeated_sync_keeps_the_wanted_request_stable() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| {
+            app.document().is_some() && app.viewer.is_complete()
+        });
+
+        let _ = app.start_presentation(false);
+        let _ = app.update(Message::Viewer(Interaction::PresentationStep(1)));
+        let before_sync = app.last_wanted.as_ref().map(|(_, wanted)| {
+            (
+                wanted.received,
+                wanted.tiles.clone(),
+                wanted.texts.clone(),
+                wanted.thumbnails.clone(),
+            )
+        });
+        app.sync();
+        assert_eq!(
+            app.last_wanted.as_ref().map(|(_, wanted)| {
+                (
+                    wanted.received,
+                    wanted.tiles.clone(),
+                    wanted.texts.clone(),
+                    wanted.thumbnails.clone(),
+                )
+            }),
+            before_sync
         );
     }
 

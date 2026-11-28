@@ -4,7 +4,7 @@
 - 基线：`550a5edfd05ea57031a622e7b325185a4b8f54e7`
 - 重构分支：`refactor/architecture-20261129`
 - 范围：正式 Rust + Iced 应用；不含 Rune/WebView 实验
-- 当前进度：阶段 0–5；阶段 6–8 的公共 UI、标注准备和候选验收尚未完成
+- 当前进度：阶段 0–6；阶段 7 标注准备和阶段 8 候选验收尚未完成
 
 ## 1. 模块边界
 
@@ -119,9 +119,29 @@ Engine 为打开、编辑、导入和非估算作业生成单调递增 request I
 
 编辑完成后，Viewer 以新文档 ID 重键高清瓦片和文字；重排复用未变化 source 的缩略图，旋转刷新变化页，删除/导入保留幸存页缓存。阶段 5 未删除调用链代码，也没有在缺少大批量删除测量时改 `EditState::delete_slots`。
 
-## 7. 已保护与待判定行为
+## 7. 公共 UI 与动画所有权
 
-阶段 1–5 的测试覆盖：
+`ui/theme.rs` 拥有 Palette、共享尺寸和样式；`chrome::icon_tool` 合并了文档工具和窗口控制的图标按钮外观、hover 消息、动效样式与 tooltip。`tool` 与 `window_tool` 只保留各自的禁用/激活颜色和消息语义，宽版 `operation` 与 `ui::tool` 因几何或 hover 行为不同暂不合并。
+
+| 动画 / 状态 | 所有者 | 启动与重定向 | frame 请求与终值 |
+|---|---|---|---|
+| 工具栏悬停 | `App.toolbar_hover_control/amount` | `ToolbarHover` 进入时从 0 开始，切换控件时重置；离开重定向到 0，时长 120 ms | `needs_animation_frames`；`Animate` 写入终值并停止 |
+| 弹窗 | `App.dialog/dialog_motion` | `show_dialog` 以 0→1 启动，时长 200 ms；关闭重定向到 0，时长 160 ms | 同上；到 0 后清除 dialog |
+| 侧栏 / 查找 / 视图帘 | `App.motion` | `set_sidebar`、`set_find`、`switch_view` 重定向 Spring/Tween | 同上；Tween 最终帧先保持订阅，advance 后提交终值 |
+| 视图转场 | `App.view_transition` | 视图切换/编辑入口创建；导航或手动编辑可清理；`Animate` 推进 | 非空即请求 frame；advance 返回 false 时清除 |
+| 编辑动画 | `App.edit_animation` | 编辑完成时创建；内容就绪或时长结束后由 `settle_edit_animation` 清除 | active 时请求 frame；`Animate` 推进 |
+| 局部整理 / 侧栏动画 | `sidebar_animating`、`organizer_animating` | 对应 UI 入口置位，完成时清零 | 标志为 true 即请求 frame |
+| Reader / Sidebar / Organizer 滚动 | 各自 state 内的 WheelMotion | 物理滚轮/门控请求；`Wanted` 或视口变化只同步，不反向导航 | `scrolling()` 为 true 时请求 frame；`Animate` 推进并在需要时 sync |
+| 放映光标 / toast 计时 | `presentation::Session`、`App.toast` 等 | 鼠标移动和通知入口 | 独立 `time::every(Tick)`，不依赖 window frames |
+| 滚动性能探针 | `App.scroll_test` | 开发入口 | 独立 `window::frames().map(Frame)`，不属于动画订阅 |
+
+`App` 是唯一的 `window::frames().map(Animate)` 订阅者。阶段 6 只把原内联判断提取为 `needs_animation_frames(now)`，没有改变订阅时序。放映翻页仍先 `sync()`，普通 `update` 再 `sync()`；`last_wanted` 对相同文档和完整 Wanted（含 received）去重。新增回归确认重复 sync 不改变请求，但没有删除该次计算：缺少单次输入的同步次数、want 次数和 PDFium 产出对照，保留现有调度。
+
+A/B 只临时改动公共控件半径和弹窗动画时长，用于验证共享调用点与快照，随后恢复，不属于最终视觉调整。悬停态工具栏半径 6→16 时 18/18 快照变化，恢复后 18/18 一致；弹窗时长 200→400 ms 时 200 ms 末帧断言观察到 0.5，恢复后通过。亮暗、悬停/禁用、窄宽工具栏快照和阶段 6 日志位于 `../TEMP/refactor-20261129/run-550a5ed-01/stage-6/`；原生手感与 GPU 差异留待阶段 8。
+
+## 8. 已保护与待判定行为
+
+阶段 1–6 的测试覆盖：
 
 - 双页右页、手动缩放、Tab、F5/Shift+F5、End、Esc 与恢复。
 - 整理重排后多选但仅焦点起播；退出整理保留结束页。
@@ -133,6 +153,7 @@ Engine 为打开、编辑、导入和非估算作业生成单调递增 request I
 - 放映滚轮与中键单次消费、Reader 中键平移、侧栏滚轮单目标、拖出后 release 的基线提交行为。
 - 迟到打开/编辑/导入/作业结果、错误事件家族、旧文件选择结果不能接管新工作。
 - 重排/旋转/删除/导入后的搜索、提取、Markdown、压缩、原路径保存和另存内容链；保存失败保留原文件、编辑、历史和重试能力。
+- 工具栏图标控件合并后的点击、窄宽布局、独立悬停；弹窗与悬停动画的起始/中间/最终帧、空闲无 frame 需求、局部动画标志，以及重复 sync 的 Wanted 稳定性。
 
 已知差异不在本阶段修复：
 
@@ -142,7 +163,7 @@ Engine 为打开、编辑、导入和非估算作业生成单调递增 request I
 
 详见 `docs/INPUT_DISPATCH.md`、`docs/REGRESSION_BASELINE.md` 与 `docs/ARCHITECTURE_AUDIT.md`。
 
-## 8. 阶段索引
+## 9. 阶段索引
 
 | 阶段 | 状态 | 主要产物 |
 |---|---|---|
@@ -152,6 +173,6 @@ Engine 为打开、编辑、导入和非估算作业生成单调递增 request I
 | 3 页面身份与导航 | 完成 | 本文档、navigation 子模块、显式目标与观察保护测试 |
 | 4 上下文输入 | 完成 | `docs/INPUT_DISPATCH.md`、共享快捷键合并与输入消费测试 |
 | 5 编辑与后台任务 | 完成 | 请求归属、合并待处理状态、失败路径与原子文件发布 |
-| 6 公共 UI 与动画 | 待开始 | 共享控件、动画所有者与帧调度验证 |
+| 6 公共 UI 与动画 | 完成 | 共享图标控件、动画所有者表、帧需求判断、末帧/重复 sync 保护与 A/B 记录 |
 | 7 标注准备 | 待开始 | `docs/ANNOTATION_READINESS.md` 与几何验证 |
 | 8 候选交付 | 待开始 | Release 候选包、`docs/REFACTOR_REPORT.md`、用户实测与最终复审 |

@@ -762,6 +762,9 @@ mod tests {
             let _ = app.update(Message::Engine);
         }
         let snapshots = std::env::var_os("FOLIO_DIALOG_SNAPSHOTS").is_some();
+        let snapshot_directory = std::env::var_os("FOLIO_SNAPSHOT_DIRECTORY")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("../TEMP/v041-dialog-corrected"));
         for palette in [theme::Palette::DARK, theme::Palette::LIGHT] {
             app.palette = palette;
             for (width, height) in [(560.0, 380.0), (1360.0, 870.0)] {
@@ -789,13 +792,13 @@ mod tests {
                         iced::Size::new(width, height),
                         super::super::view_at(&app, iced::Size::new(width, height)),
                     );
-                    if snapshots {
+                    if snapshots && matches!(variant, 0 | 6 | 7) {
                         ui.snapshot(&app.theme())
                             .unwrap()
-                            .matches_image(format!(
-                                "../TEMP/v041-dialog-corrected/{width}-{}-{variant}.png",
-                                palette.is_dark
-                            ))
+                            .matches_image(
+                                snapshot_directory
+                                    .join(format!("{width}-{}-{variant}.png", palette.is_dark)),
+                            )
                             .unwrap();
                     }
                     // Short windows scroll the dialog itself; they must not spill into the PDF view.

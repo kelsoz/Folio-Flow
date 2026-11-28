@@ -237,7 +237,9 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         );
     }
 
-    if let Some(toast) = &app.toast {
+    if !app.presenting()
+        && let Some(toast) = &app.toast
+    {
         layers = layers.push(
             container(toast_view(palette, toast))
                 .width(Fill)

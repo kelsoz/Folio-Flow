@@ -123,6 +123,8 @@ pub struct Viewer {
     offsets: Vec<f64>,
     widest: f32,
     double_page: bool,
+    presenting: bool,
+    cursor_hidden: bool,
     reading_page: Option<u32>,
     zoom: f32,
     fit: Fit,
@@ -167,6 +169,8 @@ impl Default for Viewer {
             offsets: vec![0.0],
             widest: 1.0,
             double_page: false,
+            presenting: false,
+            cursor_hidden: false,
             reading_page: None,
             zoom: 1.0,
             fit: Fit::Width,
@@ -254,6 +258,19 @@ impl Viewer {
 
     pub fn is_double_page(&self) -> bool {
         self.double_page
+    }
+
+    pub fn set_presenting(&mut self, presenting: bool) {
+        self.presenting = presenting;
+    }
+
+    pub fn set_cursor_hidden(&mut self, hidden: bool) {
+        self.cursor_hidden = hidden;
+    }
+
+    #[cfg(test)]
+    pub fn is_presenting(&self) -> bool {
+        self.presenting
     }
 
     pub fn set_double_page(&mut self, double_page: bool) {
@@ -411,6 +428,13 @@ impl Viewer {
     }
 
     fn page_top(&self, page: u32) -> f64 {
+        if self.presenting {
+            let height = self.row_height(page) * self.ppp();
+            let slot = self.viewport.height as f64 + GAP as f64;
+            return (page / self.columns()) as f64 * slot
+                + (self.viewport.height as f64 - height).max(0.0) / 2.0;
+        }
+
         MARGIN as f64
             + self.offsets[page as usize] * self.ppp()
             + (page / self.columns()) as f64 * GAP as f64
@@ -422,11 +446,20 @@ impl Viewer {
         if pages == 0 {
             return 0.0;
         }
+        if self.presenting {
+            let rows = pages.div_ceil(self.columns());
+            return rows as f64 * self.viewport.height as f64
+                + rows.saturating_sub(1) as f64 * GAP as f64;
+        }
 
         self.page_top(pages - 1) + self.row_height(pages - 1) * self.ppp() + MARGIN as f64
     }
 
     fn content_width(&self) -> f64 {
+        if self.presenting {
+            return self.viewport.width as f64;
+        }
+
         (self.widest as f64 * self.ppp()
             + if self.double_page && self.page_count() > 1 {
                 GAP as f64
@@ -460,6 +493,10 @@ impl Viewer {
         if pages == 0 {
             return 0;
         }
+        if self.presenting {
+            let slot = (self.viewport.height + GAP).max(1.0) as f64;
+            return ((y / slot).floor() as u32).min(pages - 1);
+        }
 
         let columns = self.columns();
         let (mut low, mut high) = (0u32, pages.div_ceil(columns) - 1);
@@ -484,6 +521,10 @@ impl Viewer {
 
         if pages == 0 {
             return 0..0;
+        }
+        if self.presenting {
+            let page = self.page_at(top);
+            return page..page + 1;
         }
 
         let first = self.page_at(top);
@@ -657,6 +698,20 @@ impl Viewer {
         self.go_to(page, None);
     }
 
+    pub fn present_page(&mut self, page: u32) {
+        if self.page_count() == 0 {
+            return;
+        }
+        let page = page.min(self.page_count() - 1);
+        self.page_scroll = None;
+        self.wheel = None;
+        self.fit = Fit::Page;
+        if let Some(zoom) = self.fit_zoom(Fit::Page, page) {
+            self.apply_zoom(zoom, Some(Point::ORIGIN));
+        }
+        self.go_to_page(page);
+    }
+
     pub fn animate_to_page(&mut self, page: u32) {
         if self.page_count() == 0 {
             return;
@@ -706,8 +761,14 @@ impl Viewer {
         }
         let down = top.map_or(0.0, |top| top.clamp(0.0, self.size(page).height) as f64);
 
-        // Leave the gap above the page in view, so it reads as a page top.
-        self.scroll_y = self.page_top(page) + down * self.ppp() - GAP.min(MARGIN) as f64;
+        if self.presenting {
+            self.scroll_y = (page / self.columns()) as f64
+                * (self.viewport.height as f64 + GAP as f64)
+                + down * self.ppp();
+        } else {
+            // Leave the gap above the page in view, so it reads as a page top.
+            self.scroll_y = self.page_top(page) + down * self.ppp() - GAP.min(MARGIN) as f64;
+        }
         self.clamp();
     }
 
@@ -731,14 +792,23 @@ impl Viewer {
         }
 
         let first = !self.has_viewport();
+        let page = self.current_page();
 
         self.viewport = size;
 
-        if self.fit != Fit::Manual {
-            self.refit();
+        if self.presenting {
+            if self.fit != Fit::Manual
+                && let Some(zoom) = self.fit_zoom(self.fit, page)
+            {
+                self.apply_zoom(zoom, Some(Point::ORIGIN));
+            }
+            self.go_to_page(page);
+        } else {
+            if self.fit != Fit::Manual {
+                self.refit();
+            }
+            self.clamp();
         }
-
-        self.clamp();
 
         // A match found before the view had a size could not be shown.
         if first {
@@ -819,7 +889,7 @@ impl Viewer {
 
     // --- Zoom -------------------------------------------------------------
 
-    fn fit_zoom(&self, fit: Fit) -> Option<f32> {
+    fn fit_zoom(&self, fit: Fit, page: u32) -> Option<f32> {
         if self.viewport.width <= 0.0 || self.doc.is_none() {
             return None;
         }
@@ -829,14 +899,25 @@ impl Viewer {
         } else {
             0.0
         };
-        let width =
-            (self.viewport.width - 2.0 * MARGIN - SCROLLBAR_WIDTH - gap) / (self.widest * POINT);
+        let scrollbar = if self.presenting {
+            0.0
+        } else {
+            SCROLLBAR_WIDTH
+        };
+        let width = if self.presenting && fit == Fit::Page {
+            self.viewport.width / (self.size(page).width * POINT)
+        } else {
+            (self.viewport.width - 2.0 * MARGIN - scrollbar - gap) / (self.widest * POINT)
+        };
 
         match fit {
             Fit::Width => Some(width),
             Fit::Page => {
-                let height = (self.viewport.height - 2.0 * MARGIN)
-                    / (self.row_height(self.current_page()) as f32 * POINT);
+                let height = if self.presenting {
+                    self.viewport.height / (self.row_height(page) as f32 * POINT)
+                } else {
+                    (self.viewport.height - 2.0 * MARGIN) / (self.row_height(page) as f32 * POINT)
+                };
 
                 Some(width.min(height))
             }
@@ -846,7 +927,7 @@ impl Viewer {
 
     fn refit(&mut self) {
         // Anchor at the top edge so the reader's place is kept.
-        if let Some(zoom) = self.fit_zoom(self.fit) {
+        if let Some(zoom) = self.fit_zoom(self.fit, self.current_page()) {
             self.apply_zoom(zoom, Some(Point::ORIGIN));
         }
     }
@@ -1538,6 +1619,9 @@ impl Viewer {
 
     /// The scrollbar thumb in viewport space, when the content overflows.
     fn scrollbar(&self) -> Option<Rectangle> {
+        if self.presenting {
+            return None;
+        }
         let content = self.content_height();
         let view = self.viewport.height as f64;
 
@@ -1564,6 +1648,7 @@ impl Viewer {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Interaction {
     Resized(Size),
+    PresentationStep(i32),
     Scrolled {
         dx: f32,
         dy: f32,
@@ -1713,6 +1798,17 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 state.modifiers = *modifiers;
             }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if self.viewer.presenting => {
+                state.drag = Drag::None;
+                let dy = match *delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y * WHEEL_LINE,
+                    mouse::ScrollDelta::Pixels { y, .. } => y,
+                };
+                if dy != 0.0 {
+                    publish(Interaction::PresentationStep(if dy < 0.0 { 1 } else { -1 }));
+                }
+                shell.capture_event();
+            }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 if matches!(state.drag, Drag::Pan { .. }) {
                     shell.capture_event();
@@ -1740,6 +1836,16 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
 
                 shell.capture_event();
             }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle))
+                if self.viewer.presenting =>
+            {
+                state.drag = Drag::None;
+                state.last_click = None;
+                if self.viewer.page_count() > 0 {
+                    publish(Interaction::PresentationStep(1));
+                }
+                shell.capture_event();
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
                 if state.drag != Drag::None || self.viewer.page_count() == 0 {
                     return;
@@ -1750,6 +1856,12 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 state.drag = Drag::Pan { last: position };
                 state.last_click = None;
                 publish(Interaction::Panned { dx: 0.0, dy: 0.0 });
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle))
+                if self.viewer.presenting =>
+            {
+                state.drag = Drag::None;
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle))
@@ -1863,6 +1975,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
         _viewport: &Rectangle,
         _renderer: &iced::Renderer,
     ) -> mouse::Interaction {
+        if self.viewer.cursor_hidden {
+            return mouse::Interaction::Hidden;
+        }
         let state = tree.state.downcast_ref::<State>();
         let bounds = layout.bounds();
 
@@ -2202,6 +2317,45 @@ pub(crate) mod tests {
                 assert!((reopened.zoom - original.zoom).abs() < 0.001);
             }
         }
+    }
+
+    #[test]
+    fn presentation_wheel_and_middle_click_step_without_scrolling() {
+        let mut viewer = viewer(5);
+        viewer.set_presenting(true);
+        viewer.present_page(2);
+        let mut simulator = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            Size::new(800.0, 600.0),
+            view(&viewer, Palette::DARK, None, |interaction| interaction),
+        );
+        simulator.point_at(Point::new(300.0, 200.0));
+        simulator.simulate([
+            Event::Keyboard(keyboard::Event::ModifiersChanged(
+                keyboard::Modifiers::COMMAND,
+            )),
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: ScrollDelta::Lines { x: 0.0, y: -1.0 },
+            }),
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: ScrollDelta::Pixels { x: 0.0, y: 56.0 },
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(Button::Middle)),
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(500.0, 400.0),
+            }),
+            Event::Mouse(mouse::Event::ButtonReleased(Button::Middle)),
+        ]);
+
+        let messages: Vec<Interaction> = simulator.into_messages().collect();
+        assert_eq!(
+            messages,
+            [
+                Interaction::PresentationStep(1),
+                Interaction::PresentationStep(-1),
+                Interaction::PresentationStep(1),
+            ]
+        );
     }
 
     #[test]
@@ -3237,6 +3391,81 @@ pub(crate) mod tests {
         let right = on_screen(&viewer, 0, 540.0, 30.0).x;
 
         assert!(left >= 0.0 && right <= 800.0, "{left}..{right}");
+    }
+
+    #[test]
+    fn presentation_fits_each_page_and_hides_the_scrollbar() {
+        let mut viewer = Viewer::default();
+        viewer.set_document(Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                LETTER,
+                PageSize {
+                    width: 792.0,
+                    height: 612.0,
+                },
+                PageSize {
+                    width: 400.0,
+                    height: 1000.0,
+                },
+                PageSize {
+                    width: 400.0,
+                    height: 500.0,
+                },
+                PageSize {
+                    width: 1600.0,
+                    height: 900.0,
+                },
+            ],
+            outline: Vec::new(),
+        }));
+        viewer.set_scale_factor(1.75);
+        viewer.set_viewport(Size::new(1600.0, 900.0));
+        viewer.set_presenting(true);
+
+        for page in 0..5 {
+            viewer.present_page(page);
+            assert_eq!(viewer.current_page(), page);
+            assert_eq!(viewer.fit(), Fit::Page);
+            assert!(viewer.scrollbar().is_none());
+            let rect = viewer.page_rect(page);
+            assert!(rect.x >= 0.0 && rect.y >= 0.0, "{rect:?}");
+            assert!(
+                rect.x + rect.width <= viewer.viewport.width
+                    && rect.y + rect.height <= viewer.viewport.height,
+                "{rect:?} does not fit {:?}",
+                viewer.viewport
+            );
+            assert!(
+                (rect.width - 1600.0).abs() < 1.0 || (rect.height - 900.0).abs() < 1.0,
+                "{rect:?} does not fill the available page area"
+            );
+            assert!(
+                ((viewer.viewport.width - rect.width) / 2.0 - rect.x).abs() < 1.0
+                    && ((viewer.viewport.height - rect.height) / 2.0 - rect.y).abs() < 1.0,
+                "{rect:?} is not centered in {:?}",
+                viewer.viewport
+            );
+            if page == 4 {
+                assert!(rect.x.abs() < 1.0 && rect.y.abs() < 1.0, "{rect:?}");
+                assert!(
+                    (rect.width - viewer.viewport.width).abs() < 1.0
+                        && (rect.height - viewer.viewport.height).abs() < 1.0,
+                    "{rect:?} does not fill the viewport"
+                );
+            }
+        }
+
+        viewer.set_viewport(Size::new(1920.0, 1080.0));
+        let rect = viewer.page_rect(4);
+        assert_eq!(viewer.current_page(), 4);
+        assert!(rect.x.abs() < 1.0 && rect.y.abs() < 1.0, "{rect:?}");
+        assert!(
+            (rect.width - 1920.0).abs() < 1.0 && (rect.height - 1080.0).abs() < 1.0,
+            "{rect:?} does not fill the resized viewport"
+        );
     }
 
     #[test]

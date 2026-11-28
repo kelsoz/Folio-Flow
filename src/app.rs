@@ -4057,6 +4057,8 @@ mod tests {
             app.viewer.zoom_to(1.4, None);
             app.viewer.go_to_page(7);
             let before = app.viewer.reading_position();
+            let _ = app.update(Message::ToggleImmersive);
+            assert!(app.immersive);
             let modifiers = if from_current {
                 keyboard::Modifiers::SHIFT
             } else {
@@ -4100,16 +4102,19 @@ mod tests {
             let _ = app.update(Message::Viewer(Interaction::PresentationStep(1)));
             assert_eq!(app.viewer.current_page(), expected + 2);
 
+            let _ = app.key_pressed(Key::Named(Named::End), keyboard::Modifiers::default());
+            assert_eq!(app.viewer.current_page(), 19);
+
             let _ = app.update(Message::Escape);
 
             assert!(!app.presenting());
-            assert!(!app.immersive);
             assert!(!app.viewer.is_presenting());
             assert_eq!(app.view_mode, ViewMode::Reader);
             assert!(app.viewer.is_double_page());
             assert_eq!(app.viewer.fit(), Fit::Manual);
+            assert!(app.immersive);
             let after = app.viewer.reading_position();
-            assert_eq!(app.viewer.current_page(), expected + 2);
+            assert_eq!(app.viewer.current_page(), 19);
             assert_eq!(after.zoom, before.zoom);
             assert_eq!(after.fit, before.fit);
             assert_eq!(after.double, before.double);
@@ -4159,6 +4164,229 @@ mod tests {
         assert_eq!(app.view_mode, ViewMode::Organizer);
         assert_eq!(app.viewer.current_page(), 7);
         assert_eq!(app.organizer.focused(), Some(7));
+    }
+
+    #[test]
+    fn shift_f5_after_reorder_uses_only_the_focused_source_in_a_multi_selection() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            sidebar: Some("hidden".into()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| {
+            app.document().is_some() && app.viewer.is_complete()
+        });
+        let _ = app.update(Message::SetView(ViewMode::Organizer));
+        let opened = app.document().unwrap().id;
+        let _ = app.update(Message::OrganizerDrag {
+            source: 0,
+            slot: 2,
+            scroll: 0.0,
+            commit: true,
+        });
+        settle(&mut app, |app| {
+            !app.document_busy && app.document().is_some_and(|doc| doc.id != opened)
+        });
+        assert_eq!(app.order.as_sources(), &[1, 2, 0]);
+        assert_eq!(app.viewer_order.as_sources(), &[1, 2, 0]);
+
+        let _ = app.update(Message::SetView(ViewMode::Organizer));
+        let _ = app.update(Message::OrganizerClicked {
+            slot: 0,
+            modifiers: keyboard::Modifiers::default(),
+            double_click: false,
+        });
+        let _ = app.update(Message::OrganizerClicked {
+            slot: 2,
+            modifiers: keyboard::Modifiers::COMMAND,
+            double_click: false,
+        });
+        assert_eq!(app.organizer.selected.len(), 2);
+        assert_eq!(app.organizer.focused(), Some(0));
+        let selected = app.organizer.selected.clone();
+
+        let _ = app.key_pressed(Key::Named(Named::F5), keyboard::Modifiers::SHIFT);
+
+        assert_eq!(app.viewer.current_page(), 2);
+        assert_eq!(app.viewer_source(2), 0);
+        assert_eq!(app.organizer.selected, selected);
+        let _ = app.key_pressed(Key::Named(Named::Home), keyboard::Modifiers::default());
+        assert_eq!(app.viewer.current_page(), 0);
+        let _ = app.key_pressed(Key::Named(Named::End), keyboard::Modifiers::default());
+        assert_eq!(app.viewer.current_page(), 2);
+
+        let _ = app.update(Message::Escape);
+
+        assert_eq!(app.view_mode, ViewMode::Organizer);
+        assert_eq!(app.viewer.current_page(), 2);
+        assert_eq!(app.organizer.focused(), Some(0));
+        assert_eq!(app.organizer.selected, [0].into());
+    }
+
+    #[test]
+    fn baseline_tab_subscription_still_toggles_chrome_during_presentation() {
+        let (mut app, _) = App::boot(Options {
+            sidebar: Some("hidden".into()),
+            ..Options::default()
+        });
+        app.viewer.set_document(Arc::new(engine::DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![engine::PageSize {
+                width: 612.0,
+                height: 792.0,
+            }],
+            outline: Vec::new(),
+        }));
+        app.order.reset(1);
+        app.viewer_order.reset(1);
+        let _ = app.key_pressed(Key::Named(Named::F5), keyboard::Modifiers::default());
+        assert!(app.presenting());
+        assert!(app.immersive);
+
+        for status in [iced::event::Status::Ignored, iced::event::Status::Captured] {
+            let message = escape(
+                iced_test::simulator::press_key(Key::Named(Named::Tab), None),
+                status,
+                window::Id::unique(),
+            )
+            .unwrap();
+            assert!(matches!(message, Message::ToggleImmersive));
+            let _ = app.update(message);
+            assert!(app.presenting());
+            assert!(app.viewer.is_presenting());
+            assert!(!app.immersive);
+            let _ = app.update(Message::ToggleImmersive);
+            assert!(app.immersive);
+        }
+
+        let message = escape(
+            iced_test::simulator::press_key(Key::Named(Named::Escape), None),
+            iced::event::Status::Captured,
+            window::Id::unique(),
+        )
+        .unwrap();
+        let _ = app.update(message);
+        assert!(!app.presenting());
+        assert!(!app.immersive);
+    }
+
+    #[test]
+    fn dialog_and_find_field_key_boundaries_preserve_baseline_dispatch() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| app.document().is_some());
+        app.show_dialog(dialog::Kind::Compress);
+        let serial = app.dialog_serial;
+        let _ = app.key_pressed(Key::Named(Named::Tab), keyboard::Modifiers::default());
+        assert_eq!(app.dialog_serial, serial);
+        assert!(!app.immersive);
+        let tab = escape(
+            iced_test::simulator::press_key(Key::Named(Named::Tab), None),
+            iced::event::Status::Captured,
+            window::Id::unique(),
+        )
+        .unwrap();
+        let _ = app.update(tab);
+        assert_eq!(app.dialog_serial, serial);
+        assert!(!app.immersive);
+        assert!(app.dialog.is_some());
+
+        let _ = app.key_pressed(Key::Named(Named::Escape), keyboard::Modifiers::default());
+        assert_eq!(app.dialog_serial, serial + 1);
+        let end = app.dialog_motion.started + Duration::from_millis(200);
+        let _ = app.handle(Message::Animate(end));
+        assert!(app.dialog.is_none());
+
+        let _ = app.update(Message::Find);
+        assert!(app.find.open);
+        let _ = app.key_pressed(Key::Named(Named::Tab), keyboard::Modifiers::default());
+        assert!(!app.immersive);
+        let tab = escape(
+            iced_test::simulator::press_key(Key::Named(Named::Tab), None),
+            iced::event::Status::Captured,
+            window::Id::unique(),
+        )
+        .unwrap();
+        let _ = app.update(tab);
+        assert!(app.immersive);
+        assert!(app.find.open);
+
+        let escape_message = escape(
+            iced_test::simulator::press_key(Key::Named(Named::Escape), None),
+            iced::event::Status::Captured,
+            window::Id::unique(),
+        )
+        .unwrap();
+        let _ = app.update(escape_message);
+        assert!(!app.find.open);
+    }
+
+    #[test]
+    fn presentation_does_not_render_a_pending_toast() {
+        let (mut app, _) = App::boot(Options {
+            sidebar: Some("hidden".into()),
+            window_size: Some(Size::new(1200.0, 800.0)),
+            ..Options::default()
+        });
+        app.viewer.set_document(Arc::new(engine::DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![engine::PageSize {
+                width: 612.0,
+                height: 792.0,
+            }],
+            outline: Vec::new(),
+        }));
+        app.order.reset(1);
+        app.viewer_order.reset(1);
+        let _ = app.key_pressed(Key::Named(Named::F5), keyboard::Modifiers::default());
+        let hash =
+            std::env::temp_dir().join(format!("folio-presentation-toast-{}", std::process::id()));
+        let hash_file = std::env::temp_dir().join(format!(
+            "folio-presentation-toast-{}-tiny-skia.sha256",
+            std::process::id()
+        ));
+        if hash_file.exists() {
+            std::fs::remove_file(&hash_file).unwrap();
+        }
+        let mut simulator = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            Size::new(1200.0, 800.0),
+            ui::view(&app),
+        );
+        simulator
+            .snapshot(&app.theme())
+            .unwrap()
+            .matches_hash(&hash)
+            .unwrap();
+        drop(simulator);
+
+        app.notify("must stay hidden", Tone::Info);
+        assert!(app.toast.is_some());
+        let mut simulator = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            Size::new(1200.0, 800.0),
+            ui::view(&app),
+        );
+        assert!(
+            simulator
+                .snapshot(&app.theme())
+                .unwrap()
+                .matches_hash(&hash)
+                .unwrap()
+        );
+        std::fs::remove_file(hash_file).unwrap();
     }
 
     #[test]
@@ -4598,6 +4826,152 @@ mod tests {
     }
 
     #[test]
+    fn baseline_deleting_current_reader_page_resets_to_first_survivor_and_undo_keeps_it() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| {
+            app.document().is_some() && app.viewer.is_complete()
+        });
+        let _ = app.update(Message::GoTo(1));
+        assert_eq!(app.viewer_source(1), 1);
+
+        let before_delete = app.document().unwrap().id;
+        let _ = app.update(Message::DeletePages);
+        settle(&mut app, |app| {
+            !app.document_busy && app.document().is_some_and(|doc| doc.id != before_delete)
+        });
+        assert_eq!(app.order.as_sources(), &[0, 2]);
+        assert_eq!(app.viewer.current_page(), 0);
+        assert_eq!(app.viewer_source(0), 0);
+        assert_eq!(app.page_input, "1");
+
+        let before_undo = app.document().unwrap().id;
+        let _ = app.update(Message::Undo);
+        settle(&mut app, |app| {
+            !app.document_busy && app.document().is_some_and(|doc| doc.id != before_undo)
+        });
+        assert_eq!(app.order.as_sources(), &[0, 1, 2]);
+        assert_eq!(app.viewer.current_page(), 0);
+        assert_eq!(app.viewer_source(0), 0);
+        assert_eq!(app.page_input, "1");
+    }
+
+    #[test]
+    fn stale_document_scoped_events_do_not_change_the_current_document() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| app.document().is_some());
+        let current = app.document().unwrap().id;
+        let stale = current + 1;
+        let cache = app.viewer.cache_report();
+        let matches = app.viewer.match_count();
+        app.find.searching = true;
+        app.show_dialog(dialog::Kind::Compress);
+        app.estimate_revision = 7;
+        app.pending_edit_previous = Some(app.edits.clone());
+        app.document_busy = true;
+
+        let _ = app.engine_event(engine::Event::Thumbnail {
+            doc: stale,
+            page: 0,
+            bitmap: engine::Bitmap {
+                width: 1,
+                height: 1,
+                rgba: vec![1, 2, 3, 255],
+            },
+        });
+        let _ = app.engine_event(engine::Event::Text {
+            doc: stale,
+            page: 0,
+            text: Arc::new(engine::PageText::default()),
+        });
+        let _ = app.engine_event(engine::Event::Matches {
+            doc: stale,
+            search: app.find.id,
+            matches: vec![engine::Match {
+                page: 0,
+                start: 0,
+                rects: Vec::new(),
+            }],
+        });
+        let _ = app.engine_event(engine::Event::SearchDone {
+            doc: stale,
+            search: app.find.id,
+            capped: false,
+        });
+        let _ = app.engine_event(engine::Event::RasterEstimated {
+            doc: stale,
+            request: app.estimate_revision,
+            bytes: Ok(123),
+        });
+        let _ = app.engine_event(engine::Event::EditFailed {
+            doc: stale,
+            error: "late failure".into(),
+        });
+
+        assert_eq!(app.document().unwrap().id, current);
+        assert_eq!(app.viewer.cache_report(), cache);
+        assert_eq!(app.viewer.match_count(), matches);
+        assert!(app.find.searching);
+        assert!(app.dialog.as_ref().unwrap().estimate.is_none());
+        assert!(app.document_busy);
+        assert!(app.pending_edit_previous.is_some());
+    }
+
+    #[test]
+    fn baseline_unscoped_open_and_job_events_have_no_request_identity() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| app.document().is_some());
+        let current = app.document().unwrap().id;
+        app.opening = Some(PathBuf::from("new-request.pdf"));
+        let _ = app.engine_event(engine::Event::Opened(Arc::new(engine::DocInfo {
+            id: current + 1,
+            path: PathBuf::from("late-old-request.pdf"),
+            title: String::new(),
+            pages: vec![engine::PageSize {
+                width: 612.0,
+                height: 792.0,
+            }],
+            outline: Vec::new(),
+        })));
+        assert!(app.opening.is_none());
+        assert_eq!(app.document().unwrap().id, current + 1);
+        assert_eq!(
+            app.document().unwrap().path,
+            PathBuf::from("late-old-request.pdf")
+        );
+
+        app.document_busy = true;
+        let _ = app.engine_event(engine::Event::Progress {
+            kind: engine::JobKind::Export,
+            done: 1,
+            total: 2,
+        });
+        assert!(app.document_busy);
+        assert_eq!(app.toast.as_ref().unwrap().progress, Some(0.5));
+        let _ = app.engine_event(engine::Event::Exported(PathBuf::from("late.md")));
+        assert!(!app.document_busy);
+
+        app.document_busy = true;
+        app.leave_action = Some(LeaveAction::Close);
+        app.leave_after_save = true;
+        let _ = app.engine_event(engine::Event::JobFailed {
+            kind: engine::JobKind::Save,
+            error: "late failure".into(),
+        });
+        assert!(!app.document_busy);
+        assert!(app.leave_action.is_none());
+        assert!(!app.leave_after_save);
+    }
+
+    #[test]
     fn edit_animation_maps_rotation_and_deleted_slots() {
         let previous = EditState::identity(5);
         let mut rotated = previous.clone();
@@ -4817,6 +5191,19 @@ mod tests {
             }
         }
         assert_eq!(app.order.as_sources(), &[1, 0, 2]);
+
+        let _ = app.update(Message::OrganizerClicked {
+            slot: 1,
+            modifiers: keyboard::Modifiers::default(),
+            double_click: true,
+        });
+        assert_eq!(app.view_mode, ViewMode::Reader);
+        assert_eq!(app.viewer.current_page(), 0);
+        assert_eq!(app.viewer_source(0), 0);
+        assert_eq!(app.viewer_order.as_sources(), &[0, 1, 2]);
+        assert_eq!(app.edits.current().order.as_sources(), &[0, 1, 2]);
+        assert_eq!(app.order.as_sources(), &[1, 0, 2]);
+        let _ = app.update(Message::SetView(ViewMode::Organizer));
 
         let _ = app.update(Message::OrganizerDrag {
             source: 0,

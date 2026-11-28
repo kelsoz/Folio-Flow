@@ -1,0 +1,129 @@
+# Folio Flow 架构
+
+- 更新日期：2026-11-29
+- 基线：`550a5edfd05ea57031a622e7b325185a4b8f54e7`
+- 重构分支：`refactor/architecture-20261129`
+- 范围：正式 Rust + Iced 应用；不含 Rune/WebView 实验
+- 当前进度：阶段 0–3；阶段 4–8 的输入、后台任务、公共 UI、标注准备和候选验收尚未完成
+
+## 1. 模块边界
+
+| 模块 | 职责 |
+|---|---|
+| `src/main.rs` | CLI、平台入口、图形/字体初始化、启动 `App` |
+| `src/app.rs` | 全局状态、`Message`、update 顺序、跨文档协调 |
+| `src/app/presentation.rs` | 放映会话、起止、翻页、光标计时与放映按键 |
+| `src/app/native_window.rs` | 原生窗口句柄、边框、DWM、Windows 命中测试与 macOS 圆角 |
+| `src/app/file_dialog.rs` | 文件弹窗、栅格估算、选项校验与导出目标分发 |
+| `src/app/navigation.rs` | 当前阅读页查询、source/slot 目标解析与导航表现 |
+| `src/engine/` | Engine 协议、单 PDFium worker、打开/编辑/保存/导出/搜索 |
+| `src/ui/viewer.rs` | Reader 布局、滚动、缩放、缓存、选择、搜索与放映几何 |
+| `src/ui/organizer.rs` | 整理网格、source 焦点/选区、拖动预览 |
+| `src/ui/sidebar.rs` | 缩略图、书签、平滑滚动与跟随 |
+| `src/ui/{chrome,dialog,theme,transition,order,file_drop,wheel_gate}.rs` | 公共 UI、转场、页面顺序、拖入与滚轮门控 |
+| `src/motion.rs` | Tween、Spring、WheelScroll 等公共运动算法 |
+| `src/reading.rs`、`src/preferences.rs` | 本地阅读记录与偏好 |
+| `src/{graphics,trace,bench,web}.rs` | GPU 纹理、trace、benchmark 与外部链接 |
+
+UI 仍可引用 `App`/`Message`；当前重构不引入新的依赖方向或消息层。
+
+## 2. 页面身份与三种顺序
+
+`PageOrder` 是 source 与 Viewer slot 的双向映射。以下三种顺序同时存在，不能互换：
+
+| 顺序 | 所有者 | 含义 | 写入时机 |
+|---|---|---|---|
+| 显示预览 | `App.order` | 缩略图和整理网格当前的显示顺序，包含尚未提交的拖动预览 | 拖动预览；编辑完成或失败后与编辑历史对齐；新文档/保存成功后重置 |
+| 编辑期望 | `App.edits.current().order` | 编辑历史当前状态期望的 source 顺序 | undo/redo、旋转、删除、重排提交、导入 |
+| 已加载物理顺序 | `App.viewer_order` | Viewer 当前瓦片、文字、缩略图和物理 slot 实际代表的 source 顺序 | 新文档/保存成功重置；`Event::Edited` 完成后与编辑期望对齐 |
+
+约束：
+
+1. **source 只在当前文档及其编辑基线内稳定。** 打开新文档时三者重置为 identity；成功保存后三者也重置为 identity，因为 worker 的 source 基线重新编号。保存保留 `DocInfo.id`，所以文档 ID 不能单独标识 source 编号基线。
+2. **Reader 导航遇到 source 时只查询 `viewer_order.slot_of`。** 不能使用 `App.order` 或编辑期望顺序。拖动预览可能领先于 worker，编辑请求进行中三者可能暂时不同。
+3. `PageOrder::source_at(slot)` 为显示场景保留 slot 回退；`slot_of(source)` 返回 `Option`。`navigation::Destination::Source` 必须经后者解析，缺失 source 不执行导航，不把 source 当作 slot。
+4. Organizer 选区和焦点保存 source；Viewer 文本选区保存物理 slot 与页内坐标；编辑完成替换文档时会清理 Viewer 选区。三者用途不同。
+
+## 3. 阅读位置与状态所有者
+
+| 数据 | 所有者 | 说明 |
+|---|---|---|
+| 权威阅读页 | `Viewer::current_page()` | 35% 视口规则；双页仅在同一行内保留右页阅读锚点 |
+| 会话阅读页入口 | `App::current_page()` | 唯一委托到 `Viewer::current_page()` 的 App/UI 查询入口 |
+| 当前阅读 source | `App::current_source()` | 用 `viewer_order` 转换当前阅读 slot |
+| 页码框字符串 | `App.page_input` | 显示和输入数据，不是位置权威 |
+| Organizer 焦点/选区 | `organizer::State` | source ID；选择变化本身不导航 |
+| Reader 文本选区 | `Viewer.selection` | 物理 slot Anchor 与坐标 |
+| 搜索目标 | `Viewer` matches/current/origin | 异步结果揭示并保留目标矩形 |
+| 放映恢复快照 | `presentation::Session::Restore` | 进入前 view mode、immersive 和阅读位置；不是实时位置 |
+| 转场快照 | `ui::transition::Transition` | source 键控的几何/图像快照 |
+
+普通 `App::update` 顺序保持不变：
+
+1. `Message::Animate(_)` 直接进入 `handle` 并早返回。
+2. 记录更新前的 `current_page()`。
+3. `drain()` 先处理引擎事件。
+4. `handle(message)` 处理当前消息。
+5. `sync()` 合并 Wanted，经 `last_wanted` 去重后发给 worker。
+6. 阅读页变化时刷新页码框并 reveal 侧栏 source。
+7. `Task::batch([produced, task])`。
+
+`sync` 与阅读页观察只更新 Wanted、页码和侧栏跟随，不反向创建导航请求。
+
+## 4. 导航请求
+
+`src/app/navigation.rs` 用两个维度表达显式导航：
+
+- `Destination::LoadedSlot { page, top }`：目标已经是当前 Viewer 物理顺序中的 slot，可带页内位置。
+- `Destination::Source(source)`：稳定 source，只经 `viewer_order.slot_of` 解析。
+- `Effect::Immediate | Smooth | Present`：立即定位、Reader 平滑滚动、放映整页适配。
+
+`App::navigate` 是这些显式请求的唯一分发点，最终仍调用原 Viewer 方法。视图切换、转场清理、选区清理和焦点任务保留在各入口适配层，没有借重构改变时序。
+
+| 入口 | 目标 | 表现与保留行为 |
+|---|---|---|
+| 页码框提交 | LoadedSlot，一基页码减一 | 先进入 Reader，再立即定位；随后刷新页码并聚焦文档 |
+| 书签/outline | LoadedSlot | 先进入 Reader，再立即定位 |
+| PDF 页内链接 | LoadedSlot + top | 先进入 Reader、清空选区，再定位并保留页内偏移 |
+| 侧栏缩略图 | Source | Reader 中平滑滚动；Organizer 中先发生视图转场再立即定位 |
+| Organizer 双击 / Enter | Source | 先进入 Reader，再按已加载顺序立即定位 |
+| 编辑完成后的 Reader 焦点 | LoadedSlot | 使用编辑期望中的焦点 slot；基线删除当前页仍回到首个幸存页 |
+| 放映起播 | Reader 当前 LoadedSlot；Organizer 焦点 Source，缺失时回退当前 LoadedSlot；F5 为 slot 0 | `Effect::Present`，保留原单页整页适配、窗口 Task 与恢复快照 |
+| 放映翻页 / Home / End | LoadedSlot | `Effect::Present`；Esc 保留末页，Organizer 恢复时选中并 reveal 对应 source |
+| 搜索 | Viewer 可见匹配或视口顶部页与结果矩形 | `begin_search` 优先保留仍在视口内的当前匹配，否则从 `page_at(scroll_y)` 的视口顶部页开始；不等同于 35% 规则的阅读页。结果由 Viewer 异步揭示，不经缩略图导航 |
+| 被动滚动 / 滚轮 / 平移 | 无显式 Request | 只改变 Viewer 位置；外层更新观察页码并跟随侧栏 |
+
+`change_view` 从 Organizer 返回 Reader 时仍会先定位原焦点 source，随后入口可定位自己的目标。这是现有 Magic Move 行为，阶段 3 未修改。
+
+## 5. 已保护与待判定行为
+
+阶段 1–3 的测试覆盖：
+
+- 双页右页、手动缩放、Tab、F5/Shift+F5、End、Esc 与恢复。
+- 整理重排后多选但仅焦点起播；退出整理保留结束页。
+- 预览重排期间双击，source 按未提交的 Viewer 物理顺序定位。
+- 侧栏 Reader 平滑滚动与 Organizer Magic Move。
+- 链式编辑、导入、删除当前页、undo/redo、链接页内位置。
+- source/slot 域名区分、缺失 source 不导航、被动滚动不启动导航。
+
+已知差异不在本阶段修复：
+
+- 放映中无修饰 Tab 仍可切换 `immersive`，等待产品判定。
+- 删除当前阅读页后回到第一个幸存 source；undo 后仍停留该页。
+- 打开与部分后台完成事件缺少请求 token，留到阶段 5。
+
+详见 `docs/REGRESSION_BASELINE.md` 与 `docs/ARCHITECTURE_AUDIT.md`。
+
+## 6. 阶段索引
+
+| 阶段 | 状态 | 主要产物 |
+|---|---|---|
+| 0 基线 | 完成 | `docs/ARCHITECTURE_AUDIT.md`、baseline 便携包、快照、trace、性能与原生探针 |
+| 1 行为保护 | 完成 | `docs/REGRESSION_BASELINE.md`、高风险回归测试 |
+| 2 协调层拆分 | 完成 | presentation、native_window、file_dialog 子模块 |
+| 3 页面身份与导航 | 完成 | 本文档、navigation 子模块、显式目标与观察保护测试 |
+| 4 上下文输入 | 待开始 | 输入表与单次消费路径 |
+| 5 编辑与后台任务 | 待开始 | 请求归属、失败路径与文件数据保护 |
+| 6 公共 UI 与动画 | 待开始 | 共享控件、动画所有者与帧调度验证 |
+| 7 标注准备 | 待开始 | `docs/ANNOTATION_READINESS.md` 与几何验证 |
+| 8 候选交付 | 待开始 | Release 候选包、`docs/REFACTOR_REPORT.md`、用户实测与最终复审 |

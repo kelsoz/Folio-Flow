@@ -170,7 +170,7 @@ fn title<'a>(value: &'a str, palette: theme::Palette) -> Element<'a, Message> {
 fn dimensions(app: &App, settings: Settings) -> String {
     app.viewer
         .document()
-        .and_then(|doc| doc.pages.get(app.viewer.current_page() as usize))
+        .and_then(|doc| doc.pages.get(app.current_page() as usize))
         .map(|page| match settings.dimensions(*page) {
             Ok((w, h)) => format!("{w} × {h} 像素"),
             Err(_) => "尺寸过大".into(),

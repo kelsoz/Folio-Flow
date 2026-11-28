@@ -640,11 +640,11 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
         layout,
         view_mode: app.view_mode,
         current: match app.view_mode {
-            ViewMode::Reader => app.viewer_order.source_at(app.viewer.current_page()),
+            ViewMode::Reader => app.current_source(),
             ViewMode::Organizer => app
                 .organizer
                 .focused()
-                .unwrap_or_else(|| app.viewer_order.source_at(app.viewer.current_page())),
+                .unwrap_or_else(|| app.current_source()),
         },
         selected: (app.view_mode == ViewMode::Organizer).then_some(&app.organizer.selected),
         palette: app.palette,

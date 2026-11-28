@@ -8,6 +8,7 @@ use crate::motion::Tween;
 use crate::reading::Position;
 use crate::ui;
 
+use super::navigation;
 use super::{App, Message, ViewMode};
 
 pub(super) const PRESENTATION_CURSOR_IDLE: Duration = Duration::from_secs(3);
@@ -38,17 +39,24 @@ impl App {
             return Task::none();
         }
 
-        let page = if from_current {
+        let destination = if from_current {
             match self.view_mode {
-                ViewMode::Reader => self.viewer.current_page(),
-                ViewMode::Organizer => self
-                    .organizer
-                    .focused()
-                    .and_then(|source| self.viewer_slot(source))
-                    .unwrap_or_else(|| self.viewer.current_page()),
+                ViewMode::Reader => navigation::Destination::LoadedSlot {
+                    page: self.current_page(),
+                    top: None,
+                },
+                ViewMode::Organizer => match self.organizer.focused() {
+                    Some(source) if self.viewer_slot(source).is_some() => {
+                        navigation::Destination::Source(source)
+                    }
+                    _ => navigation::Destination::LoadedSlot {
+                        page: self.current_page(),
+                        top: None,
+                    },
+                },
             }
         } else {
-            0
+            navigation::Destination::LoadedSlot { page: 0, top: None }
         };
         let restore = Restore {
             view_mode: self.view_mode,
@@ -72,7 +80,10 @@ impl App {
         self.viewer.set_cursor_hidden(true);
         self.viewer.set_double_page(false);
         self.viewer.set_viewport(self.window_size);
-        self.viewer.present_page(page);
+        self.navigate(navigation::Request {
+            destination,
+            effect: navigation::Effect::Present,
+        });
         self.refresh_page_input();
         self.sync();
 
@@ -85,7 +96,7 @@ impl App {
         let Some(session) = self.presentation.take() else {
             return Task::none();
         };
-        let page = self.viewer.current_page();
+        let page = self.current_page();
         let mut reading = session.restore.reading;
         reading.page = page;
         reading.top = 0.0;
@@ -122,9 +133,12 @@ impl App {
         if count == 0 {
             return Task::none();
         }
-        let page = (self.viewer.current_page() as i64 + direction as i64).clamp(0, count as i64 - 1)
-            as u32;
-        self.viewer.present_page(page);
+        let page =
+            (self.current_page() as i64 + direction as i64).clamp(0, count as i64 - 1) as u32;
+        self.navigate(navigation::Request {
+            destination: navigation::Destination::LoadedSlot { page, top: None },
+            effect: navigation::Effect::Present,
+        });
         self.refresh_page_input();
         self.sync();
         Task::none()
@@ -145,12 +159,20 @@ impl App {
             Key::Named(Named::Space) if modifiers.shift() => self.presentation_step(-1),
             Key::Named(Named::Space) => self.presentation_step(1),
             Key::Named(Named::Home) => {
-                self.viewer.present_page(0);
+                self.navigate(navigation::Request {
+                    destination: navigation::Destination::LoadedSlot { page: 0, top: None },
+                    effect: navigation::Effect::Present,
+                });
                 Task::none()
             }
             Key::Named(Named::End) => {
-                self.viewer
-                    .present_page(self.viewer.page_count().saturating_sub(1));
+                self.navigate(navigation::Request {
+                    destination: navigation::Destination::LoadedSlot {
+                        page: self.viewer.page_count().saturating_sub(1),
+                        top: None,
+                    },
+                    effect: navigation::Effect::Present,
+                });
                 Task::none()
             }
             _ => Task::none(),

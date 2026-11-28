@@ -2,6 +2,7 @@
 
 mod file_dialog;
 mod native_window;
+mod navigation;
 mod presentation;
 
 use std::path::PathBuf;
@@ -924,7 +925,10 @@ impl App {
         self.viewer.clear_selection();
 
         match target {
-            Target::Page { page, top } => self.viewer.go_to(page, top),
+            Target::Page { page, top } => self.navigate(navigation::Request {
+                destination: navigation::Destination::LoadedSlot { page, top },
+                effect: navigation::Effect::Immediate,
+            }),
             Target::Uri(uri) => match web::Address::parse(&uri) {
                 Some(address) => {
                     self.notify(format!("正在打开 {}", address.place()), Tone::Info);
@@ -1061,7 +1065,7 @@ impl App {
         match self.view_mode {
             ViewMode::Reader => {
                 if count > 0 {
-                    vec![self.viewer.current_page()]
+                    vec![self.current_page()]
                 } else {
                     Vec::new()
                 }
@@ -1093,8 +1097,7 @@ impl App {
 
     fn focus_source(&self) -> Option<u32> {
         match self.view_mode {
-            ViewMode::Reader => (self.viewer.page_count() > 0)
-                .then(|| self.viewer_source(self.viewer.current_page())),
+            ViewMode::Reader => (self.viewer.page_count() > 0).then(|| self.current_source()),
             ViewMode::Organizer => self.organizer.focused(),
         }
     }
@@ -1263,7 +1266,10 @@ impl App {
             ),
         }
         if let Some(page) = focus {
-            self.viewer.go_to_page(page);
+            self.navigate(navigation::Request {
+                destination: navigation::Destination::LoadedSlot { page, top: None },
+                effect: navigation::Effect::Immediate,
+            });
         }
         if mode == ViewMode::Organizer
             && let Some(source) = self.organizer.focused()
@@ -1387,12 +1393,12 @@ impl App {
         }
 
         let page = match self.view_mode {
-            ViewMode::Reader => self.viewer.current_page(),
+            ViewMode::Reader => self.current_page(),
             ViewMode::Organizer => self
                 .organizer
                 .focused()
                 .and_then(|source| self.viewer_slot(source))
-                .unwrap_or_else(|| self.viewer.current_page()),
+                .unwrap_or_else(|| self.current_page()),
         };
 
         if let Some(doc) = self.document().cloned() {
@@ -1462,7 +1468,7 @@ impl App {
 
     fn refresh_page_input(&mut self) {
         self.page_input = if self.document().is_some() {
-            (self.viewer.current_page() + 1).to_string()
+            (self.current_page() + 1).to_string()
         } else {
             String::new()
         };
@@ -1473,13 +1479,13 @@ impl App {
             return self.handle(message);
         }
 
-        let page_before = self.viewer.current_page();
+        let page_before = self.current_page();
         let produced = self.drain();
         let task = self.handle(message);
 
         self.sync();
 
-        let page = self.viewer.current_page();
+        let page = self.current_page();
 
         if page != page_before {
             self.refresh_page_input();
@@ -1620,7 +1626,7 @@ impl App {
             }
             Message::SetView(mode) => {
                 if mode == ViewMode::Organizer {
-                    let source = self.viewer_source(self.viewer.current_page());
+                    let source = self.current_source();
                     self.organizer
                         .select(source, keyboard::Modifiers::default(), &self.order);
                     self.organizer
@@ -1652,9 +1658,10 @@ impl App {
                 let source = self.order.source_at(slot);
                 if double_click {
                     self.set_view(ViewMode::Reader);
-                    if let Some(page) = self.viewer_slot(source) {
-                        self.viewer.go_to_page(page);
-                    }
+                    self.navigate(navigation::Request {
+                        destination: navigation::Destination::Source(source),
+                        effect: navigation::Effect::Immediate,
+                    });
                 } else {
                     self.organizer.select(source, modifiers, &self.order);
                     self.organizer
@@ -1694,14 +1701,16 @@ impl App {
             Message::SidebarPageClicked { source } => {
                 if self.view_mode == ViewMode::Reader {
                     self.view_transition = None;
-                    if let Some(slot) = self.viewer_slot(source) {
-                        self.viewer.animate_to_page(slot);
-                    }
+                    self.navigate(navigation::Request {
+                        destination: navigation::Destination::Source(source),
+                        effect: navigation::Effect::Smooth,
+                    });
                 } else {
                     self.set_view(ViewMode::Reader);
-                    if let Some(slot) = self.viewer_slot(source) {
-                        self.viewer.go_to_page(slot);
-                    }
+                    self.navigate(navigation::Request {
+                        destination: navigation::Destination::Source(source),
+                        effect: navigation::Effect::Immediate,
+                    });
                 }
             }
             Message::SidebarPageDrag {
@@ -1810,7 +1819,10 @@ impl App {
             }
             Message::GoTo(page) => {
                 self.set_view(ViewMode::Reader);
-                self.viewer.go_to_page(page);
+                self.navigate(navigation::Request {
+                    destination: navigation::Destination::LoadedSlot { page, top: None },
+                    effect: navigation::Effect::Immediate,
+                });
             }
             Message::SidebarScrolled(viewport) => {
                 if !self.sidebar.scrolling() {
@@ -1824,7 +1836,13 @@ impl App {
             Message::PageSubmit => {
                 if let Ok(page) = self.page_input.parse::<u32>() {
                     self.set_view(ViewMode::Reader);
-                    self.viewer.go_to_page(page.saturating_sub(1));
+                    self.navigate(navigation::Request {
+                        destination: navigation::Destination::LoadedSlot {
+                            page: page.saturating_sub(1),
+                            top: None,
+                        },
+                        effect: navigation::Effect::Immediate,
+                    });
                 }
                 self.refresh_page_input();
 
@@ -2096,7 +2114,7 @@ impl App {
             }
             Message::PrintOwner(owner) => {
                 let pages = self.viewer.page_count();
-                let current = self.viewer.current_page();
+                let current = self.current_page();
 
                 // The system dialog is modal and blocks its thread.
                 let (sender, receiver) = oneshot::channel();
@@ -2454,7 +2472,13 @@ impl App {
                 match self.view_mode {
                     ViewMode::Reader => {
                         if let Some(slot) = focus_slot {
-                            self.viewer.go_to_page(slot);
+                            self.navigate(navigation::Request {
+                                destination: navigation::Destination::LoadedSlot {
+                                    page: slot,
+                                    top: None,
+                                },
+                                effect: navigation::Effect::Immediate,
+                            });
                         }
                     }
                     ViewMode::Organizer => {
@@ -2897,10 +2921,13 @@ impl App {
             Key::Named(Named::End) => self.organizer.move_by(count as i32, count, &self.order),
             Key::Named(Named::Enter) => {
                 if let Some(source) = self.organizer.focused()
-                    && let Some(page) = self.viewer_slot(source)
+                    && self.viewer_slot(source).is_some()
                 {
                     self.set_view(ViewMode::Reader);
-                    self.viewer.go_to_page(page);
+                    self.navigate(navigation::Request {
+                        destination: navigation::Destination::Source(source),
+                        effect: navigation::Effect::Immediate,
+                    });
                 }
             }
             _ => {}
@@ -3421,6 +3448,106 @@ mod tests {
             assert!(!app.viewer.scrolling());
             assert!(app.view_transition.is_some());
         }
+    }
+
+    #[test]
+    fn navigation_resolves_sources_against_loaded_order_and_preserves_slot_top() {
+        let (mut app, _) = App::boot(Options {
+            sidebar: Some("hidden".into()),
+            window_size: Some(Size::new(1200.0, 800.0)),
+            ..Options::default()
+        });
+        app.viewer.set_document(Arc::new(engine::DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                engine::PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                };
+                20
+            ],
+            outline: Vec::new(),
+        }));
+        app.order.reset(20);
+        app.edits.reset(20);
+        app.viewer_order.reset(20);
+        app.order.move_source(3, 0);
+        app.viewer_order.move_source(12, 0);
+        app.viewer.set_viewport(Size::new(1200.0, 800.0));
+        app.viewer.go_to_page(0);
+        assert_eq!(app.current_page(), 0);
+        assert_eq!(app.current_source(), 12);
+
+        app.navigate(navigation::Request {
+            destination: navigation::Destination::Source(3),
+            effect: navigation::Effect::Smooth,
+        });
+        assert_eq!(app.current_page(), 0);
+        assert!(app.viewer.scrolling());
+        let _ = app.update(Message::Animate(
+            Instant::now() + Duration::from_millis(500),
+        ));
+        assert_eq!(app.current_page(), 4);
+        assert_eq!(app.current_source(), 3);
+        assert!(!app.viewer.scrolling());
+
+        app.navigate(navigation::Request {
+            destination: navigation::Destination::LoadedSlot {
+                page: 4,
+                top: Some(180.0),
+            },
+            effect: navigation::Effect::Immediate,
+        });
+        assert_eq!(app.current_page(), 4);
+        assert!((app.viewer.reading_position().top - 180.0).abs() < 0.01);
+
+        app.navigate(navigation::Request {
+            destination: navigation::Destination::Source(99),
+            effect: navigation::Effect::Immediate,
+        });
+        assert_eq!(app.current_page(), 4);
+        assert_eq!(app.current_source(), 3);
+    }
+
+    #[test]
+    fn passive_scroll_observation_refreshes_page_input_without_starting_navigation() {
+        let (mut app, _) = App::boot(Options {
+            sidebar: Some("hidden".into()),
+            window_size: Some(Size::new(1200.0, 800.0)),
+            ..Options::default()
+        });
+        app.viewer.set_document(Arc::new(engine::DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                engine::PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                };
+                20
+            ],
+            outline: Vec::new(),
+        }));
+        app.order.reset(20);
+        app.edits.reset(20);
+        app.viewer_order.reset(20);
+        app.viewer.set_viewport(Size::new(1200.0, 800.0));
+        app.viewer.go_to_page(0);
+        app.refresh_page_input();
+
+        let _ = app.update(Message::Viewer(Interaction::ScrolledTo { fraction: 0.5 }));
+
+        assert!(app.current_page() > 0);
+        assert_eq!(app.page_input, (app.current_page() + 1).to_string());
+        assert!(!app.viewer.scrolling());
+        let expected = reader_wanted(&mut app.viewer, &[]);
+        assert_eq!(
+            app.last_wanted.as_ref().map(|(_, wanted)| wanted),
+            Some(&expected)
+        );
     }
 
     #[test]
@@ -4840,6 +4967,14 @@ mod tests {
         let place = on_screen(&app.viewer, 1, 0.0, 52.0);
 
         assert!(place.y > 0.0 && place.y < 30.0, "{place:?}");
+
+        app.viewer.select_all();
+        assert!(app.viewer.selection().is_some());
+        app.follow(Target::Page {
+            page: 1,
+            top: Some(52.0),
+        });
+        assert!(app.viewer.selection().is_none());
     }
 
     #[test]

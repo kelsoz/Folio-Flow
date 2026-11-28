@@ -1039,7 +1039,7 @@ impl App {
     }
 
     fn request_leave(&mut self, action: LeaveAction) -> Task<Message> {
-        if self.document_busy() {
+        if self.document_busy() || self.opening.is_some() {
             self.notify("请等待当前操作完成后再关闭或切换文档", Tone::Info);
             return Task::none();
         }
@@ -2013,7 +2013,7 @@ impl App {
                     self.notify("请先打开 PDF 再保存。", Tone::Error);
                     return Task::none();
                 };
-                if self.document_busy() {
+                if self.document_busy() || self.opening.is_some() {
                     return Task::none();
                 }
                 if !self.edits.dirty() {
@@ -2039,7 +2039,7 @@ impl App {
                 let Some(doc) = self.document().cloned() else {
                     return Task::none();
                 };
-                if self.document_busy() {
+                if self.document_busy() || self.opening.is_some() {
                     return Task::none();
                 }
                 self.more_open = false;
@@ -2078,6 +2078,7 @@ impl App {
                     if self.document().is_none_or(|current| current.id != doc)
                         || self.dialog_serial != serial
                         || self.document_busy()
+                        || self.opening.is_some()
                     {
                         return Task::none();
                     }
@@ -2677,7 +2678,10 @@ impl App {
                 bytes,
             } => self.apply_raster_estimate(doc, request, bytes),
             engine::Event::Exported { request, path } => {
-                let Some(job) = self.take_pending_job(request, JobKind::Export, Some(&path)) else {
+                let Some(job) = self
+                    .take_pending_job(request, JobKind::Export, Some(&path))
+                    .or_else(|| self.take_pending_job(request, JobKind::Raster, Some(&path)))
+                else {
                     return Task::none();
                 };
                 if Some(job.doc) != current {
@@ -4824,6 +4828,77 @@ mod tests {
             !app.document_busy() && app.document().is_some_and(|doc| doc.id != deleted)
         });
         assert_eq!(app.viewer.page_count(), 3);
+    }
+
+    #[test]
+    fn raster_export_completion_clears_its_pending_job() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| app.document().is_some());
+        let doc = app.document().unwrap().id;
+        let path =
+            std::env::temp_dir().join(format!("folio-app-raster-{}.pdf", std::process::id()));
+        app.pending_job = Some(PendingJob {
+            request: 91,
+            doc,
+            kind: JobKind::Raster,
+            path: path.clone(),
+        });
+        assert!(app.document_busy());
+
+        let _ = app.engine_event(engine::Event::Exported { request: 91, path });
+
+        assert!(app.pending_job.is_none());
+        assert!(!app.document_busy());
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|toast| toast.text.starts_with("已导出"))
+        );
+    }
+
+    #[test]
+    fn saves_are_blocked_while_another_document_is_opening() {
+        let root =
+            std::env::temp_dir().join(format!("folio-app-saving-open-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("document.pdf");
+        std::fs::copy(fixture_path(), &path).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let (mut app, _) = App::boot(Options {
+            file: Some(path.clone()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| app.document().is_some());
+        let opened = app.document().unwrap().id;
+        let _ = app.handle(Message::Rotate(1));
+        settle(&mut app, |app| {
+            !app.document_busy() && app.document().is_some_and(|doc| doc.id != opened)
+        });
+        assert!(app.edits.dirty());
+        app.opening = Some(Opening {
+            request: u64::MAX,
+            path: root.join("opening.pdf"),
+        });
+
+        let _ = app.handle(Message::WindowAction(WindowAction::Close));
+        assert!(app.leave_action.is_none());
+        assert!(!app.leave_after_save);
+        let _ = app.handle(Message::Save);
+        let _ = app.handle(Message::SaveTo {
+            doc: app.document().unwrap().id,
+            serial: app.dialog_serial,
+            path: Some(root.join("save-as.pdf")),
+        });
+
+        assert!(app.pending_job.is_none());
+        assert!(!app.document_busy());
+        assert!(app.edits.dirty());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(!root.join("save-as.pdf").exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

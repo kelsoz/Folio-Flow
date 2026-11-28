@@ -801,18 +801,11 @@ impl<'p> Session<'_, 'p> {
 
     fn save_current(&mut self, dest: PathBuf) -> Result<Arc<DocInfo>, String> {
         if same_file(&dest, &self.info.path) {
+            let temp = stage_save(&self.document, &dest)?;
+            self.replace_document(&temp, &dest)?;
+        } else {
             atomic_save(&self.document, &dest)?;
-            let info = Arc::new(self.saved_info(&dest));
-            self.source_outline = info.outline.clone();
-            self.source_title = info.title.clone();
-            self.info = info.clone();
-            self.source_baseline = None;
-            self.modified = false;
-            return Ok(info);
         }
-
-        let temp = stage_save(&self.document, &dest)?;
-        self.replace_document(&temp, &dest)?;
 
         let info = Arc::new(self.saved_info(&dest));
         self.source_outline = info.outline.clone();

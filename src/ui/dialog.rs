@@ -792,7 +792,7 @@ mod tests {
                         iced::Size::new(width, height),
                         super::super::view_at(&app, iced::Size::new(width, height)),
                     );
-                    if snapshots && matches!(variant, 0 | 6 | 7) {
+                    if snapshots {
                         ui.snapshot(&app.theme())
                             .unwrap()
                             .matches_image(

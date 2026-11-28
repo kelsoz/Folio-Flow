@@ -751,6 +751,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn save_as_to_the_current_path_alias_replaces_the_open_document() {
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let root = std::env::temp_dir().join(format!(
+            "folio-save-as-alias-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(root.join("alias")).unwrap();
+        let mut fixture = open_fixture();
+        let saved = root.join("saved.pdf");
+
+        fixture.engine.save(saved.clone());
+        let info = fixture.wait(|event| match event {
+            Event::Saved { info, path, .. } => {
+                assert_eq!(path, saved);
+                Some(info)
+            }
+            _ => None,
+        });
+        assert_eq!(info.path, saved);
+        fixture.doc = info;
+
+        let alias = root.join("alias").join("..").join("saved.pdf");
+        assert_eq!(
+            std::fs::canonicalize(&alias).unwrap(),
+            std::fs::canonicalize(&saved).unwrap()
+        );
+        fixture.engine.save(alias.clone());
+        fixture.wait(|event| match event {
+            Event::Saved { path, .. } => {
+                assert_eq!(path, alias);
+                Some(())
+            }
+            _ => None,
+        });
+
+        drop(fixture);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn saves_as_and_extracts_selected_pages() {
         let fixture = open_fixture();
         let original = fixture.doc.clone();

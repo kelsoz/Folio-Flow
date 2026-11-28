@@ -1,6 +1,6 @@
 # 阶段 1 行为保护与基线差异
 
-基线：`550a5edfd05ea57031a622e7b325185a4b8f54e7`。本阶段只增加测试与记录，未修改生产逻辑。
+基线：`550a5edfd05ea57031a622e7b325185a4b8f54e7`。阶段 1 只增加测试与记录；阶段 2–5 的后续变更在本文件分别注明。
 
 ## 已保护的行为
 
@@ -11,6 +11,7 @@
 - 放映期间即使存在 toast，也不绘制 toast；headless tiny-skia 差分截图验证通过。
 - 弹窗内 Tab 不切换沉浸，Esc 关闭弹窗；搜索框 Escape 关闭查找。
 - 阶段 4 补充：Reader / Organizer 共享快捷键、查找方向、数字键异义、放映 / 弹窗阻塞、侧栏滚轮单目标、拖出后 release 与失焦边界。
+- 阶段 5 补充：打开/编辑/导入/作业 request 归属、错误家族与旧文件选择器隔离；内容链、原子发布和保存失败恢复。
 
 ## 已知差异与待定行为
 
@@ -24,8 +25,19 @@
 | 弹窗 Esc 双消费 | Ignored 键盘事件可同时走 `key_pressed` 弹窗分支与独立 `escape` 订阅，`dialog_serial` 增加两次；Captured 时只增加一次。 | `baseline_dialog_escape_has_one_or_two_consumers_by_capture_status` | 阶段 4 记录，未修复 |
 | 整理 / 侧栏拖出与失焦 | 拖出 bounds 后 release 仍按最后预览提交；Esc 不清拖动，窗口失焦也不取消，第二次 release 不再提交。 | `baseline_canvas_drag_release_outside_commits_the_last_preview`（两个模块） | 阶段 4 记录，未修复 |
 | 删除当前阅读页 | 从第 2 页删除当前页后，阅读位置重置到第 1 个幸存页（source 0），不是原下一页 source 2；撤销后仍停留在 source 0。 | `baseline_deleting_current_reader_page_resets_to_first_survivor_and_undo_keeps_it` | 阶段 3 页面身份与导航 |
-| 无请求标识的打开事件 | `Opened` 不携带 open-request token；即使 `opening` 指向另一个路径，迟到的 `Opened` 也会替换当前文档并清掉 `opening`。 | `baseline_unscoped_open_and_job_events_have_no_request_identity` | 阶段 5 后台任务归属 |
-| 无请求标识的作业事件 | `Progress`、`Exported`、`JobFailed` 等没有文档/作业 token；基线会无条件更新 toast、busy 和离开流程状态。 | 同上 | 阶段 5；先保持单 PDFium worker 串行约束 |
+
+## 阶段 5 已修复的基线缺口
+
+| 项目 | 修复前证据 | 当前保护 |
+|---|---|---|
+| 无请求标识的打开事件 | `baseline_unscoped_open_and_job_events_have_no_request_identity`；迟到 `Opened` 可清掉新请求 | `stale_unscoped_open_and_job_events_cannot_take_over_newer_work`；request + path |
+| 无请求标识的作业事件 | 同上；迟到进度/完成/失败可改 toast、busy 和离开流程 | request + kind + 文档/路径；`stale_unscoped_open_and_job_events_cannot_take_over_newer_work` |
+| 编辑成功/失败归属 | 成功编辑生成新文档 ID，旧实现按来源文档比较会漏收结果 | `wrong_edit_event_family_cannot_complete_the_pending_owner`、`stale_edit_failure_cannot_roll_back_a_retry` |
+| 文件选择结果过期 | Save As / Extract / Print 选择器可落到新文档 | `stale_file_picker_results_cannot_target_a_new_document`；文档 + dialog serial |
+| 输出发布失败 | Markdown 直接写目标；压缩副本 rename 失败可能留临时文件 | `atomic_write_replaces_output_and_cleans_up_failed_staging`；内容链测试 |
+| 保存失败恢复 | Windows 锁住原文件时需保留未保存内容并允许重试 | `failed_replace_keeps_unsaved_edits_for_retry`、`failed_save_keeps_edits_history_and_busy_recovery` |
+
+修复前失败日志：`stage-5/pre-fix-stale-events.log`。单 PDFium worker、编辑/作业优先级和既有阅读/偏好格式未改变。
 
 ## 复现材料
 

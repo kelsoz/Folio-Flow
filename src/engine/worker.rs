@@ -19,6 +19,8 @@ use super::{
 
 type Emit = Box<dyn Fn(Event) + Send>;
 
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
 /// Parsed pages kept alive between tasks. Tiles of the same page arrive in
 /// bursts, and re-parsing a content stream per tile would dominate. No more
 /// than the pages around the view, though: a parsed page holds every image
@@ -65,7 +67,12 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
     trace::mark("engine: pdfium bound");
 
     loop {
-        let Some(Open { path, plan }) = next_open(&shared) else {
+        let Some(Open {
+            request,
+            path,
+            plan,
+        }) = next_open(&shared)
+        else {
             return;
         };
 
@@ -73,6 +80,7 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
             Ok(pdfium) => pdfium,
             Err(error) => {
                 emit(Event::OpenFailed {
+                    request,
                     path,
                     error: error.clone(),
                 });
@@ -95,6 +103,7 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
             Ok(opened) => opened,
             Err(error) => {
                 emit(Event::OpenFailed {
+                    request,
                     path,
                     error: describe_open_error(&error),
                 });
@@ -117,7 +126,10 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
             }
         }
 
-        emit(Event::Opened(info.clone()));
+        emit(Event::Opened {
+            request,
+            info: info.clone(),
+        });
 
         let mut session = Session {
             pdfium,
@@ -306,8 +318,8 @@ enum Task {
     CopyStep,
     Search(SearchRequest),
     SearchStep,
-    Edit(EditRequest),
-    Import(ImportRequest),
+    Edit((u64, EditRequest)),
+    Import((u64, ImportRequest)),
     Start(Job),
     Step,
 }
@@ -329,6 +341,7 @@ struct Search {
 
 enum Active<'p> {
     Raster {
+        request: u64,
         dest: PathBuf,
         settings: raster::Settings,
         page: u32,
@@ -343,20 +356,27 @@ enum Active<'p> {
         area: f64,
     },
     Export {
+        request: u64,
         dest: PathBuf,
         page: u32,
         pages: Vec<markdown::Page>,
     },
-    Print(print::Session),
+    Print {
+        request: u64,
+        session: print::Session,
+    },
     Save {
+        request: u64,
         dest: PathBuf,
     },
     Extract {
+        request: u64,
         dest: PathBuf,
         total: u32,
         output: PdfDocument<'p>,
     },
     Compact {
+        request: u64,
         dest: PathBuf,
     },
 }
@@ -366,7 +386,7 @@ impl Active<'_> {
         match self {
             Active::Raster { .. } | Active::Estimate { .. } => JobKind::Raster,
             Active::Export { .. } => JobKind::Export,
-            Active::Print(_) => JobKind::Print,
+            Active::Print { .. } => JobKind::Print,
             Active::Save { .. } => JobKind::Save,
             Active::Extract { .. } => JobKind::Extract,
             Active::Compact { .. } => JobKind::Compact,
@@ -780,7 +800,7 @@ impl<'p> Session<'_, 'p> {
     }
 
     fn save_current(&mut self, dest: PathBuf) -> Result<Arc<DocInfo>, String> {
-        if dest != self.info.path {
+        if same_file(&dest, &self.info.path) {
             atomic_save(&self.document, &dest)?;
             let info = Arc::new(self.saved_info(&dest));
             self.source_outline = info.outline.clone();
@@ -803,16 +823,16 @@ impl<'p> Session<'_, 'p> {
         Ok(info)
     }
 
-    fn apply_edit(&mut self, request: EditRequest) {
-        if request.doc != self.info.id {
+    fn apply_edit(&mut self, (request, edit): (u64, EditRequest)) {
+        if edit.doc != self.info.id {
             return;
         }
 
-        match self.rebuild(&request.sources, &request.rotations) {
+        match self.rebuild(&edit.sources, &edit.rotations) {
             Ok(document) => {
                 let mut info = describe(&document, next_document_id(), &self.info.path);
                 info.title = self.source_title.clone();
-                info.outline = remap_outline(&self.source_outline, &request.sources);
+                info.outline = remap_outline(&self.source_outline, &edit.sources);
 
                 self.pages.clear();
                 self.document = document;
@@ -830,10 +850,14 @@ impl<'p> Session<'_, 'p> {
                     queue.wanted = Wanted::default();
                 }
 
-                (self.emit)(Event::Edited(self.info.clone()));
+                (self.emit)(Event::Edited {
+                    request,
+                    info: self.info.clone(),
+                });
             }
             Err(error) => (self.emit)(Event::EditFailed {
-                doc: request.doc,
+                request,
+                doc: edit.doc,
                 error,
             }),
         }
@@ -915,7 +939,7 @@ impl<'p> Session<'_, 'p> {
         Ok(output)
     }
 
-    fn import_pages(&mut self, request: ImportRequest) {
+    fn import_pages(&mut self, (id, request): (u64, ImportRequest)) {
         if request.edit.doc != self.info.id {
             return;
         }
@@ -992,6 +1016,7 @@ impl<'p> Session<'_, 'p> {
                 queue.wanted = Wanted::default();
             }
             (self.emit)(Event::Imported {
+                request: id,
                 info: self.info.clone(),
                 first_source,
                 count,
@@ -1001,6 +1026,7 @@ impl<'p> Session<'_, 'p> {
         })();
         if let Err(error) = result {
             (self.emit)(Event::EditFailed {
+                request: id,
                 doc: request.edit.doc,
                 error,
             });
@@ -1011,13 +1037,15 @@ impl<'p> Session<'_, 'p> {
         let page_count = self.info.pages.len() as u32;
 
         self.job = Some(match job {
-            Job::Raster { dest, settings } => {
-                let same_path = fs::canonicalize(&dest)
-                    .ok()
-                    .zip(fs::canonicalize(&self.info.path).ok())
-                    .is_some_and(|(a, b)| a == b);
+            Job::Raster {
+                request,
+                dest,
+                settings,
+            } => {
+                let same_path = same_file(&dest, &self.info.path);
                 if same_path {
                     (self.emit)(Event::JobFailed {
+                        request,
                         kind: JobKind::Raster,
                         error: "请选择新路径，纯图 PDF 不覆盖源文档".into(),
                     });
@@ -1025,6 +1053,7 @@ impl<'p> Session<'_, 'p> {
                 }
                 match raster::Output::new(self.pdfium, &dest, settings.format) {
                     Ok(output) => Active::Raster {
+                        request,
                         dest,
                         settings,
                         page: 0,
@@ -1032,6 +1061,7 @@ impl<'p> Session<'_, 'p> {
                     },
                     Err(error) => {
                         (self.emit)(Event::JobFailed {
+                            request,
                             kind: JobKind::Raster,
                             error,
                         });
@@ -1052,12 +1082,13 @@ impl<'p> Session<'_, 'p> {
                     area: 0.0,
                 }
             }
-            Job::Export { dest } => Active::Export {
+            Job::Export { request, dest } => Active::Export {
+                request,
                 dest,
                 page: 0,
                 pages: Vec::with_capacity(page_count as usize),
             },
-            Job::Print(target) => match if self.modified {
+            Job::Print { request, target } => match if self.modified {
                 self.document
                     .save_to_bytes()
                     .map_err(|e| e.to_string())
@@ -1065,20 +1096,26 @@ impl<'p> Session<'_, 'p> {
             } else {
                 print::Session::begin(target, &self.info)
             } {
-                Ok(session) => Active::Print(session),
+                Ok(session) => Active::Print { request, session },
                 Err(error) => {
                     (self.emit)(Event::JobFailed {
+                        request,
                         kind: JobKind::Print,
                         error,
                     });
                     return;
                 }
             },
-            Job::Save { dest } => Active::Save { dest },
-            Job::Compact { dest } => Active::Compact { dest },
-            Job::Extract { dest, pages } => {
-                if dest == self.info.path {
+            Job::Save { request, dest } => Active::Save { request, dest },
+            Job::Compact { request, dest } => Active::Compact { request, dest },
+            Job::Extract {
+                request,
+                dest,
+                pages,
+            } => {
+                if same_file(&dest, &self.info.path) {
                     (self.emit)(Event::JobFailed {
+                        request,
                         kind: JobKind::Extract,
                         error: "请选择其他路径，以免替换当前 PDF。".into(),
                     });
@@ -1107,6 +1144,7 @@ impl<'p> Session<'_, 'p> {
                             .copy_pages_from_document(&self.document, &range, 0)
                     {
                         (self.emit)(Event::JobFailed {
+                            request,
                             kind: JobKind::Extract,
                             error: format!("无法复制所选页面：{error}"),
                         });
@@ -1118,11 +1156,13 @@ impl<'p> Session<'_, 'p> {
                     Ok(output) => {
                         let total = pages.len() as u32;
                         (self.emit)(Event::Progress {
+                            request,
                             kind: JobKind::Extract,
                             done: total,
                             total,
                         });
                         Active::Extract {
+                            request,
                             dest,
                             total,
                             output,
@@ -1130,6 +1170,7 @@ impl<'p> Session<'_, 'p> {
                     }
                     Err(error) => {
                         (self.emit)(Event::JobFailed {
+                            request,
                             kind: JobKind::Extract,
                             error,
                         });
@@ -1263,10 +1304,20 @@ impl<'p> Session<'_, 'p> {
         };
 
         let kind = job.kind();
+        let request = match &job {
+            Active::Raster { request, .. }
+            | Active::Estimate { request, .. }
+            | Active::Export { request, .. }
+            | Active::Print { request, .. }
+            | Active::Save { request, .. }
+            | Active::Extract { request, .. }
+            | Active::Compact { request, .. } => *request,
+        };
         let page_count = self.info.pages.len() as u32;
 
         let outcome: Result<Option<Active>, String> = match job {
             Active::Raster {
+                request,
                 dest,
                 settings,
                 page,
@@ -1277,11 +1328,13 @@ impl<'p> Session<'_, 'p> {
                     let image = raster::render(&self.document, page, size, settings)?;
                     output.add(page, size, &image, settings)?;
                     (self.emit)(Event::Progress {
+                        request,
                         kind,
                         done: page + 1,
                         total: page_count,
                     });
                     Ok(Some(Active::Raster {
+                        request,
                         dest,
                         settings,
                         page: page + 1,
@@ -1292,7 +1345,10 @@ impl<'p> Session<'_, 'p> {
                         raster::Output::Pdf(document) => atomic_save(document, &dest)?,
                         raster::Output::Images(_) => output.publish_images(&dest)?,
                     }
-                    (self.emit)(Event::Exported(dest));
+                    (self.emit)(Event::Exported {
+                        request,
+                        path: dest,
+                    });
                     Ok(None)
                 }
             })(),
@@ -1349,6 +1405,7 @@ impl<'p> Session<'_, 'p> {
                 }
             }
             Active::Export {
+                request,
                 dest,
                 page,
                 mut pages,
@@ -1367,12 +1424,14 @@ impl<'p> Session<'_, 'p> {
                     pages.push(markdown::Page::new(&text, size, rules));
 
                     (self.emit)(Event::Progress {
+                        request,
                         kind,
                         done: page + 1,
                         total: page_count,
                     });
 
                     Ok(Some(Active::Export {
+                        request,
                         dest,
                         page: page + 1,
                         pages,
@@ -1380,39 +1439,55 @@ impl<'p> Session<'_, 'p> {
                 } else {
                     let output = markdown::render(&pages, &self.info.outline);
 
-                    std::fs::write(&dest, output)
-                        .map(|()| {
-                            (self.emit)(Event::Exported(dest));
-                            None
-                        })
-                        .map_err(|error| error.to_string())
+                    match atomic_write(&dest, output.as_bytes()) {
+                        Ok(()) => {
+                            (self.emit)(Event::Exported {
+                                request,
+                                path: dest,
+                            });
+                            Ok(None)
+                        }
+                        Err(error) => Err(error.to_string()),
+                    }
                 }
             }
-            Active::Print(mut session) => match session.step() {
+            Active::Print {
+                request,
+                mut session,
+            } => match session.step() {
                 Ok(Some((done, total))) => {
-                    (self.emit)(Event::Progress { kind, done, total });
-                    Ok(Some(Active::Print(session)))
+                    (self.emit)(Event::Progress {
+                        request,
+                        kind,
+                        done,
+                        total,
+                    });
+                    Ok(Some(Active::Print { request, session }))
                 }
                 Ok(None) => {
-                    (self.emit)(Event::Printed);
+                    (self.emit)(Event::Printed { request });
                     Ok(None)
                 }
                 Err(error) => Err(error),
             },
-            Active::Save { dest } => match self.save_current(dest.clone()) {
+            Active::Save { request, dest } => match self.save_current(dest.clone()) {
                 Ok(info) => {
-                    (self.emit)(Event::Saved { info, path: dest });
+                    (self.emit)(Event::Saved {
+                        request,
+                        info,
+                        path: dest,
+                    });
                     Ok(None)
                 }
                 Err(error) => Err(error),
             },
-            Active::Compact { dest } => (|| {
+            Active::Compact { request, dest } => (|| {
                 let before = fs::metadata(&self.info.path)
                     .map(|meta| meta.len())
                     .unwrap_or(0);
                 let temp = stage_save(&self.document, &dest)?;
                 let after = fs::metadata(&temp).map(|meta| meta.len()).unwrap_or(0);
-                let same_path = dest == self.info.path;
+                let same_path = same_file(&dest, &self.info.path);
                 let replaced = !same_path || after < before;
 
                 if same_path && after >= before {
@@ -1426,14 +1501,18 @@ impl<'p> Session<'_, 'p> {
                     self.source_baseline = None;
                     self.modified = false;
                     (self.emit)(Event::Saved {
+                        request,
                         info,
                         path: dest.clone(),
                     });
                 } else {
-                    publish_save(&temp, &dest)?;
+                    publish_save(&temp, &dest).inspect_err(|_| {
+                        let _ = fs::remove_file(&temp);
+                    })?;
                 }
 
                 (self.emit)(Event::Compacted {
+                    request,
                     path: dest,
                     before,
                     after,
@@ -1442,12 +1521,14 @@ impl<'p> Session<'_, 'p> {
                 Ok(None)
             })(),
             Active::Extract {
+                request,
                 dest,
                 total,
                 output,
             } => match atomic_save(&output, &dest) {
                 Ok(()) => {
                     (self.emit)(Event::Extracted {
+                        request,
                         path: dest,
                         pages: total,
                     });
@@ -1459,7 +1540,11 @@ impl<'p> Session<'_, 'p> {
 
         match outcome {
             Ok(next) => self.job = next,
-            Err(error) => (self.emit)(Event::JobFailed { kind, error }),
+            Err(error) => (self.emit)(Event::JobFailed {
+                request,
+                kind,
+                error,
+            }),
         }
     }
 }
@@ -1499,9 +1584,7 @@ fn remap_outline(outline: &[OutlineItem], sources: &[u32]) -> Vec<OutlineItem> {
         .collect()
 }
 
-fn stage_save(document: &PdfDocument, dest: &Path) -> Result<PathBuf, String> {
-    static SEQUENCE: AtomicU64 = AtomicU64::new(1);
-
+fn temporary_path(dest: &Path) -> PathBuf {
     let parent = dest
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -1509,12 +1592,24 @@ fn stage_save(document: &PdfDocument, dest: &Path) -> Result<PathBuf, String> {
     let name = dest
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "document.pdf".into());
-    let temp = parent.join(format!(
+        .unwrap_or_else(|| "document".into());
+    parent.join(format!(
         ".{name}.folio-{}-{}.tmp",
         std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
+        TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+fn same_file(left: &Path, right: &Path) -> bool {
+    left == right
+        || fs::canonicalize(left)
+            .ok()
+            .zip(fs::canonicalize(right).ok())
+            .is_some_and(|(left, right)| left == right)
+}
+
+fn stage_save(document: &PdfDocument, dest: &Path) -> Result<PathBuf, String> {
+    let temp = temporary_path(dest);
 
     let saved = (|| {
         let mut file = OpenOptions::new()
@@ -1547,6 +1642,24 @@ fn atomic_save(document: &PdfDocument, dest: &Path) -> Result<(), String> {
     publish_save(&temp, dest).inspect_err(|_| {
         let _ = fs::remove_file(&temp);
     })
+}
+
+fn atomic_write(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temp = temporary_path(dest);
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        file.sync_all()?;
+        fs::rename(&temp, dest)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }
 
 struct Region {
@@ -2134,6 +2247,28 @@ fn style_of(char: &PdfPageTextChar, name: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atomic_write_replaces_output_and_cleans_up_failed_staging() {
+        let root = std::env::temp_dir().join(format!(
+            "folio-atomic-write-{}-{}",
+            std::process::id(),
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let dest = root.join("output.md");
+        atomic_write(&dest, b"old").unwrap();
+        atomic_write(&dest, b"new").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+
+        let blocked = root.join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(atomic_write(&blocked, b"cannot replace a directory").is_err());
+        assert!(blocked.is_dir());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        assert!(same_file(&root, &root.join(".")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn recycling_an_edited_document_keeps_its_content_and_returns_to_idle() {

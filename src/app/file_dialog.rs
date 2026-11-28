@@ -3,16 +3,16 @@ use std::time::Duration;
 
 use iced::Task;
 
-use crate::engine;
+use crate::engine::{self, JobKind};
 use crate::motion::Tween;
 use crate::ui::dialog;
 
-use super::{App, Message, Toast, Tone};
+use super::{App, Message, PendingJob, Toast, Tone};
 
 impl App {
     pub(super) fn show_dialog(&mut self, kind: dialog::Kind) {
         if !matches!(kind, dialog::Kind::Settings | dialog::Kind::About)
-            && (self.document_busy
+            && (self.document_busy()
                 || self.opening.is_some()
                 || self.document().is_none_or(|doc| doc.pages.is_empty()))
         {
@@ -121,7 +121,7 @@ impl App {
         let Some(doc) = self.document().cloned() else {
             return Task::none();
         };
-        if self.document_busy || self.opening.is_some() {
+        if self.document_busy() || self.opening.is_some() {
             return Task::none();
         }
         let Some(dialog) = &mut self.dialog else {
@@ -225,7 +225,7 @@ impl App {
         let Some(path) = path else {
             return;
         };
-        if self.document_busy || self.opening.is_some() {
+        if self.document_busy() || self.opening.is_some() {
             return;
         }
         if let Some(current) = self.document()
@@ -237,7 +237,6 @@ impl App {
             self.notify("请选择其他路径，导出和压缩均保存为副本。", Tone::Error);
             return;
         }
-        self.document_busy = true;
         self.dialog_motion.retarget(0.0, Duration::from_millis(160));
         self.toast = Some(Toast {
             text: "正在处理文档…".into(),
@@ -245,10 +244,22 @@ impl App {
             expires: None,
             progress: Some(0.0),
         });
-        match operation {
+        let job_path = path.clone();
+        let request = match operation {
             dialog::Operation::Markdown => self.engine.export_markdown(path),
             dialog::Operation::Compact => self.engine.compact(path),
             dialog::Operation::Raster(settings) => self.engine.export_raster(path, settings),
-        }
+        };
+        let kind = match operation {
+            dialog::Operation::Markdown => JobKind::Export,
+            dialog::Operation::Compact => JobKind::Compact,
+            dialog::Operation::Raster(_) => JobKind::Raster,
+        };
+        self.pending_job = Some(PendingJob {
+            request,
+            doc,
+            kind,
+            path: job_path,
+        });
     }
 }

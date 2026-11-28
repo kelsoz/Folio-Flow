@@ -163,7 +163,7 @@ fn capsule_scroller(palette: Palette, status: scrollable::Status) -> scrollable:
 fn file_capsule(app: &App) -> Element<'_, Message> {
     let palette = app.palette;
     let doc = app.viewer.document();
-    let title: Element<'_, Message> = match (doc, &app.opening) {
+    let title: Element<'_, Message> = match (doc, app.opening_path()) {
         (_, Some(path)) => text(format!(
             "正在打开 {}…",
             path.file_name().unwrap_or_default().to_string_lossy()

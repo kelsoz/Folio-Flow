@@ -4,7 +4,7 @@
 - 基线：`550a5edfd05ea57031a622e7b325185a4b8f54e7`
 - 重构分支：`refactor/architecture-20261129`
 - 范围：正式 Rust + Iced 应用；不含 Rune/WebView 实验
-- 当前进度：阶段 0–4；阶段 5–8 的后台任务、公共 UI、标注准备和候选验收尚未完成
+- 当前进度：阶段 0–5；阶段 6–8 的公共 UI、标注准备和候选验收尚未完成
 
 ## 1. 模块边界
 
@@ -101,9 +101,27 @@ UI 仍可引用 `App`/`Message`；当前重构不引入新的依赖方向或消�
 
 独立 `escape` 订阅忽略 capture status，负责 Esc 与无修饰 Tab；原生 Viewer / Organizer / Sidebar 控件自行维护坐标、capture 与拖动状态。完整物理输入、上下文、消息和业务动作映射见 `docs/INPUT_DISPATCH.md`。
 
-## 6. 已保护与待判定行为
+## 6. 后台任务与文件发布
 
-阶段 1–4 的测试覆盖：
+Engine 为打开、编辑、导入和非估算作业生成单调递增 request ID。事件必须同时匹配请求家族和当前所有者；仅靠文档 ID 或“来了一个完成事件”不足以确认归属。
+
+| 状态 | 所有者 | 匹配与完成规则 |
+|---|---|---|
+| 打开 | `App.opening: Opening { request, path }` | `Opened` / `OpenFailed` 同时匹配 request 与路径；迟到结果不能清掉新打开请求 |
+| 编辑 / 导入 | `App.pending_edit: PendingEdit` | 同一对象保存 request、来源文档、导入标志、回滚历史、动画、焦点和选区；`Edited` / `Imported` 按 request + 家族接收，成功事件的新文档 ID 不等于来源文档 ID；`EditFailed` 还须匹配来源文档 |
+| 文件作业 | `App.pending_job: PendingJob` | 保存 request、文档、种类和目标路径；进度、成功和失败匹配 request + kind，并按事件类型校验文档/路径 |
+| 打印 | `App.pending_print: (request, doc)` | 独立于编辑/文件作业，不把打印设为 document-busy；系统选择器结果另带文档和 dialog serial |
+| 栅格估算 | `dialog.estimate_revision` | 文档 ID + revision；只有当前 PDF 格式估算使用该通道 |
+
+`document_busy()` 只由 pending edit/job 派生，不再维护可分离的布尔值和多个 `pending_edit_*` 字段。编辑失败恢复 `PendingEdit.previous`；保存失败只清当前作业，编辑历史与文档保持可重试。原路径压缩的中间 `Saved` 更新已保存基线，但保留 Compact 所有者直到 `Compacted`。
+
+文件输出统一先在目标同目录创建隐藏临时文件，写入、flush、`sync_all` 后再 rename 发布；失败清理临时文件。Markdown、提取、压缩、纯图 PDF 和保存均沿用它，原路径/符号链接同文件检查先比较字面路径，再比较 canonical 路径。阅读记录与主题/记忆开关仍使用原 JSON 路径和格式。
+
+编辑完成后，Viewer 以新文档 ID 重键高清瓦片和文字；重排复用未变化 source 的缩略图，旋转刷新变化页，删除/导入保留幸存页缓存。阶段 5 未删除调用链代码，也没有在缺少大批量删除测量时改 `EditState::delete_slots`。
+
+## 7. 已保护与待判定行为
+
+阶段 1–5 的测试覆盖：
 
 - 双页右页、手动缩放、Tab、F5/Shift+F5、End、Esc 与恢复。
 - 整理重排后多选但仅焦点起播；退出整理保留结束页。
@@ -113,17 +131,18 @@ UI 仍可引用 `App`/`Message`；当前重构不引入新的依赖方向或消�
 - source/slot 域名区分、缺失 source 不导航、被动滚动不启动导航。
 - 共享快捷键 parity、查找步进方向、数字键同键异义、弹窗 / 放映阻塞。
 - 放映滚轮与中键单次消费、Reader 中键平移、侧栏滚轮单目标、拖出后 release 的基线提交行为。
+- 迟到打开/编辑/导入/作业结果、错误事件家族、旧文件选择结果不能接管新工作。
+- 重排/旋转/删除/导入后的搜索、提取、Markdown、压缩、原路径保存和另存内容链；保存失败保留原文件、编辑、历史和重试能力。
 
 已知差异不在本阶段修复：
 
 - 放映中无修饰 Tab 仍可切换 `immersive`，等待产品判定。
 - 弹窗 Esc 在 Ignored 状态下可能被两条键盘路径消费；Organizer / Sidebar 失焦不取消拖动。
 - 删除当前阅读页后回到第一个幸存 source；undo 后仍停留该页。
-- 打开与部分后台完成事件缺少请求 token，留到阶段 5。
 
 详见 `docs/INPUT_DISPATCH.md`、`docs/REGRESSION_BASELINE.md` 与 `docs/ARCHITECTURE_AUDIT.md`。
 
-## 7. 阶段索引
+## 8. 阶段索引
 
 | 阶段 | 状态 | 主要产物 |
 |---|---|---|
@@ -132,7 +151,7 @@ UI 仍可引用 `App`/`Message`；当前重构不引入新的依赖方向或消�
 | 2 协调层拆分 | 完成 | presentation、native_window、file_dialog 子模块 |
 | 3 页面身份与导航 | 完成 | 本文档、navigation 子模块、显式目标与观察保护测试 |
 | 4 上下文输入 | 完成 | `docs/INPUT_DISPATCH.md`、共享快捷键合并与输入消费测试 |
-| 5 编辑与后台任务 | 待开始 | 请求归属、失败路径与文件数据保护 |
+| 5 编辑与后台任务 | 完成 | 请求归属、合并待处理状态、失败路径与原子文件发布 |
 | 6 公共 UI 与动画 | 待开始 | 共享控件、动画所有者与帧调度验证 |
 | 7 标注准备 | 待开始 | `docs/ANNOTATION_READINESS.md` 与几何验证 |
 | 8 候选交付 | 待开始 | Release 候选包、`docs/REFACTOR_REPORT.md`、用户实测与最终复审 |

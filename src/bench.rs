@@ -26,7 +26,7 @@ pub fn run(path: PathBuf) -> i32 {
 
     let doc = loop {
         match events.recv() {
-            Ok(Event::Opened(doc)) => break doc,
+            Ok(Event::Opened { info: doc, .. }) => break doc,
             Ok(Event::OpenFailed { error, .. }) => {
                 eprintln!("error: {error}");
                 return 1;

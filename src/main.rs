@@ -174,8 +174,10 @@ fn export(input: PathBuf, output: PathBuf) -> i32 {
 
     for event in receiver {
         match event {
-            Event::Opened(_) => engine.export_markdown(output.clone()),
-            Event::Exported(path) => {
+            Event::Opened { .. } => {
+                engine.export_markdown(output.clone());
+            }
+            Event::Exported { path, .. } => {
                 trace::mark("exported");
                 trace::memory("exported");
                 println!("{}", path.display());

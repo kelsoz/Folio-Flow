@@ -16,6 +16,7 @@ mod worker;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub use text::{Anchor, Granularity, Link, PageText, Rect, Target};
@@ -35,6 +36,12 @@ pub const THUMBNAIL_WIDTH: u32 = 640;
 /// A search stops after this many matches: beyond it nobody is stepping
 /// through them, and the list would only cost memory.
 pub const MATCH_LIMIT: usize = 20_000;
+
+static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
+
+fn next_request_id() -> u64 {
+    NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TileKey {
@@ -118,19 +125,28 @@ pub enum JobKind {
 
 #[derive(Debug)]
 pub enum Event {
-    Opened(Arc<DocInfo>),
-    Edited(Arc<DocInfo>),
+    Opened {
+        request: u64,
+        info: Arc<DocInfo>,
+    },
+    Edited {
+        request: u64,
+        info: Arc<DocInfo>,
+    },
     Imported {
+        request: u64,
         info: Arc<DocInfo>,
         first_source: u32,
         count: u32,
         slot: u32,
     },
     EditFailed {
+        request: u64,
         doc: u64,
         error: String,
     },
     OpenFailed {
+        request: u64,
         path: PathBuf,
         error: String,
     },
@@ -150,6 +166,7 @@ pub enum Event {
         text: Arc<PageText>,
     },
     Progress {
+        request: u64,
         kind: JobKind,
         done: u32,
         total: u32,
@@ -168,28 +185,37 @@ pub enum Event {
         search: u64,
         capped: bool,
     },
-    Exported(PathBuf),
+    Exported {
+        request: u64,
+        path: PathBuf,
+    },
     RasterEstimated {
         doc: u64,
         request: u64,
         bytes: Result<u64, String>,
     },
     Saved {
+        request: u64,
         info: Arc<DocInfo>,
         path: PathBuf,
     },
     Extracted {
+        request: u64,
         path: PathBuf,
         pages: u32,
     },
     Compacted {
+        request: u64,
         path: PathBuf,
         before: u64,
         after: u64,
         replaced: bool,
     },
-    Printed,
+    Printed {
+        request: u64,
+    },
     JobFailed {
+        request: u64,
         kind: JobKind,
         error: String,
     },
@@ -213,6 +239,7 @@ pub struct Wanted {
 pub type Plan = Box<dyn FnOnce(&Arc<DocInfo>) -> Wanted + Send>;
 
 pub(crate) struct Open {
+    pub request: u64,
     pub path: PathBuf,
     pub plan: Option<Plan>,
 }
@@ -246,6 +273,7 @@ pub(crate) struct ImportRequest {
 
 pub(crate) enum Job {
     Raster {
+        request: u64,
         dest: PathBuf,
         settings: raster::Settings,
     },
@@ -254,17 +282,24 @@ pub(crate) enum Job {
         settings: raster::Settings,
     },
     Export {
+        request: u64,
         dest: PathBuf,
     },
-    Print(print::Target),
+    Print {
+        request: u64,
+        target: print::Target,
+    },
     Save {
+        request: u64,
         dest: PathBuf,
     },
     Extract {
+        request: u64,
         dest: PathBuf,
         pages: Vec<u32>,
     },
     Compact {
+        request: u64,
         dest: PathBuf,
     },
 }
@@ -272,8 +307,8 @@ pub(crate) enum Job {
 #[derive(Default)]
 pub(crate) struct Queue {
     pub open: Option<Open>,
-    pub edit: Option<EditRequest>,
-    pub import: Option<ImportRequest>,
+    pub edit: Option<(u64, EditRequest)>,
+    pub import: Option<(u64, ImportRequest)>,
     /// The document `wanted` was drawn up for.
     pub doc: u64,
     pub wanted: Wanted,
@@ -338,9 +373,14 @@ impl Engine {
 
     /// Opens a document, replacing the current one and cancelling its work.
     /// With a `plan`, rendering starts before [`Event::Opened`] is answered.
-    pub fn open(&self, path: PathBuf, plan: Option<Plan>) {
+    pub fn open(&self, path: PathBuf, plan: Option<Plan>) -> u64 {
+        let request = next_request_id();
         self.with_queue(|queue| {
-            queue.open = Some(Open { path, plan });
+            queue.open = Some(Open {
+                request,
+                path,
+                plan,
+            });
             queue.wanted = Wanted::default();
             queue.copy = None;
             queue.search = None;
@@ -348,6 +388,7 @@ impl Engine {
             queue.import = None;
             queue.jobs.clear();
         });
+        request
     }
 
     /// Replaces the set of content the UI is missing from document `doc`.
@@ -379,16 +420,28 @@ impl Engine {
         self.with_queue(|queue| queue.search = Some(SearchRequest { id, query, from }));
     }
 
-    pub fn import_pages(&self, request: ImportRequest) {
-        self.with_queue(|queue| queue.import = Some(request));
+    pub fn import_pages(&self, request: ImportRequest) -> u64 {
+        let id = next_request_id();
+        self.with_queue(|queue| queue.import = Some((id, request)));
+        id
     }
 
-    pub fn apply_edit(&self, request: EditRequest) {
-        self.with_queue(|queue| queue.edit = Some(request));
+    pub fn apply_edit(&self, request: EditRequest) -> u64 {
+        let id = next_request_id();
+        self.with_queue(|queue| queue.edit = Some((id, request)));
+        id
     }
 
-    pub fn export_raster(&self, dest: PathBuf, settings: raster::Settings) {
-        self.with_queue(|queue| queue.jobs.push_back(Job::Raster { dest, settings }));
+    pub fn export_raster(&self, dest: PathBuf, settings: raster::Settings) -> u64 {
+        let request = next_request_id();
+        self.with_queue(|queue| {
+            queue.jobs.push_back(Job::Raster {
+                request,
+                dest,
+                settings,
+            })
+        });
+        request
     }
 
     pub fn estimate_raster(&self, request: u64, settings: raster::Settings) {
@@ -400,24 +453,40 @@ impl Engine {
         });
     }
 
-    pub fn export_markdown(&self, dest: PathBuf) {
-        self.with_queue(|queue| queue.jobs.push_back(Job::Export { dest }));
+    pub fn export_markdown(&self, dest: PathBuf) -> u64 {
+        let request = next_request_id();
+        self.with_queue(|queue| queue.jobs.push_back(Job::Export { request, dest }));
+        request
     }
 
-    pub fn print(&self, target: print::Target) {
-        self.with_queue(|queue| queue.jobs.push_back(Job::Print(target)));
+    pub fn print(&self, target: print::Target) -> u64 {
+        let request = next_request_id();
+        self.with_queue(|queue| queue.jobs.push_back(Job::Print { request, target }));
+        request
     }
 
-    pub fn save(&self, dest: PathBuf) {
-        self.with_queue(|queue| queue.jobs.push_back(Job::Save { dest }));
+    pub fn save(&self, dest: PathBuf) -> u64 {
+        let request = next_request_id();
+        self.with_queue(|queue| queue.jobs.push_back(Job::Save { request, dest }));
+        request
     }
 
-    pub fn extract(&self, dest: PathBuf, pages: Vec<u32>) {
-        self.with_queue(|queue| queue.jobs.push_back(Job::Extract { dest, pages }));
+    pub fn extract(&self, dest: PathBuf, pages: Vec<u32>) -> u64 {
+        let request = next_request_id();
+        self.with_queue(|queue| {
+            queue.jobs.push_back(Job::Extract {
+                request,
+                dest,
+                pages,
+            })
+        });
+        request
     }
 
-    pub fn compact(&self, dest: PathBuf) {
-        self.with_queue(|queue| queue.jobs.push_back(Job::Compact { dest }));
+    pub fn compact(&self, dest: PathBuf) -> u64 {
+        let request = next_request_id();
+        self.with_queue(|queue| queue.jobs.push_back(Job::Compact { request, dest }));
+        request
     }
 }
 
@@ -504,7 +573,7 @@ pub(crate) mod tests {
         };
 
         fixture.doc = fixture.wait(|event| match event {
-            Event::Opened(doc) => Some(doc),
+            Event::Opened { info: doc, .. } => Some(doc),
             _ => None,
         });
 
@@ -582,7 +651,7 @@ pub(crate) mod tests {
             rotations: Vec::new(),
         });
         let edited = fixture.wait(|event| match event {
-            Event::Edited(doc) => Some(doc),
+            Event::Edited { info: doc, .. } => Some(doc),
             _ => None,
         });
 
@@ -609,14 +678,16 @@ pub(crate) mod tests {
             rotations: vec![(2, 1)],
         });
         let edited = fixture.wait(|event| match event {
-            Event::Edited(doc) => Some(doc),
+            Event::Edited { info: doc, .. } => Some(doc),
             _ => None,
         });
         let expected = page_text(&fixture, &edited, 0);
 
         fixture.engine.save(path.clone());
         fixture.wait(|event| match event {
-            Event::Saved { info, path: saved } => {
+            Event::Saved {
+                info, path: saved, ..
+            } => {
                 assert_eq!(saved, path);
                 Some(info)
             }
@@ -641,7 +712,7 @@ pub(crate) mod tests {
             rotations: vec![(0, 1)],
         });
         fixture.wait(|event| match event {
-            Event::Edited(_) => Some(()),
+            Event::Edited { .. } => Some(()),
             _ => None,
         });
         fixture.engine.save(path.clone());
@@ -686,7 +757,7 @@ pub(crate) mod tests {
             rotations: Vec::new(),
         });
         fixture.wait(|event| match event {
-            Event::Edited(_) => Some(()),
+            Event::Edited { .. } => Some(()),
             _ => None,
         });
         fixture.engine.save(saved.clone());
@@ -696,7 +767,7 @@ pub(crate) mod tests {
         });
         fixture.engine.extract(extracted.clone(), vec![1, 0]);
         let count = fixture.wait(|event| match event {
-            Event::Extracted { path, pages } => {
+            Event::Extracted { path, pages, .. } => {
                 assert_eq!(path, extracted);
                 Some(pages)
             }
@@ -714,6 +785,149 @@ pub(crate) mod tests {
         assert_eq!(extracted_doc.doc.pages.len(), 2);
         assert_eq!(page_text(&extracted_doc, &extracted_doc.doc, 0), first);
         assert_eq!(page_text(&extracted_doc, &extracted_doc.doc, 1), last);
+    }
+
+    #[test]
+    fn edited_and_imported_pages_survive_search_extract_export_compact_and_both_saves() {
+        let root = std::env::temp_dir().join(format!(
+            "folio-content-chain-{}-{}",
+            std::process::id(),
+            std::sync::atomic::AtomicU64::new(1).fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let original_path = root.join("original.pdf");
+        let import_path = root.join("import.pdf");
+        std::fs::copy(fixture_path(), &original_path).unwrap();
+        std::fs::copy(fixture_path(), &import_path).unwrap();
+        let mut fixture = open_path(original_path.clone());
+        let original = fixture.doc.clone();
+        let texts: Vec<_> = (0..3)
+            .map(|page| page_text(&fixture, &original, page))
+            .collect();
+        let same_lines = |left: &str, right: &str| {
+            let mut left = left.lines().collect::<Vec<_>>();
+            let mut right = right.lines().collect::<Vec<_>>();
+            left.sort_unstable();
+            right.sort_unstable();
+            left == right
+        };
+
+        fixture.engine.apply_edit(EditRequest {
+            doc: original.id,
+            sources: vec![2, 0],
+            rotations: vec![(2, 1)],
+        });
+        fixture.doc = fixture.wait(|event| match event {
+            Event::Edited { info, .. } => Some(info),
+            _ => None,
+        });
+        fixture.engine.import_pages(ImportRequest {
+            edit: EditRequest {
+                doc: fixture.doc.id,
+                sources: vec![2, 0],
+                rotations: vec![(2, 1)],
+            },
+            path: import_path,
+            slot: 1,
+        });
+        let imported = fixture.wait(|event| match event {
+            Event::Imported {
+                info,
+                first_source,
+                count,
+                slot,
+                ..
+            } => {
+                assert_eq!((first_source, count, slot), (3, 3, 1));
+                Some(info)
+            }
+            _ => None,
+        });
+        fixture.doc = imported;
+        assert_eq!(fixture.doc.pages.len(), 5);
+
+        fixture.engine.apply_edit(EditRequest {
+            doc: fixture.doc.id,
+            sources: vec![4, 2, 0, 1],
+            rotations: vec![(4, 1)],
+        });
+        fixture.doc = fixture.wait(|event| match event {
+            Event::Edited { info, .. } => Some(info),
+            _ => None,
+        });
+        assert_eq!(fixture.doc.pages.len(), 4);
+        assert!(same_lines(&page_text(&fixture, &fixture.doc, 0), &texts[1]));
+        assert_eq!(page_text(&fixture, &fixture.doc, 1), texts[2]);
+        assert_eq!(page_text(&fixture, &fixture.doc, 2), texts[0]);
+        assert_eq!(page_text(&fixture, &fixture.doc, 3), texts[1]);
+        assert_eq!(search(&fixture, 91, "closing remarks", 0).len(), 1);
+
+        let extracted = root.join("extracted.pdf");
+        fixture.engine.extract(extracted.clone(), vec![1, 2]);
+        fixture.wait(|event| match event {
+            Event::Extracted { path, pages, .. } => {
+                assert_eq!(path, extracted);
+                assert_eq!(pages, 2);
+                Some(())
+            }
+            _ => None,
+        });
+        let markdown = root.join("export.md");
+        fixture.engine.export_markdown(markdown.clone());
+        fixture.wait(|event| match event {
+            Event::Exported { path, .. } => {
+                assert_eq!(path, markdown);
+                Some(())
+            }
+            _ => None,
+        });
+        let exported = std::fs::read_to_string(&markdown).unwrap();
+        assert!(exported.contains("Sample Document"));
+        assert!(exported.contains("closing remarks"));
+
+        let compacted = root.join("compacted.pdf");
+        fixture.engine.compact(compacted.clone());
+        fixture.wait(|event| match event {
+            Event::Compacted { path, .. } => {
+                assert_eq!(path, compacted);
+                Some(())
+            }
+            _ => None,
+        });
+        fixture.engine.save(original_path.clone());
+        fixture.wait(|event| match event {
+            Event::Saved { path, .. } => {
+                assert_eq!(path, original_path);
+                Some(())
+            }
+            _ => None,
+        });
+        let saved_as = root.join("saved-as.pdf");
+        fixture.engine.save(saved_as.clone());
+        fixture.wait(|event| match event {
+            Event::Saved { path, .. } => {
+                assert_eq!(path, saved_as);
+                Some(())
+            }
+            _ => None,
+        });
+        drop(fixture);
+
+        for path in [&original_path, &saved_as, &compacted] {
+            let reopened = open_path(path.clone());
+            assert_eq!(reopened.doc.pages.len(), 4);
+            assert!(same_lines(
+                &page_text(&reopened, &reopened.doc, 0),
+                &texts[1]
+            ));
+            assert_eq!(page_text(&reopened, &reopened.doc, 1), texts[2]);
+        }
+        let extracted_doc = open_path(extracted);
+        assert_eq!(extracted_doc.doc.pages.len(), 2);
+        assert_eq!(page_text(&extracted_doc, &extracted_doc.doc, 0), texts[2]);
+        assert_eq!(page_text(&extracted_doc, &extracted_doc.doc, 1), texts[0]);
+        drop(extracted_doc);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -740,7 +954,7 @@ pub(crate) mod tests {
             rotations: vec![(last_page, 1)],
         });
         let edited = fixture.wait(|event| match event {
-            Event::Edited(doc) => Some(doc),
+            Event::Edited { info: doc, .. } => Some(doc),
             _ => None,
         });
         assert_eq!(edited.pages.len(), 3);
@@ -771,7 +985,7 @@ pub(crate) mod tests {
             std::env::temp_dir().join(format!("folio-real-extracted-{}.pdf", std::process::id()));
         reopened.engine.extract(extracted.clone(), vec![1, 2]);
         reopened.wait(|event| match event {
-            Event::Extracted { path, pages } => Some((path, pages)),
+            Event::Extracted { path, pages, .. } => Some((path, pages)),
             _ => None,
         });
         drop(reopened);
@@ -794,6 +1008,7 @@ pub(crate) mod tests {
                 before,
                 after,
                 replaced,
+                ..
             } => {
                 assert_eq!(saved, path);
                 assert!(replaced);
@@ -942,7 +1157,7 @@ pub(crate) mod tests {
         // Nothing else is asked of the engine, and the thumbnail still comes.
         loop {
             match events.recv_timeout(Duration::from_secs(20)) {
-                Ok(Event::Opened(_)) => opened = true,
+                Ok(Event::Opened { .. }) => opened = true,
                 Ok(Event::Thumbnail { page, .. }) => {
                     assert_eq!(page, 2);
                     break;
@@ -1269,7 +1484,7 @@ pub(crate) mod tests {
         fixture.engine.export_markdown(dest.clone());
 
         let written = fixture.wait(|event| match event {
-            Event::Exported(path) => Some(path),
+            Event::Exported { path, .. } => Some(path),
             _ => None,
         });
 
@@ -1358,7 +1573,7 @@ pub(crate) mod tests {
             rotations: vec![(sources[0], 1)],
         });
         fixture.doc = fixture.wait(|event| {
-            if let Event::Edited(info) = event {
+            if let Event::Edited { info, .. } = event {
                 Some(info)
             } else {
                 None
@@ -1375,7 +1590,7 @@ pub(crate) mod tests {
             let dest = root.join(format!("{format:?}"));
             fixture.engine.export_raster(dest.clone(), settings);
             let exported = fixture.wait(|event| {
-                if let Event::Exported(path) = event {
+                if let Event::Exported { path, .. } = event {
                     Some(path)
                 } else {
                     None
@@ -1446,7 +1661,7 @@ pub(crate) mod tests {
             rotations: vec![],
         });
         fixture.doc = fixture.wait(|event| {
-            if let Event::Edited(info) = event {
+            if let Event::Edited { info, .. } = event {
                 Some(info)
             } else {
                 None
@@ -1515,6 +1730,7 @@ pub(crate) mod tests {
                 first_source,
                 count,
                 slot,
+                ..
             } => {
                 assert_eq!(slot, 1);
                 Some((info, first_source, count))
@@ -1544,7 +1760,7 @@ pub(crate) mod tests {
             .unwrap();
             fixture.engine.print(target);
             fixture.wait(|event| {
-                if matches!(event, Event::Printed) {
+                if matches!(event, Event::Printed { .. }) {
                     Some(())
                 } else {
                     None
@@ -1565,7 +1781,7 @@ pub(crate) mod tests {
             rotations: vec![],
         });
         fixture.doc = fixture.wait(|event| {
-            if let Event::Edited(info) = event {
+            if let Event::Edited { info, .. } = event {
                 Some(info)
             } else {
                 None
@@ -1578,7 +1794,7 @@ pub(crate) mod tests {
             rotations: vec![(3, 1)],
         });
         fixture.doc = fixture.wait(|event| {
-            if let Event::Edited(info) = event {
+            if let Event::Edited { info, .. } = event {
                 Some(info)
             } else {
                 None
@@ -1669,7 +1885,7 @@ pub(crate) mod tests {
             rotations: vec![],
         });
         fixture.doc = fixture.wait(|event| {
-            if let Event::Edited(info) = event {
+            if let Event::Edited { info, .. } = event {
                 Some(info)
             } else {
                 None

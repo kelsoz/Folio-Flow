@@ -310,4 +310,5 @@ baseline 便携包位于 `../TEMP/refactor-20261129/run-550a5ed-01/baseline-550a
 - 未测空闲 CPU/GPU、显存、多显示器、最大化/还原的系统级还原、macOS 和物理触控板手感。
 - 混排样本覆盖 0° 横竖页，不覆盖非零 CropBox、UserUnit、MediaBox 异常和 90°/180°/270° 旋转；阶段 7 用已知几何真值补测。
 - SaveTo 令牌、Opened 令牌和无 ID 完成事件目前是疑似风险，未在生产代码中修复。
+- 阶段 5 后续：上述打开/作业/编辑归属风险已按 request ID 与文档/路径/家族修复；保存失败、内容链和原子发布已有回归用例，详见 `docs/ARCHITECTURE.md` 第 6 节。
 - 放映中 Tab 是已复现的产品行为差异，未修复。

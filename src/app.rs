@@ -102,6 +102,28 @@ enum LeaveAction {
     Close,
 }
 
+pub(crate) struct Opening {
+    request: u64,
+    path: PathBuf,
+}
+
+struct PendingEdit {
+    request: u64,
+    doc: u64,
+    imported: bool,
+    previous: EditHistory,
+    animation: Option<EditAnimation>,
+    focus: Option<u32>,
+    selection: Vec<u32>,
+}
+
+struct PendingJob {
+    request: u64,
+    doc: u64,
+    kind: JobKind,
+    path: PathBuf,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum LeaveChoice {
     Save,
@@ -202,12 +224,18 @@ pub enum Message {
     DeletePages,
     Extract,
     ExtractTo {
+        doc: u64,
+        serial: u64,
         path: Option<PathBuf>,
         pages: Vec<u32>,
     },
     Save,
     SaveAs,
-    SaveTo(Option<PathBuf>),
+    SaveTo {
+        doc: u64,
+        serial: u64,
+        path: Option<PathBuf>,
+    },
     Compact,
     DialogClose,
     LeaveChoice(LeaveChoice),
@@ -227,8 +255,16 @@ pub enum Message {
     ToggleMore,
     Export,
     Print,
-    PrintOwner(isize),
-    PrintTarget(Once<Result<Option<print::Target>, String>>),
+    PrintOwner {
+        owner: isize,
+        doc: u64,
+        serial: u64,
+    },
+    PrintTarget {
+        doc: u64,
+        serial: u64,
+        target: Once<Result<Option<print::Target>, String>>,
+    },
     ToggleTheme,
     ShowSettings,
     ShowAbout,
@@ -493,7 +529,7 @@ pub struct App {
     pub page_input: String,
     pub find: Find,
     pub toast: Option<Toast>,
-    pub opening: Option<PathBuf>,
+    pub opening: Option<Opening>,
     pub more_open: bool,
     pub remember_reading: bool,
     reading_store: crate::reading::Store,
@@ -504,13 +540,11 @@ pub struct App {
     pub dialog_motion: Tween,
     dialog_serial: u64,
     estimate_revision: u64,
-    document_busy: bool,
     leave_action: Option<LeaveAction>,
     leave_after_save: bool,
-    pending_edit_previous: Option<EditHistory>,
-    pending_edit_animation: Option<EditAnimation>,
-    pending_edit_focus: Option<u32>,
-    pending_edit_selection: Vec<u32>,
+    pending_edit: Option<PendingEdit>,
+    pending_job: Option<PendingJob>,
+    pending_print: Option<(u64, u64)>,
     pub(crate) edit_animation: Option<EditAnimation>,
     sidebar_animating: bool,
     organizer_animating: bool,
@@ -618,13 +652,11 @@ impl App {
             dialog_motion: Tween::new(0.0),
             dialog_serial: 0,
             estimate_revision: 0,
-            document_busy: false,
             leave_action: None,
             leave_after_save: false,
-            pending_edit_previous: None,
-            pending_edit_animation: None,
-            pending_edit_focus: None,
-            pending_edit_selection: Vec::new(),
+            pending_edit: None,
+            pending_job: None,
+            pending_print: None,
             edit_animation: None,
             sidebar_animating: false,
             organizer_animating: false,
@@ -788,7 +820,7 @@ impl App {
         if !self.remember_reading
             || self.reading_suppressed
             || self.edits.dirty()
-            || self.document_busy
+            || self.document_busy()
         {
             return;
         }
@@ -822,21 +854,19 @@ impl App {
         self.dialog = None;
         self.dialog_motion = Tween::new(0.0);
         self.dialog_serial += 1;
-        self.opening = Some(path.clone());
-        self.document_busy = false;
-        if let Some(previous) = self.pending_edit_previous.take() {
-            self.edits.restore(previous);
+        self.pending_job = None;
+        self.pending_print = None;
+        if let Some(pending) = self.pending_edit.take() {
+            self.edits.restore(pending.previous);
             self.order = self.edits.current().order.clone();
         }
-        self.pending_edit_animation = None;
-        self.pending_edit_focus = None;
-        self.pending_edit_selection.clear();
         self.edit_animation = None;
         self.sidebar_animating = false;
         self.organizer_animating = false;
         self.last_wanted = None;
         self.more_open = false;
-        self.engine.open(path, Some(self.plan()));
+        let request = self.engine.open(path.clone(), Some(self.plan()));
+        self.opening = Some(Opening { request, path });
     }
 
     /// Works out what a document about to be opened will be asked for
@@ -942,7 +972,7 @@ impl App {
     fn update_drop_target(&mut self, point: Option<Point>, autoscroll: bool) {
         let previous = self.external_drop.target;
         self.external_drop.target = None;
-        if self.document().is_none() || self.document_busy || self.dialog.is_some() {
+        if self.document().is_none() || self.document_busy() || self.dialog.is_some() {
             return;
         }
         let Some(point) = point else {
@@ -1007,7 +1037,7 @@ impl App {
     }
 
     fn request_leave(&mut self, action: LeaveAction) -> Task<Message> {
-        if self.document_busy {
+        if self.document_busy() {
             self.notify("请等待当前操作完成后再关闭或切换文档", Tone::Info);
             return Task::none();
         }
@@ -1040,8 +1070,12 @@ impl App {
         self.viewer.document()
     }
 
+    pub(crate) fn opening_path(&self) -> Option<&PathBuf> {
+        self.opening.as_ref().map(|opening| &opening.path)
+    }
+
     pub fn document_busy(&self) -> bool {
-        self.document_busy
+        self.pending_edit.is_some() || self.pending_job.is_some()
     }
 
     fn edit_slot(&self, source: u32) -> Option<u32> {
@@ -1103,7 +1137,7 @@ impl App {
     }
 
     fn commit_edit(&mut self, next: EditState) {
-        if self.document_busy || self.opening.is_some() || self.document().is_none() {
+        if self.document_busy() || self.opening.is_some() || self.document().is_none() {
             return;
         }
 
@@ -1163,21 +1197,26 @@ impl App {
             return;
         };
         let state = self.edits.current().clone();
-        self.pending_edit_animation = self.capture_edit_animation(&previous, &state);
-        self.pending_edit_previous = Some(previous);
-        self.pending_edit_selection = selection;
-        self.pending_edit_focus = focus;
-        self.document_busy = true;
-        self.more_open = false;
-        self.engine.apply_edit(engine::EditRequest {
+        let animation = self.capture_edit_animation(&previous, &state);
+        let request = self.engine.apply_edit(engine::EditRequest {
             doc: doc.id,
             sources: state.order.as_sources().to_vec(),
             rotations: state.rotations().collect(),
         });
+        self.pending_edit = Some(PendingEdit {
+            request,
+            doc: doc.id,
+            imported: false,
+            previous,
+            animation,
+            focus,
+            selection,
+        });
+        self.more_open = false;
     }
 
     fn undo_edit(&mut self) {
-        if self.document_busy || self.opening.is_some() {
+        if self.document_busy() || self.opening.is_some() {
             return;
         }
         let previous = self.edits.clone();
@@ -1189,7 +1228,7 @@ impl App {
     }
 
     fn redo_edit(&mut self) {
-        if self.document_busy || self.opening.is_some() {
+        if self.document_busy() || self.opening.is_some() {
             return;
         }
         let previous = self.edits.clone();
@@ -1674,7 +1713,7 @@ impl App {
                 scroll,
                 commit,
             } => {
-                if !self.document_busy {
+                if !self.document_busy() {
                     self.order.move_source(source, slot);
                 }
                 self.organizer.scroll_by(scroll, self.viewer.page_count());
@@ -1719,7 +1758,7 @@ impl App {
                 scroll,
                 commit,
             } => {
-                if !self.document_busy {
+                if !self.document_busy() {
                     self.order.move_source(source, slot);
                 }
                 self.sidebar
@@ -1778,7 +1817,7 @@ impl App {
             }
             Message::OpenDialog => {
                 self.more_open = false;
-                if self.document_busy {
+                if self.document_busy() {
                     return Task::none();
                 }
                 return Task::perform(
@@ -1898,7 +1937,7 @@ impl App {
                     return Task::none();
                 };
                 let pages = self.target_slots();
-                if pages.is_empty() || self.document_busy {
+                if pages.is_empty() || self.document_busy() {
                     return Task::none();
                 }
                 let stem = doc
@@ -1912,6 +1951,8 @@ impl App {
                     format!("{stem}-extracted.pdf")
                 };
                 let directory = doc.path.parent().map(PathBuf::from);
+                self.dialog_serial += 1;
+                let serial = self.dialog_serial;
 
                 return Task::perform(
                     async move {
@@ -1927,15 +1968,27 @@ impl App {
                             .await
                             .map(|file| file.path().to_path_buf())
                     },
-                    move |path| Message::ExtractTo { path, pages },
+                    move |path| Message::ExtractTo {
+                        doc: doc.id,
+                        serial,
+                        path,
+                        pages,
+                    },
                 );
             }
-            Message::ExtractTo { path, pages } => {
+            Message::ExtractTo {
+                doc,
+                serial,
+                path,
+                pages,
+            } => {
                 if let Some(path) = path {
-                    if self.document().is_none() || self.document_busy {
+                    if self.document().is_none_or(|current| current.id != doc)
+                        || self.dialog_serial != serial
+                        || self.document_busy()
+                    {
                         return Task::none();
                     }
-                    self.document_busy = true;
                     self.more_open = false;
                     self.toast = Some(Toast {
                         text: "正在提取页面…".into(),
@@ -1943,7 +1996,13 @@ impl App {
                         expires: None,
                         progress: Some(0.0),
                     });
-                    self.engine.extract(path, pages);
+                    let request = self.engine.extract(path.clone(), pages);
+                    self.pending_job = Some(PendingJob {
+                        request,
+                        doc,
+                        kind: JobKind::Extract,
+                        path,
+                    });
                 }
             }
             Message::Save => {
@@ -1952,14 +2011,13 @@ impl App {
                     self.notify("请先打开 PDF 再保存。", Tone::Error);
                     return Task::none();
                 };
-                if self.document_busy {
+                if self.document_busy() {
                     return Task::none();
                 }
                 if !self.edits.dirty() {
                     self.notify("没有未保存的更改", Tone::Info);
                     return Task::none();
                 }
-                self.document_busy = true;
                 self.more_open = false;
                 self.toast = Some(Toast {
                     text: "正在保存 PDF…".into(),
@@ -1967,13 +2025,19 @@ impl App {
                     expires: None,
                     progress: None,
                 });
-                self.engine.save(doc.path.clone());
+                let request = self.engine.save(doc.path.clone());
+                self.pending_job = Some(PendingJob {
+                    request,
+                    doc: doc.id,
+                    kind: JobKind::Save,
+                    path: doc.path.clone(),
+                });
             }
             Message::SaveAs => {
                 let Some(doc) = self.document().cloned() else {
                     return Task::none();
                 };
-                if self.document_busy {
+                if self.document_busy() {
                     return Task::none();
                 }
                 self.more_open = false;
@@ -1983,6 +2047,8 @@ impl App {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "document.pdf".into());
                 let directory = doc.path.parent().map(PathBuf::from);
+                self.dialog_serial += 1;
+                let serial = self.dialog_serial;
 
                 return Task::perform(
                     async move {
@@ -1998,15 +2064,21 @@ impl App {
                             .await
                             .map(|file| file.path().to_path_buf())
                     },
-                    Message::SaveTo,
+                    move |path| Message::SaveTo {
+                        doc: doc.id,
+                        serial,
+                        path,
+                    },
                 );
             }
-            Message::SaveTo(path) => {
+            Message::SaveTo { doc, serial, path } => {
                 if let Some(path) = path {
-                    if self.document().is_none() || self.document_busy {
+                    if self.document().is_none_or(|current| current.id != doc)
+                        || self.dialog_serial != serial
+                        || self.document_busy()
+                    {
                         return Task::none();
                     }
-                    self.document_busy = true;
                     self.more_open = false;
                     self.toast = Some(Toast {
                         text: "正在保存 PDF…".into(),
@@ -2014,12 +2086,18 @@ impl App {
                         expires: None,
                         progress: None,
                     });
-                    self.engine.save(path);
+                    let request = self.engine.save(path.clone());
+                    self.pending_job = Some(PendingJob {
+                        request,
+                        doc,
+                        kind: JobKind::Save,
+                        path,
+                    });
                 }
             }
             Message::Compact => self.show_dialog(dialog::Kind::Compress),
             Message::LeaveChoice(choice) => {
-                if self.document_busy || self.leave_action.is_none() {
+                if self.document_busy() || self.leave_action.is_none() {
                     return Task::none();
                 }
                 self.dialog_motion.retarget(0.0, Duration::from_millis(160));
@@ -2104,15 +2182,28 @@ impl App {
             },
             Message::Export => self.show_dialog(dialog::Kind::Export),
             Message::Print => {
-                if self.document().is_some() {
-                    return window::oldest()
-                        .and_then(|id| {
-                            window::run(id, |window| native_window::window_handle(window))
-                        })
-                        .map(Message::PrintOwner);
+                if self.document_busy() || self.opening.is_some() {
+                    return Task::none();
                 }
+                let Some(doc) = self.document().cloned() else {
+                    return Task::none();
+                };
+                self.dialog_serial += 1;
+                let serial = self.dialog_serial;
+                return window::oldest()
+                    .and_then(|id| window::run(id, |window| native_window::window_handle(window)))
+                    .map(move |owner| Message::PrintOwner {
+                        owner,
+                        doc: doc.id,
+                        serial,
+                    });
             }
-            Message::PrintOwner(owner) => {
+            Message::PrintOwner { owner, doc, serial } => {
+                if self.document().is_none_or(|current| current.id != doc)
+                    || self.dialog_serial != serial
+                {
+                    return Task::none();
+                }
                 let pages = self.viewer.page_count();
                 let current = self.current_page();
 
@@ -2123,21 +2214,36 @@ impl App {
                     let _ = sender.send(print::prompt(owner, pages, current));
                 });
 
-                return Task::perform(receiver, |target| {
-                    Message::PrintTarget(Once::new(target.unwrap_or(Ok(None))))
+                return Task::perform(receiver, move |target| Message::PrintTarget {
+                    doc,
+                    serial,
+                    target: Once::new(target.unwrap_or(Ok(None))),
                 });
             }
-            Message::PrintTarget(target) => match target.take() {
-                Some(Ok(Some(target))) => {
+            Message::PrintTarget {
+                doc,
+                serial,
+                target,
+            } => match target.take() {
+                Some(Ok(Some(target)))
+                    if self.document().is_some_and(|current| current.id == doc)
+                        && self.dialog_serial == serial =>
+                {
                     self.toast = Some(Toast {
                         text: "正在打印…".into(),
                         tone: Tone::Info,
                         expires: None,
                         progress: Some(0.0),
                     });
-                    self.engine.print(target);
+                    let request = self.engine.print(target);
+                    self.pending_print = Some((request, doc));
                 }
-                Some(Err(error)) => self.notify(error, Tone::Error),
+                Some(Err(error))
+                    if self.document().is_some_and(|current| current.id == doc)
+                        && self.dialog_serial == serial =>
+                {
+                    self.notify(error, Tone::Error);
+                }
                 _ => {}
             },
             Message::ToggleTheme => {
@@ -2192,7 +2298,7 @@ impl App {
             }
             Message::Key(_) => {}
             Message::FileHovered(path) => {
-                if self.document_busy || self.opening.is_some() || self.dialog.is_some() {
+                if self.document_busy() || self.opening.is_some() || self.dialog.is_some() {
                     return Task::none();
                 }
                 self.more_open = false;
@@ -2219,7 +2325,7 @@ impl App {
             }
             Message::FileDropped(path) => return external_position_task(Some(path)),
             Message::DropAt { path, point } => {
-                if self.document_busy || self.opening.is_some() || self.dialog.is_some() {
+                if self.document_busy() || self.opening.is_some() || self.dialog.is_some() {
                     self.notify("请等待当前操作完成后再拖入文件", Tone::Info);
                     return Task::none();
                 }
@@ -2244,11 +2350,8 @@ impl App {
                         return Task::none();
                     }
                     let doc = self.document().unwrap().clone();
-                    self.pending_edit_previous = Some(self.edits.clone());
-                    self.pending_edit_animation = None;
-                    self.document_busy = true;
                     self.external_drop.importing = true;
-                    self.engine.import_pages(engine::ImportRequest {
+                    let request = self.engine.import_pages(engine::ImportRequest {
                         edit: engine::EditRequest {
                             doc: doc.id,
                             sources: self.edits.current().order.as_sources().to_vec(),
@@ -2256,6 +2359,15 @@ impl App {
                         },
                         path,
                         slot: target.slot,
+                    });
+                    self.pending_edit = Some(PendingEdit {
+                        request,
+                        doc: doc.id,
+                        imported: true,
+                        previous: self.edits.clone(),
+                        animation: None,
+                        focus: None,
+                        selection: Vec::new(),
                     });
                     self.toast = Some(Toast {
                         text: "正在插入页面…".into(),
@@ -2341,9 +2453,17 @@ impl App {
         let current = self.document().map(|doc| doc.id);
 
         match event {
-            engine::Event::Opened(doc) => {
+            engine::Event::Opened { request, info } => {
+                if !self
+                    .opening
+                    .as_ref()
+                    .is_some_and(|opening| opening.request == request && opening.path == info.path)
+                {
+                    return Task::none();
+                }
                 trace::mark("opened received");
                 self.opening = None;
+                let doc = info;
 
                 if self.remember_reading
                     && let Some(path) = &self.reading_path
@@ -2373,11 +2493,9 @@ impl App {
                 self.order.reset(self.viewer.page_count());
                 self.edits.reset(self.viewer.page_count());
                 self.viewer_order.reset(self.viewer.page_count());
-                self.document_busy = false;
-                self.pending_edit_previous = None;
-                self.pending_edit_animation = None;
-                self.pending_edit_focus = None;
-                self.pending_edit_selection.clear();
+                self.pending_edit = None;
+                self.pending_job = None;
+                self.pending_print = None;
                 self.edit_animation = None;
                 self.more_open = false;
                 self.set_view(if self.options.organizer {
@@ -2408,118 +2526,73 @@ impl App {
                 return Task::batch([sidebar::reset_scroll(), print]);
             }
             engine::Event::Imported {
+                request,
                 info,
                 first_source,
                 count,
                 slot,
-            } if self.pending_edit_previous.is_some() => {
+            } => {
+                let Some(pending) = self.pending_edit.as_mut() else {
+                    return Task::none();
+                };
+                if pending.request != request || !pending.imported {
+                    return Task::none();
+                }
                 let mut next = self.edits.current().clone();
                 next.order.insert_sources(first_source, count, slot);
                 self.edits.commit(next);
-                self.pending_edit_focus = Some(first_source);
-                self.pending_edit_selection = (first_source..first_source + count).collect();
+                pending.focus = Some(first_source);
+                pending.selection = (first_source..first_source + count).collect();
                 self.external_drop = file_drop::State {
                     settling_doc: Some(info.id),
                     ..file_drop::State::default()
                 };
-                let task = self.engine_event(engine::Event::Edited(info));
+                let pending = self.pending_edit.take().unwrap();
+                self.complete_edit(info, pending);
                 self.notify(
                     format!("已插入 {count} 页，可撤销；按 Ctrl+S 保存"),
                     Tone::Info,
                 );
-                return task;
             }
-            engine::Event::Imported { .. } => {}
-            engine::Event::Edited(doc) if self.pending_edit_previous.is_some() => {
-                let focus = self.pending_edit_focus.take();
-                let selection = std::mem::take(&mut self.pending_edit_selection);
-                let previous = self.pending_edit_previous.take().unwrap();
-                let offset = self.organizer.offset;
-                let invalidated: Vec<_> = previous
-                    .current()
-                    .order
-                    .as_sources()
-                    .iter()
-                    .copied()
-                    .filter(|source| {
-                        rotation(previous.current(), *source)
-                            != rotation(self.edits.current(), *source)
-                    })
-                    .collect();
-
-                self.viewer.set_document_after_edit(
-                    doc.clone(),
-                    &previous.current().order,
-                    &self.edits.current().order,
-                    &invalidated,
-                );
-                self.sidebar.update_document(&doc);
-                self.order = self.edits.current().order.clone();
-                self.viewer_order = self.edits.current().order.clone();
-                self.sidebar.clamp_pages(&self.order, &self.viewer_order);
-                self.organizer.set_document(self.viewer.page_count());
-                self.organizer.offset = offset;
-                self.organizer.clamp(self.viewer.page_count());
-                self.document_busy = false;
-
-                let selected: Vec<_> = selection
-                    .into_iter()
-                    .filter(|source| self.edit_slot(*source).is_some())
-                    .collect();
-                let focus_slot = focus.and_then(|source| self.edit_slot(source));
-
-                match self.view_mode {
-                    ViewMode::Reader => {
-                        if let Some(slot) = focus_slot {
-                            self.navigate(navigation::Request {
-                                destination: navigation::Destination::LoadedSlot {
-                                    page: slot,
-                                    top: None,
-                                },
-                                effect: navigation::Effect::Immediate,
-                            });
-                        }
-                    }
-                    ViewMode::Organizer => {
-                        self.organizer.selected.clear();
-                        self.organizer.selected.extend(selected.iter().copied());
-                        self.organizer.anchor = focus
-                            .filter(|source| self.edit_slot(*source).is_some())
-                            .or_else(|| selected.first().copied());
-                        if let Some(anchor) = self.organizer.anchor {
-                            self.organizer.reveal_source(
-                                anchor,
-                                self.viewer.page_count(),
-                                &self.order,
-                            );
-                        }
-                    }
+            engine::Event::Edited { request, info } => {
+                let Some(pending) = self.pending_edit.as_ref() else {
+                    return Task::none();
+                };
+                if pending.request != request || pending.imported {
+                    return Task::none();
                 }
-
-                if let Some(mut animation) = self.pending_edit_animation.take() {
-                    animation.restart();
-                    self.edit_animation = Some(animation);
-                }
-
-                self.refresh_page_input();
-                if self.find.open {
-                    self.search();
-                }
+                let pending = self.pending_edit.take().unwrap();
+                self.complete_edit(info, pending);
             }
-            engine::Event::EditFailed { doc, error } if Some(doc) == current => {
+            engine::Event::EditFailed {
+                request,
+                doc,
+                error,
+            } => {
+                let Some(pending) = self.pending_edit.as_ref() else {
+                    return Task::none();
+                };
+                if pending.request != request || pending.doc != doc {
+                    return Task::none();
+                }
+                let pending = self.pending_edit.take().unwrap();
                 self.external_drop = file_drop::State::default();
-                self.document_busy = false;
-                if let Some(previous) = self.pending_edit_previous.take() {
-                    self.edits.restore(previous);
-                    self.order = self.edits.current().order.clone();
-                }
-                self.pending_edit_animation = None;
-                self.pending_edit_focus = None;
-                self.pending_edit_selection.clear();
+                self.edits.restore(pending.previous);
+                self.order = self.edits.current().order.clone();
                 self.notify(format!("无法编辑 PDF。{error}"), Tone::Error);
             }
-            engine::Event::Edited(_) | engine::Event::EditFailed { .. } => {}
-            engine::Event::OpenFailed { path, error } => {
+            engine::Event::OpenFailed {
+                request,
+                path,
+                error,
+            } => {
+                if !self
+                    .opening
+                    .as_ref()
+                    .is_some_and(|opening| opening.request == request && opening.path == path)
+                {
+                    return Task::none();
+                }
                 self.opening = None;
 
                 let name = path
@@ -2561,7 +2634,19 @@ impl App {
             | engine::Event::Text { .. }
             | engine::Event::Matches { .. }
             | engine::Event::SearchDone { .. } => {}
-            engine::Event::Progress { kind, done, total } => {
+            engine::Event::Progress {
+                request,
+                kind,
+                done,
+                total,
+            } => {
+                let job = self.pending_job_matches(request, kind, None);
+                let printing = self
+                    .pending_print
+                    .is_some_and(|(id, doc)| id == request && Some(doc) == current);
+                if !job && !printing {
+                    return Task::none();
+                }
                 let label = match kind {
                     JobKind::Export => "正在导出 Markdown…",
                     JobKind::Print => "正在打印…",
@@ -2589,8 +2674,13 @@ impl App {
                 request,
                 bytes,
             } => self.apply_raster_estimate(doc, request, bytes),
-            engine::Event::Exported(path) => {
-                self.document_busy = false;
+            engine::Event::Exported { request, path } => {
+                let Some(job) = self.take_pending_job(request, JobKind::Export, Some(&path)) else {
+                    return Task::none();
+                };
+                if Some(job.doc) != current {
+                    return Task::none();
+                }
                 let name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
@@ -2598,29 +2688,26 @@ impl App {
 
                 self.notify(format!("已导出 {name}"), Tone::Info);
             }
-            engine::Event::Saved { info, path } if Some(info.id) == current => {
-                let selected: Vec<_> = self
-                    .organizer
-                    .selected
-                    .iter()
-                    .filter_map(|source| self.edit_slot(*source))
-                    .collect();
-                let anchor = self
-                    .organizer
-                    .focused()
-                    .and_then(|source| self.edit_slot(source));
-                self.viewer.update_document_info(info.clone());
-                self.sidebar.update_document(&info);
-                self.order.reset(self.viewer.page_count());
-                self.edits.reset(self.viewer.page_count());
-                self.viewer_order.reset(self.viewer.page_count());
-                self.sidebar.clamp_pages(&self.order, &self.viewer_order);
-                if self.view_mode == ViewMode::Organizer {
-                    self.organizer.selected.clear();
-                    self.organizer.selected.extend(selected.iter().copied());
-                    self.organizer.anchor = anchor.or_else(|| selected.first().copied());
+            engine::Event::Saved {
+                request,
+                info,
+                path,
+            } => {
+                if Some(info.id) != current {
+                    return Task::none();
                 }
-                self.document_busy = false;
+                if self.pending_job_matches(request, JobKind::Compact, Some(&path)) {
+                    self.apply_saved_document(info);
+                    return Task::none();
+                }
+                if !self.pending_job_matches(request, JobKind::Save, Some(&path)) {
+                    return Task::none();
+                }
+                let job = self.pending_job.take().unwrap();
+                if job.doc != info.id {
+                    return Task::none();
+                }
+                self.apply_saved_document(info);
                 let name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
@@ -2632,9 +2719,18 @@ impl App {
                     return self.finish_leave(action);
                 }
             }
-            engine::Event::Saved { .. } => {}
-            engine::Event::Extracted { path, pages } => {
-                self.document_busy = false;
+            engine::Event::Extracted {
+                request,
+                path,
+                pages,
+            } => {
+                let Some(job) = self.take_pending_job(request, JobKind::Extract, Some(&path))
+                else {
+                    return Task::none();
+                };
+                if Some(job.doc) != current {
+                    return Task::none();
+                }
                 let name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
@@ -2642,12 +2738,19 @@ impl App {
                 self.notify(format!("已提取 {pages} 页至 {name}"), Tone::Info);
             }
             engine::Event::Compacted {
+                request,
                 path,
                 before,
                 after,
                 replaced,
             } => {
-                self.document_busy = false;
+                let Some(job) = self.take_pending_job(request, JobKind::Compact, Some(&path))
+                else {
+                    return Task::none();
+                };
+                if Some(job.doc) != current {
+                    return Task::none();
+                }
                 let name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
@@ -2674,21 +2777,37 @@ impl App {
                 };
                 self.notify(message, Tone::Info);
             }
-            engine::Event::Printed => self.notify("已发送至打印机", Tone::Info),
-            engine::Event::JobFailed { kind, error } => {
-                if kind == JobKind::Save {
-                    self.leave_action = None;
-                    self.leave_after_save = false;
+            engine::Event::Printed { request } => {
+                if !self
+                    .pending_print
+                    .is_some_and(|(id, doc)| id == request && Some(doc) == current)
+                {
+                    return Task::none();
                 }
-                if matches!(
-                    kind,
-                    JobKind::Save
-                        | JobKind::Extract
-                        | JobKind::Compact
-                        | JobKind::Raster
-                        | JobKind::Export
-                ) {
-                    self.document_busy = false;
+                self.pending_print = None;
+                self.notify("已发送至打印机", Tone::Info);
+            }
+            engine::Event::JobFailed {
+                request,
+                kind,
+                error,
+            } => {
+                if let Some(job) = self.take_pending_job(request, kind, None) {
+                    if Some(job.doc) != current {
+                        return Task::none();
+                    }
+                    if kind == JobKind::Save {
+                        self.leave_action = None;
+                        self.leave_after_save = false;
+                    }
+                } else if kind == JobKind::Print
+                    && self
+                        .pending_print
+                        .is_some_and(|(id, doc)| id == request && Some(doc) == current)
+                {
+                    self.pending_print = None;
+                } else {
+                    return Task::none();
                 }
                 let what = match kind {
                     JobKind::Export => "导出失败",
@@ -2704,6 +2823,125 @@ impl App {
         }
 
         Task::none()
+    }
+
+    fn pending_job_matches(&self, request: u64, kind: JobKind, path: Option<&PathBuf>) -> bool {
+        self.pending_job.as_ref().is_some_and(|job| {
+            job.request == request
+                && self.document().map(|doc| doc.id) == Some(job.doc)
+                && job.kind == kind
+                && path.is_none_or(|path| path == &job.path)
+        })
+    }
+
+    fn take_pending_job(
+        &mut self,
+        request: u64,
+        kind: JobKind,
+        path: Option<&PathBuf>,
+    ) -> Option<PendingJob> {
+        self.pending_job_matches(request, kind, path)
+            .then(|| self.pending_job.take().unwrap())
+    }
+
+    fn complete_edit(&mut self, info: Arc<DocInfo>, pending: PendingEdit) {
+        let PendingEdit {
+            previous,
+            animation,
+            focus,
+            selection,
+            ..
+        } = pending;
+        let offset = self.organizer.offset;
+        let invalidated: Vec<_> = previous
+            .current()
+            .order
+            .as_sources()
+            .iter()
+            .copied()
+            .filter(|source| {
+                rotation(previous.current(), *source) != rotation(self.edits.current(), *source)
+            })
+            .collect();
+
+        self.viewer.set_document_after_edit(
+            info.clone(),
+            &previous.current().order,
+            &self.edits.current().order,
+            &invalidated,
+        );
+        self.sidebar.update_document(&info);
+        self.order = self.edits.current().order.clone();
+        self.viewer_order = self.edits.current().order.clone();
+        self.sidebar.clamp_pages(&self.order, &self.viewer_order);
+        self.organizer.set_document(self.viewer.page_count());
+        self.organizer.offset = offset;
+        self.organizer.clamp(self.viewer.page_count());
+
+        let selected: Vec<_> = selection
+            .into_iter()
+            .filter(|source| self.edit_slot(*source).is_some())
+            .collect();
+        let focus_slot = focus.and_then(|source| self.edit_slot(source));
+
+        match self.view_mode {
+            ViewMode::Reader => {
+                if let Some(slot) = focus_slot {
+                    self.navigate(navigation::Request {
+                        destination: navigation::Destination::LoadedSlot {
+                            page: slot,
+                            top: None,
+                        },
+                        effect: navigation::Effect::Immediate,
+                    });
+                }
+            }
+            ViewMode::Organizer => {
+                self.organizer.selected.clear();
+                self.organizer.selected.extend(selected.iter().copied());
+                self.organizer.anchor = focus
+                    .filter(|source| self.edit_slot(*source).is_some())
+                    .or_else(|| selected.first().copied());
+                if let Some(anchor) = self.organizer.anchor {
+                    self.organizer
+                        .reveal_source(anchor, self.viewer.page_count(), &self.order);
+                }
+            }
+        }
+
+        if let Some(mut animation) = animation {
+            animation.restart();
+            self.edit_animation = Some(animation);
+        }
+
+        self.refresh_page_input();
+        if self.find.open {
+            self.search();
+        }
+    }
+
+    fn apply_saved_document(&mut self, info: Arc<DocInfo>) {
+        let selected: Vec<_> = self
+            .organizer
+            .selected
+            .iter()
+            .filter_map(|source| self.edit_slot(*source))
+            .collect();
+        let anchor = self
+            .organizer
+            .focused()
+            .and_then(|source| self.edit_slot(source));
+        self.viewer.update_document_info(info.clone());
+        self.sidebar.update_document(&info);
+        self.order.reset(self.viewer.page_count());
+        self.edits.reset(self.viewer.page_count());
+        self.viewer_order.reset(self.viewer.page_count());
+        self.sidebar.clamp_pages(&self.order, &self.viewer_order);
+        if self.view_mode == ViewMode::Organizer {
+            self.organizer.selected.clear();
+            self.organizer.selected.extend(selected.iter().copied());
+            self.organizer.anchor = anchor.or_else(|| selected.first().copied());
+        }
     }
 
     /// Advances the scroll test by a frame; at its end, reports and quits.
@@ -3651,7 +3889,7 @@ mod tests {
             assert!(app.dialog.is_none());
             assert!(!app.find.open);
             assert!(!app.edits.dirty());
-            assert!(!app.document_busy);
+            assert!(!app.document_busy());
 
             let _ = app.update(Message::Escape);
 
@@ -3733,7 +3971,7 @@ mod tests {
             commit: true,
         });
         settle(&mut app, |app| {
-            !app.document_busy && app.document().is_some_and(|doc| doc.id != opened)
+            !app.document_busy() && app.document().is_some_and(|doc| doc.id != opened)
         });
         assert_eq!(app.order.as_sources(), &[1, 2, 0]);
         assert_eq!(app.viewer_order.as_sources(), &[1, 2, 0]);
@@ -4159,7 +4397,7 @@ mod tests {
         });
         settle(&mut app, |app| app.document().is_some());
         let _ = app.update(Message::Rotate(1));
-        settle(&mut app, |app| !app.document_busy);
+        settle(&mut app, |app| !app.document_busy());
         assert!(app.edits.dirty());
         let _ = app.update(Message::Open(Some(fixture_path())));
         assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Leave);
@@ -4222,18 +4460,18 @@ mod tests {
             path: image_path.clone(),
             point: Some(point),
         });
-        settle(&mut app, |app| !app.document_busy);
+        settle(&mut app, |app| !app.document_busy());
         assert_eq!(app.viewer.page_count(), 4);
         assert_eq!(app.order.as_sources(), &[3, 0, 1, 2]);
         assert!(app.edits.dirty());
         assert_thumbnail_source(&app, 1, 0);
         let _ = app.update(Message::Undo);
-        settle(&mut app, |app| !app.document_busy);
+        settle(&mut app, |app| !app.document_busy());
         assert_eq!(app.order.as_sources(), &[0, 1, 2]);
         assert!(!app.edits.dirty());
         assert!(!app.edits.can_undo());
         let _ = app.update(Message::Redo);
-        settle(&mut app, |app| !app.document_busy);
+        settle(&mut app, |app| !app.document_busy());
         assert_eq!(app.viewer.page_count(), 4);
         assert!(app.edits.dirty());
         std::fs::remove_file(image_path).unwrap();
@@ -4261,7 +4499,7 @@ mod tests {
             path: path.clone(),
             point: Some(Point::new(200.0, 200.0)),
         });
-        settle(&mut app, |app| !app.document_busy);
+        settle(&mut app, |app| !app.document_busy());
         assert_eq!(app.document().unwrap().id, original);
         assert_eq!(app.viewer.page_count(), 3);
         assert!(!app.edits.can_undo());
@@ -4283,7 +4521,7 @@ mod tests {
         let doc = app.document().unwrap().id;
         let _ = app.key_pressed(Key::Character("r".into()), keyboard::Modifiers::COMMAND);
         assert!(!app.edits.dirty());
-        assert!(!app.document_busy);
+        assert!(!app.document_busy());
         app.estimate_revision = 20;
         let _ = app.engine_event(engine::Event::RasterEstimated {
             doc,
@@ -4307,7 +4545,7 @@ mod tests {
             operation: dialog::Operation::Markdown,
             path: Some(PathBuf::from("must-not-be-written.md")),
         });
-        assert!(!app.document_busy);
+        assert!(!app.document_busy());
         let end = app.dialog_motion.started + Duration::from_millis(250);
         let _ = app.handle(Message::Animate(end));
         assert!(app.dialog.is_none());
@@ -4384,7 +4622,7 @@ mod tests {
             let _ = app.key_pressed(Key::Character("o".into()), keyboard::Modifiers::COMMAND);
             assert!(!app.more_open);
             let _ = app.key_pressed(Key::Character("p".into()), keyboard::Modifiers::COMMAND);
-            assert!(!app.document_busy);
+            assert!(!app.document_busy());
 
             let _ = app.key_pressed(Key::Character("e".into()), keyboard::Modifiers::COMMAND);
             assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Export);
@@ -4550,7 +4788,13 @@ mod tests {
         app.sidebar.show(sidebar::Tab::Outline);
 
         let saved = std::env::temp_dir().join(format!("folio-app-save-{}.pdf", std::process::id()));
-        let _ = app.handle(Message::SaveTo(Some(saved)));
+        let doc = app.document().unwrap().id;
+        let serial = app.dialog_serial;
+        let _ = app.handle(Message::SaveTo {
+            doc,
+            serial,
+            path: Some(saved),
+        });
         settle(&mut app, |app| {
             !app.document_busy()
                 && app
@@ -4581,6 +4825,68 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn failed_save_keeps_edits_history_and_busy_recovery() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root =
+            std::env::temp_dir().join(format!("folio-app-save-failure-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("document.pdf");
+        std::fs::copy(fixture_path(), &path).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let (mut app, _) = App::boot(Options {
+            file: Some(path.clone()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| {
+            app.document().is_some() && app.viewer.is_complete()
+        });
+        let opened = app.document().unwrap().id;
+        let _ = app.handle(Message::Rotate(1));
+        settle(&mut app, |app| {
+            !app.document_busy() && app.document().is_some_and(|doc| doc.id != opened)
+        });
+        let edited = app.document().unwrap().clone();
+        let state = app.edits.current().clone();
+        assert!(app.edits.can_undo());
+
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let _ = app.handle(Message::Save);
+        assert!(app.document_busy());
+        settle(&mut app, |app| {
+            !app.document_busy()
+                && app
+                    .toast
+                    .as_ref()
+                    .is_some_and(|toast| toast.text.starts_with("保存失败"))
+        });
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(app.document().unwrap().id, edited.id);
+        assert_eq!(app.edits.current(), &state);
+        assert!(app.edits.dirty());
+        assert!(app.edits.can_undo());
+        assert!(!app.edits.can_redo());
+
+        drop(lock);
+        let _ = app.handle(Message::Save);
+        settle(&mut app, |app| {
+            !app.document_busy()
+                && app
+                    .toast
+                    .as_ref()
+                    .is_some_and(|toast| toast.text.starts_with("已保存"))
+        });
+        assert!(!app.edits.dirty());
+        assert!(!app.edits.can_undo());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn baseline_deleting_current_reader_page_resets_to_first_survivor_and_undo_keeps_it() {
         let (mut app, _) = App::boot(Options {
             file: Some(fixture_path()),
@@ -4595,7 +4901,7 @@ mod tests {
         let before_delete = app.document().unwrap().id;
         let _ = app.update(Message::DeletePages);
         settle(&mut app, |app| {
-            !app.document_busy && app.document().is_some_and(|doc| doc.id != before_delete)
+            !app.document_busy() && app.document().is_some_and(|doc| doc.id != before_delete)
         });
         assert_eq!(app.order.as_sources(), &[0, 2]);
         assert_eq!(app.viewer.current_page(), 0);
@@ -4605,7 +4911,7 @@ mod tests {
         let before_undo = app.document().unwrap().id;
         let _ = app.update(Message::Undo);
         settle(&mut app, |app| {
-            !app.document_busy && app.document().is_some_and(|doc| doc.id != before_undo)
+            !app.document_busy() && app.document().is_some_and(|doc| doc.id != before_undo)
         });
         assert_eq!(app.order.as_sources(), &[0, 1, 2]);
         assert_eq!(app.viewer.current_page(), 0);
@@ -4627,8 +4933,15 @@ mod tests {
         app.find.searching = true;
         app.show_dialog(dialog::Kind::Compress);
         app.estimate_revision = 7;
-        app.pending_edit_previous = Some(app.edits.clone());
-        app.document_busy = true;
+        app.pending_edit = Some(PendingEdit {
+            request: 77,
+            doc: current,
+            imported: false,
+            previous: app.edits.clone(),
+            animation: None,
+            focus: None,
+            selection: Vec::new(),
+        });
 
         let _ = app.engine_event(engine::Event::Thumbnail {
             doc: stale,
@@ -4664,6 +4977,7 @@ mod tests {
             bytes: Ok(123),
         });
         let _ = app.engine_event(engine::Event::EditFailed {
+            request: 78,
             doc: stale,
             error: "late failure".into(),
         });
@@ -4673,57 +4987,205 @@ mod tests {
         assert_eq!(app.viewer.match_count(), matches);
         assert!(app.find.searching);
         assert!(app.dialog.as_ref().unwrap().estimate.is_none());
-        assert!(app.document_busy);
-        assert!(app.pending_edit_previous.is_some());
+        assert!(app.document_busy());
+        assert_eq!(app.pending_edit.as_ref().unwrap().request, 77);
     }
 
     #[test]
-    fn baseline_unscoped_open_and_job_events_have_no_request_identity() {
+    fn stale_unscoped_open_and_job_events_cannot_take_over_newer_work() {
         let (mut app, _) = App::boot(Options {
             file: Some(fixture_path()),
             ..Options::default()
         });
         settle(&mut app, |app| app.document().is_some());
         let current = app.document().unwrap().id;
-        app.opening = Some(PathBuf::from("new-request.pdf"));
-        let _ = app.engine_event(engine::Event::Opened(Arc::new(engine::DocInfo {
-            id: current + 1,
-            path: PathBuf::from("late-old-request.pdf"),
-            title: String::new(),
-            pages: vec![engine::PageSize {
-                width: 612.0,
-                height: 792.0,
-            }],
-            outline: Vec::new(),
-        })));
-        assert!(app.opening.is_none());
-        assert_eq!(app.document().unwrap().id, current + 1);
-        assert_eq!(
-            app.document().unwrap().path,
-            PathBuf::from("late-old-request.pdf")
-        );
-
-        app.document_busy = true;
-        let _ = app.engine_event(engine::Event::Progress {
-            kind: engine::JobKind::Export,
-            done: 1,
-            total: 2,
+        let requested = PathBuf::from("new-request.pdf");
+        app.opening = Some(Opening {
+            request: 10,
+            path: requested.clone(),
         });
-        assert!(app.document_busy);
-        assert_eq!(app.toast.as_ref().unwrap().progress, Some(0.5));
-        let _ = app.engine_event(engine::Event::Exported(PathBuf::from("late.md")));
-        assert!(!app.document_busy);
+        let _ = app.engine_event(engine::Event::Opened {
+            request: 9,
+            info: Arc::new(engine::DocInfo {
+                id: current + 1,
+                path: PathBuf::from("late-old-request.pdf"),
+                title: String::new(),
+                pages: vec![engine::PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                }],
+                outline: Vec::new(),
+            }),
+        });
+        assert_eq!(
+            app.opening.as_ref().map(|opening| opening.path.as_path()),
+            Some(requested.as_path())
+        );
+        assert_eq!(app.document().unwrap().id, current);
 
-        app.document_busy = true;
+        app.pending_job = Some(PendingJob {
+            request: 20,
+            doc: current,
+            kind: engine::JobKind::Export,
+            path: PathBuf::from("current.md"),
+        });
+        let _ = app.engine_event(engine::Event::Exported {
+            request: 19,
+            path: PathBuf::from("late.md"),
+        });
+        assert!(app.document_busy());
+        assert_eq!(app.pending_job.as_ref().unwrap().request, 20);
+
         app.leave_action = Some(LeaveAction::Close);
         app.leave_after_save = true;
         let _ = app.engine_event(engine::Event::JobFailed {
+            request: 18,
             kind: engine::JobKind::Save,
             error: "late failure".into(),
         });
-        assert!(!app.document_busy);
-        assert!(app.leave_action.is_none());
-        assert!(!app.leave_after_save);
+        assert!(app.document_busy());
+        assert!(app.leave_action.is_some());
+        assert!(app.leave_after_save);
+    }
+
+    #[test]
+    fn stale_edit_failure_cannot_roll_back_a_retry() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| app.document().is_some());
+        let opened = app.document().unwrap().id;
+        let attempt = |app: &mut App, request| {
+            let previous = app.edits.clone();
+            let mut next = previous.current().clone();
+            next.rotate_slots(&[0], 1);
+            app.edits.commit(next);
+            app.pending_edit = Some(PendingEdit {
+                request,
+                doc: opened,
+                imported: false,
+                previous,
+                animation: None,
+                focus: None,
+                selection: Vec::new(),
+            });
+        };
+
+        attempt(&mut app, 101);
+        let _ = app.engine_event(engine::Event::EditFailed {
+            request: 101,
+            doc: opened,
+            error: "first attempt failed".into(),
+        });
+        assert!(!app.document_busy());
+        assert!(!app.edits.dirty());
+
+        attempt(&mut app, 102);
+        let _ = app.engine_event(engine::Event::EditFailed {
+            request: 101,
+            doc: opened,
+            error: "duplicate old failure".into(),
+        });
+        assert_eq!(app.pending_edit.as_ref().unwrap().request, 102);
+        assert!(app.document_busy());
+        assert!(app.edits.dirty());
+    }
+
+    #[test]
+    fn wrong_edit_event_family_cannot_complete_the_pending_owner() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| app.document().is_some());
+        let info = app.document().unwrap().clone();
+        let order = app.order.as_sources().to_vec();
+        app.pending_edit = Some(PendingEdit {
+            request: 51,
+            doc: info.id,
+            imported: false,
+            previous: app.edits.clone(),
+            animation: None,
+            focus: None,
+            selection: Vec::new(),
+        });
+
+        let _ = app.engine_event(engine::Event::Imported {
+            request: 51,
+            info: info.clone(),
+            first_source: 0,
+            count: 1,
+            slot: 0,
+        });
+        assert_eq!(app.pending_edit.as_ref().unwrap().request, 51);
+        assert_eq!(app.order.as_sources(), order);
+
+        app.pending_edit.as_mut().unwrap().imported = true;
+        let _ = app.engine_event(engine::Event::Edited {
+            request: 51,
+            info: info.clone(),
+        });
+        let _ = app.engine_event(engine::Event::EditFailed {
+            request: 51,
+            doc: info.id + 1,
+            error: "wrong document".into(),
+        });
+        assert_eq!(app.pending_edit.as_ref().unwrap().request, 51);
+        assert!(app.document_busy());
+        assert_eq!(app.order.as_sources(), order);
+    }
+
+    #[test]
+    fn stale_file_picker_results_cannot_target_a_new_document() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| app.document().is_some());
+        let old_doc = app.document().unwrap().id;
+        let old_serial = app.dialog_serial;
+        let root = std::env::temp_dir().join(format!("folio-stale-picker-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let saved = root.join("stale-save.pdf");
+        let extracted = root.join("stale-extract.pdf");
+
+        let _ = app.handle(Message::Open(Some(fixture_path())));
+        settle(&mut app, |app| {
+            app.opening.is_none() && app.document().is_some_and(|doc| doc.id != old_doc)
+        });
+        let _ = app.handle(Message::SaveTo {
+            doc: old_doc,
+            serial: old_serial,
+            path: Some(saved.clone()),
+        });
+        let _ = app.handle(Message::ExtractTo {
+            doc: old_doc,
+            serial: old_serial,
+            path: Some(extracted.clone()),
+            pages: vec![0],
+        });
+        let _ = app.handle(Message::PrintTarget {
+            doc: old_doc,
+            serial: old_serial,
+            target: Once::new(Err("late picker".into())),
+        });
+        let _ = app.handle(Message::SaveTo {
+            doc: app.document().unwrap().id,
+            serial: app.dialog_serial + 1,
+            path: Some(saved.clone()),
+        });
+
+        assert!(app.pending_job.is_none());
+        assert!(!app.document_busy());
+        assert!(!saved.exists());
+        assert!(!extracted.exists());
+        assert!(
+            app.toast
+                .as_ref()
+                .is_none_or(|toast| !toast.text.contains("late picker"))
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

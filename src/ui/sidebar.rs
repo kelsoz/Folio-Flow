@@ -1568,6 +1568,120 @@ mod tests {
     }
 
     #[test]
+    fn baseline_canvas_drag_release_outside_commits_the_last_preview() {
+        let doc = std::sync::Arc::new(crate::engine::DocInfo {
+            id: 1,
+            path: std::path::PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                };
+                3
+            ],
+            outline: Vec::new(),
+        });
+        let mut viewer = Viewer::default();
+        viewer.set_document(doc);
+        let mut order = PageOrder::default();
+        order.reset(3);
+        let sidebar = State::default();
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(280.0, 600.0));
+        let pages = viewer.document().expect("document").pages.clone();
+        let layout = PageLayout::new(&pages, bounds.width, &order, &order);
+        let mut state = CanvasState::default();
+        let update = |state: &mut CanvasState, event: iced::Event, cursor: mouse::Cursor| {
+            Canvas {
+                viewer: &viewer,
+                state: &sidebar,
+                order: &order,
+                document_order: &order,
+                layout: PageLayout::new(&pages, bounds.width, &order, &order),
+                view_mode: ViewMode::Reader,
+                current: 0,
+                selected: None,
+                palette: Palette::DARK,
+                animation: None,
+                external_slot: None,
+                external_label: "",
+                preserve_reorder: false,
+            }
+            .update(state, &event, bounds, cursor)
+        };
+
+        let _ = update(
+            &mut state,
+            iced::Event::Window(iced::window::Event::RedrawRequested(Instant::now())),
+            mouse::Cursor::Unavailable,
+        );
+        let pressed = Point::new(bounds.width / 2.0, layout.slot_top(0) + 20.0);
+        let _ = update(
+            &mut state,
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            mouse::Cursor::Available(pressed),
+        );
+
+        let outside = Point::new(bounds.width + 80.0, bounds.height + 80.0);
+        let (message, _, captured) = update(
+            &mut state,
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: outside }),
+            mouse::Cursor::Available(outside),
+        )
+        .unwrap()
+        .into_inner();
+        assert!(matches!(captured, iced::event::Status::Captured));
+        let preview_slot = match message {
+            Some(Message::SidebarPageDrag {
+                source,
+                slot,
+                commit,
+                ..
+            }) => {
+                assert_eq!(source, 0);
+                assert!(!commit);
+                slot
+            }
+            other => panic!("expected a drag preview, got {other:?}"),
+        };
+
+        let _ = update(
+            &mut state,
+            iced::Event::Window(iced::window::Event::Unfocused),
+            mouse::Cursor::Available(outside),
+        );
+        assert!(
+            state.pressed.is_some(),
+            "focus loss does not cancel the drag"
+        );
+
+        let (message, _, _) = update(
+            &mut state,
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            mouse::Cursor::Available(outside),
+        )
+        .unwrap()
+        .into_inner();
+        assert!(matches!(
+            message,
+            Some(Message::SidebarPageDrag {
+                source: 0,
+                slot,
+                commit: true,
+                ..
+            }) if slot == preview_slot
+        ));
+        assert!(
+            update(
+                &mut state,
+                iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                mouse::Cursor::Available(outside),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn scrolling_maps_screen_rows_to_display_slots() {
         let pages = vec![
             PageSize {

@@ -4,7 +4,7 @@
 - 基线：`550a5edfd05ea57031a622e7b325185a4b8f54e7`
 - 重构分支：`refactor/architecture-20261129`
 - 范围：正式 Rust + Iced 应用；不含 Rune/WebView 实验
-- 当前进度：阶段 0–3；阶段 4–8 的输入、后台任务、公共 UI、标注准备和候选验收尚未完成
+- 当前进度：阶段 0–4；阶段 5–8 的后台任务、公共 UI、标注准备和候选验收尚未完成
 
 ## 1. 模块边界
 
@@ -95,9 +95,15 @@ UI 仍可引用 `App`/`Message`；当前重构不引入新的依赖方向或消�
 
 `change_view` 从 Organizer 返回 Reader 时仍会先定位原焦点 source，随后入口可定位自己的目标。这是现有 Magic Move 行为，阶段 3 未修改。
 
-## 5. 已保护与待判定行为
+## 5. 输入分发
 
-阶段 1–3 的测试覆盖：
+键盘固定按“弹窗 → 放映 → 共享文档快捷键 → F5 → 当前视图”消费；Reader / Organizer 的 Ctrl+O/P/E/B/F 统一进入 `document_shortcut` 和既有业务 Message。查找打开后的 F3 / Ctrl+G / Enter 复用 `FindStep`，Organizer 仍保留先切 Reader 的前置步骤；Reader 的 Ctrl+0 复用 `ZoomReset`，Organizer 的同键仍调整网格尺寸。
+
+独立 `escape` 订阅忽略 capture status，负责 Esc 与无修饰 Tab；原生 Viewer / Organizer / Sidebar 控件自行维护坐标、capture 与拖动状态。完整物理输入、上下文、消息和业务动作映射见 `docs/INPUT_DISPATCH.md`。
+
+## 6. 已保护与待判定行为
+
+阶段 1–4 的测试覆盖：
 
 - 双页右页、手动缩放、Tab、F5/Shift+F5、End、Esc 与恢复。
 - 整理重排后多选但仅焦点起播；退出整理保留结束页。
@@ -105,16 +111,19 @@ UI 仍可引用 `App`/`Message`；当前重构不引入新的依赖方向或消�
 - 侧栏 Reader 平滑滚动与 Organizer Magic Move。
 - 链式编辑、导入、删除当前页、undo/redo、链接页内位置。
 - source/slot 域名区分、缺失 source 不导航、被动滚动不启动导航。
+- 共享快捷键 parity、查找步进方向、数字键同键异义、弹窗 / 放映阻塞。
+- 放映滚轮与中键单次消费、Reader 中键平移、侧栏滚轮单目标、拖出后 release 的基线提交行为。
 
 已知差异不在本阶段修复：
 
 - 放映中无修饰 Tab 仍可切换 `immersive`，等待产品判定。
+- 弹窗 Esc 在 Ignored 状态下可能被两条键盘路径消费；Organizer / Sidebar 失焦不取消拖动。
 - 删除当前阅读页后回到第一个幸存 source；undo 后仍停留该页。
 - 打开与部分后台完成事件缺少请求 token，留到阶段 5。
 
-详见 `docs/REGRESSION_BASELINE.md` 与 `docs/ARCHITECTURE_AUDIT.md`。
+详见 `docs/INPUT_DISPATCH.md`、`docs/REGRESSION_BASELINE.md` 与 `docs/ARCHITECTURE_AUDIT.md`。
 
-## 6. 阶段索引
+## 7. 阶段索引
 
 | 阶段 | 状态 | 主要产物 |
 |---|---|---|
@@ -122,7 +131,7 @@ UI 仍可引用 `App`/`Message`；当前重构不引入新的依赖方向或消�
 | 1 行为保护 | 完成 | `docs/REGRESSION_BASELINE.md`、高风险回归测试 |
 | 2 协调层拆分 | 完成 | presentation、native_window、file_dialog 子模块 |
 | 3 页面身份与导航 | 完成 | 本文档、navigation 子模块、显式目标与观察保护测试 |
-| 4 上下文输入 | 待开始 | 输入表与单次消费路径 |
+| 4 上下文输入 | 完成 | `docs/INPUT_DISPATCH.md`、共享快捷键合并与输入消费测试 |
 | 5 编辑与后台任务 | 待开始 | 请求归属、失败路径与文件数据保护 |
 | 6 公共 UI 与动画 | 待开始 | 共享控件、动画所有者与帧调度验证 |
 | 7 标注准备 | 待开始 | `docs/ANNOTATION_READINESS.md` 与几何验证 |

@@ -2162,8 +2162,7 @@ impl App {
                 self.search();
             }
             Message::FindSubmit => {
-                self.viewer
-                    .step_match(if self.modifiers.shift() { -1 } else { 1 });
+                return self.handle(Message::FindStep(step_match(&self.modifiers)));
             }
             Message::FindStep(direction) => self.viewer.step_match(direction),
             Message::Escape => {
@@ -2767,6 +2766,11 @@ impl App {
         }
 
         match key.as_ref() {
+            Key::Character("o") => Some(Message::OpenDialog),
+            Key::Character("p") => Some(Message::Print),
+            Key::Character("e") => Some(Message::Export),
+            Key::Character("b") => Some(Message::ToggleSidebar),
+            Key::Character("f") => Some(Message::Find),
             Key::Character("s") if modifiers.shift() => Some(Message::SaveAs),
             Key::Character("s") => Some(Message::Save),
             Key::Character("z") if modifiers.shift() => Some(Message::Redo),
@@ -2804,20 +2808,18 @@ impl App {
         }
 
         let command = modifiers.command();
-        let step = if modifiers.shift() { -1 } else { 1 };
+        let step = step_match(&modifiers);
 
         match key.as_ref() {
-            Key::Character("f") if command => return self.open_find(),
-            Key::Character("g") if command && self.find.open => self.viewer.step_match(step),
-            Key::Named(Named::F3) if self.find.open => self.viewer.step_match(step),
-            Key::Named(Named::F3) => return self.open_find(),
-            Key::Named(Named::Enter) if self.find.open => self.viewer.step_match(step),
-            Key::Character("o") if command => return self.handle(Message::OpenDialog),
-            Key::Character("p") if command => return self.handle(Message::Print),
-            Key::Character("e") if command => return self.handle(Message::Export),
-            Key::Character("b") if command => {
-                self.sidebar.open = !self.sidebar.open;
-                self.motion.set_sidebar(self.sidebar.open);
+            Key::Character("g") if command && self.find.open => {
+                return self.handle(Message::FindStep(step));
+            }
+            Key::Named(Named::F3) if self.find.open => {
+                return self.handle(Message::FindStep(step));
+            }
+            Key::Named(Named::F3) => return self.handle(Message::Find),
+            Key::Named(Named::Enter) if self.find.open => {
+                return self.handle(Message::FindStep(step));
             }
             Key::Character("c") if command => {
                 if let Some((from, to, granularity)) = self.viewer.selection() {
@@ -2827,7 +2829,7 @@ impl App {
             Key::Character("a") if command => self.viewer.select_all(),
             Key::Character("=" | "+") if command => self.viewer.zoom_step(1),
             Key::Character("-") if command => self.viewer.zoom_step(-1),
-            Key::Character("0") if command => self.viewer.zoom_to(1.0, None),
+            Key::Character("0") if command => return self.handle(Message::ZoomReset),
             Key::Character("1") if command => self.viewer.set_fit(Fit::Width),
             Key::Character("2") if command => self.viewer.set_fit(Fit::Page),
             Key::Named(Named::ArrowDown) => self.viewer.scroll_by(0.0, 56.0),
@@ -2852,32 +2854,18 @@ impl App {
         let columns = self.organizer.columns().max(1) as i32;
 
         match key.as_ref() {
-            Key::Character("f") if command => {
-                self.set_view(ViewMode::Reader);
-                return self.open_find();
-            }
             Key::Character("g") if command && self.find.open => {
                 self.set_view(ViewMode::Reader);
-                self.viewer.step_match(step_match(&modifiers))
+                return self.handle(Message::FindStep(step_match(&modifiers)));
             }
             Key::Named(Named::F3) if self.find.open => {
                 self.set_view(ViewMode::Reader);
-                self.viewer.step_match(step_match(&modifiers))
+                return self.handle(Message::FindStep(step_match(&modifiers)));
             }
-            Key::Named(Named::F3) => {
-                self.set_view(ViewMode::Reader);
-                return self.open_find();
-            }
+            Key::Named(Named::F3) => return self.handle(Message::Find),
             Key::Named(Named::Enter) if self.find.open => {
                 self.set_view(ViewMode::Reader);
-                self.viewer.step_match(step_match(&modifiers))
-            }
-            Key::Character("o") if command => return self.handle(Message::OpenDialog),
-            Key::Character("p") if command => return self.handle(Message::Print),
-            Key::Character("e") if command => return self.handle(Message::Export),
-            Key::Character("b") if command => {
-                self.sidebar.open = !self.sidebar.open;
-                self.motion.set_sidebar(self.sidebar.open);
+                return self.handle(Message::FindStep(step_match(&modifiers)));
             }
             Key::Character("a") if command => self.organizer.select_all(count, &self.order),
             Key::Character("1") if command => self.set_view(ViewMode::Reader),
@@ -3652,6 +3640,19 @@ mod tests {
             let _ = app.key_pressed(Key::Named(Named::End), keyboard::Modifiers::default());
             assert_eq!(app.viewer.current_page(), 19);
 
+            let sidebar = app.sidebar.open;
+            app.more_open = true;
+            for key in ["o", "p", "e", "b", "f", "r"] {
+                let _ = app.key_pressed(Key::Character(key.into()), keyboard::Modifiers::COMMAND);
+            }
+            assert_eq!(app.viewer.current_page(), 19);
+            assert!(app.more_open);
+            assert_eq!(app.sidebar.open, sidebar);
+            assert!(app.dialog.is_none());
+            assert!(!app.find.open);
+            assert!(!app.edits.dirty());
+            assert!(!app.document_busy);
+
             let _ = app.update(Message::Escape);
 
             assert!(!app.presenting());
@@ -3842,6 +3843,18 @@ mod tests {
         assert!(!app.immersive);
         assert!(app.dialog.is_some());
 
+        let sidebar = app.sidebar.open;
+        app.more_open = true;
+        for key in ["o", "p", "e", "b", "f", "r"] {
+            let _ = app.key_pressed(Key::Character(key.into()), keyboard::Modifiers::COMMAND);
+        }
+        assert_eq!(app.dialog_serial, serial);
+        assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Compress);
+        assert_eq!(app.sidebar.open, sidebar);
+        assert!(app.more_open);
+        assert!(!app.find.open);
+        assert!(!app.edits.dirty());
+
         let _ = app.key_pressed(Key::Named(Named::Escape), keyboard::Modifiers::default());
         assert_eq!(app.dialog_serial, serial + 1);
         let end = app.dialog_motion.started + Duration::from_millis(200);
@@ -3870,6 +3883,38 @@ mod tests {
         .unwrap();
         let _ = app.update(escape_message);
         assert!(!app.find.open);
+    }
+
+    #[test]
+    fn baseline_dialog_escape_has_one_or_two_consumers_by_capture_status() {
+        for (status, closes) in [
+            (iced::event::Status::Ignored, 2),
+            (iced::event::Status::Captured, 1),
+        ] {
+            let (mut app, _) = App::boot(Options {
+                file: Some(fixture_path()),
+                ..Options::default()
+            });
+            settle(&mut app, |app| app.document().is_some());
+            app.show_dialog(dialog::Kind::Compress);
+            let serial = app.dialog_serial;
+
+            if matches!(status, iced::event::Status::Ignored) {
+                let _ = app.key_pressed(Key::Named(Named::Escape), keyboard::Modifiers::default());
+            }
+            let message = escape(
+                iced_test::simulator::press_key(Key::Named(Named::Escape), None),
+                status,
+                window::Id::unique(),
+            )
+            .unwrap();
+            let _ = app.update(message);
+            assert_eq!(app.dialog_serial, serial + closes);
+
+            let end = app.dialog_motion.started + Duration::from_millis(200);
+            let _ = app.handle(Message::Animate(end));
+            assert!(app.dialog.is_none());
+        }
     }
 
     #[test]
@@ -4270,11 +4315,35 @@ mod tests {
     }
 
     #[test]
-    fn document_shortcuts_cover_save_and_history() {
+    fn document_shortcuts_route_shared_business_and_edit_actions() {
         let (app, _) = App::boot(Options::default());
         let command = keyboard::Modifiers::COMMAND;
         let command_shift = command | keyboard::Modifiers::SHIFT;
 
+        assert!(matches!(
+            app.document_shortcut(&Key::Character("o".into()), command),
+            Some(Message::OpenDialog)
+        ));
+        assert!(matches!(
+            app.document_shortcut(&Key::Character("p".into()), command),
+            Some(Message::Print)
+        ));
+        assert!(matches!(
+            app.document_shortcut(&Key::Character("e".into()), command),
+            Some(Message::Export)
+        ));
+        assert!(matches!(
+            app.document_shortcut(&Key::Character("b".into()), command),
+            Some(Message::ToggleSidebar)
+        ));
+        assert!(matches!(
+            app.document_shortcut(&Key::Character("f".into()), command),
+            Some(Message::Find)
+        ));
+        assert!(
+            app.document_shortcut(&Key::Character("f".into()), keyboard::Modifiers::default())
+                .is_none()
+        );
         assert!(matches!(
             app.document_shortcut(&Key::Character("s".into()), command),
             Some(Message::Save)
@@ -4299,6 +4368,145 @@ mod tests {
             app.document_shortcut(&Key::Character("r".into()), command_shift),
             Some(Message::Rotate(-1))
         ));
+    }
+
+    #[test]
+    fn shared_document_shortcuts_keep_reader_and_organizer_behavior() {
+        for mode in [ViewMode::Reader, ViewMode::Organizer] {
+            let (mut app, _) = App::boot(Options {
+                file: Some(fixture_path()),
+                ..Options::default()
+            });
+            settle(&mut app, |app| app.document().is_some());
+            let _ = app.update(Message::SetView(mode));
+
+            app.more_open = true;
+            let _ = app.key_pressed(Key::Character("o".into()), keyboard::Modifiers::COMMAND);
+            assert!(!app.more_open);
+            let _ = app.key_pressed(Key::Character("p".into()), keyboard::Modifiers::COMMAND);
+            assert!(!app.document_busy);
+
+            let _ = app.key_pressed(Key::Character("e".into()), keyboard::Modifiers::COMMAND);
+            assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Export);
+            app.dialog = None;
+
+            let sidebar = app.sidebar.open;
+            let _ = app.key_pressed(Key::Character("b".into()), keyboard::Modifiers::COMMAND);
+            assert_eq!(app.sidebar.open, !sidebar);
+
+            let _ = app.key_pressed(Key::Character("f".into()), keyboard::Modifiers::COMMAND);
+            assert_eq!(app.view_mode, ViewMode::Reader);
+            assert!(app.find.open);
+        }
+    }
+
+    #[test]
+    fn find_shortcuts_reuse_step_messages_and_preserve_shift_direction() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| app.document().is_some());
+        let _ = app.key_pressed(Key::Named(Named::F3), keyboard::Modifiers::default());
+        assert!(app.find.open);
+
+        let matches = || {
+            vec![
+                engine::Match {
+                    page: 0,
+                    start: 0,
+                    rects: vec![engine::text::Rect {
+                        x0: 100.0,
+                        y0: 100.0,
+                        x1: 150.0,
+                        y1: 112.0,
+                    }],
+                },
+                engine::Match {
+                    page: 0,
+                    start: 1,
+                    rects: vec![engine::text::Rect {
+                        x0: 100.0,
+                        y0: 300.0,
+                        x1: 150.0,
+                        y1: 312.0,
+                    }],
+                },
+            ]
+        };
+        app.viewer.add_matches(matches());
+        app.viewer.finish_search();
+        assert_eq!(app.viewer.current_match(), Some(1));
+
+        let _ = app.key_pressed(Key::Named(Named::F3), keyboard::Modifiers::default());
+        assert_eq!(app.viewer.current_match(), Some(2));
+        let _ = app.key_pressed(Key::Named(Named::F3), keyboard::Modifiers::SHIFT);
+        assert_eq!(app.viewer.current_match(), Some(1));
+        let _ = app.key_pressed(Key::Character("g".into()), keyboard::Modifiers::COMMAND);
+        assert_eq!(app.viewer.current_match(), Some(2));
+        let _ = app.key_pressed(Key::Named(Named::Enter), keyboard::Modifiers::default());
+        assert_eq!(app.viewer.current_match(), Some(1));
+
+        app.modifiers = keyboard::Modifiers::SHIFT;
+        let _ = app.handle(Message::FindSubmit);
+        assert_eq!(app.viewer.current_match(), Some(2));
+        app.modifiers = keyboard::Modifiers::default();
+        let _ = app.handle(Message::FindSubmit);
+        assert_eq!(app.viewer.current_match(), Some(1));
+
+        let _ = app.update(Message::SetView(ViewMode::Organizer));
+        let _ = app.key_pressed(Key::Character("g".into()), keyboard::Modifiers::COMMAND);
+        assert_eq!(app.view_mode, ViewMode::Reader);
+        assert_eq!(app.viewer.current_match(), Some(2));
+        let _ = app.update(Message::SetView(ViewMode::Organizer));
+        let _ = app.key_pressed(Key::Named(Named::F3), keyboard::Modifiers::default());
+        assert_eq!(app.view_mode, ViewMode::Reader);
+        assert_eq!(app.viewer.current_match(), Some(1));
+        let _ = app.update(Message::SetView(ViewMode::Organizer));
+        let _ = app.key_pressed(Key::Named(Named::Enter), keyboard::Modifiers::default());
+        assert_eq!(app.view_mode, ViewMode::Reader);
+        assert_eq!(app.viewer.current_match(), Some(2));
+        let _ = app.update(Message::SetView(ViewMode::Organizer));
+        let _ = app.key_pressed(Key::Named(Named::Enter), keyboard::Modifiers::SHIFT);
+        assert_eq!(app.view_mode, ViewMode::Reader);
+        assert_eq!(app.viewer.current_match(), Some(1));
+
+        let _ = app.update(Message::Escape);
+        assert!(!app.find.open);
+        let _ = app.update(Message::SetView(ViewMode::Organizer));
+        let _ = app.key_pressed(Key::Named(Named::F3), keyboard::Modifiers::default());
+        assert_eq!(app.view_mode, ViewMode::Reader);
+        assert!(app.find.open);
+    }
+
+    #[test]
+    fn context_specific_digit_shortcuts_keep_their_distinct_actions() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| app.document().is_some());
+
+        app.viewer.zoom_to(2.0, None);
+        let _ = app.key_pressed(Key::Character("0".into()), keyboard::Modifiers::COMMAND);
+        assert_eq!(app.viewer.zoom(), 1.0);
+
+        app.viewer.set_fit(Fit::Page);
+        let _ = app.key_pressed(Key::Character("1".into()), keyboard::Modifiers::COMMAND);
+        assert_eq!(app.viewer.fit(), Fit::Width);
+        let _ = app.key_pressed(Key::Character("2".into()), keyboard::Modifiers::COMMAND);
+        assert_eq!(app.viewer.fit(), Fit::Page);
+
+        let _ = app.update(Message::SetView(ViewMode::Organizer));
+        app.organizer.track = organizer::DEFAULT_TRACK + 40.0;
+        let _ = app.key_pressed(Key::Character("0".into()), keyboard::Modifiers::COMMAND);
+        assert_eq!(app.organizer.track, organizer::DEFAULT_TRACK);
+        let _ = app.key_pressed(Key::Character("1".into()), keyboard::Modifiers::COMMAND);
+        assert_eq!(app.view_mode, ViewMode::Reader);
+
+        let _ = app.update(Message::SetView(ViewMode::Organizer));
+        let _ = app.key_pressed(Key::Character("2".into()), keyboard::Modifiers::COMMAND);
+        assert_eq!(app.view_mode, ViewMode::Organizer);
     }
 
     #[test]

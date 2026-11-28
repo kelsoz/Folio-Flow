@@ -1,5 +1,7 @@
 //! Application state and the message loop.
 
+mod presentation;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -82,13 +84,6 @@ impl<T> std::fmt::Debug for Once<T> {
 pub enum ViewMode {
     Reader,
     Organizer,
-}
-
-#[derive(Debug, Clone)]
-struct PresentationState {
-    view_mode: ViewMode,
-    immersive: bool,
-    reading: crate::reading::Position,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -488,9 +483,7 @@ pub struct App {
     pub palette: Palette,
     pub motion: Motion,
     pub immersive: bool,
-    presentation: Option<PresentationState>,
-    presentation_cursor_visible: bool,
-    presentation_mouse_since: Option<Instant>,
+    presentation: Option<presentation::Session>,
     pub toolbar_hover_control: Option<ToolbarControl>,
     pub toolbar_hover_amount: Tween,
     pub window_maximized: bool,
@@ -533,8 +526,6 @@ const WINDOW: Size = Size::new(1360.0, 870.0);
 
 /// Duration of the subtle toolbar hover response.
 const TOOLBAR_HOVER_DURATION: Duration = Duration::from_millis(120);
-const PRESENTATION_CURSOR_IDLE: Duration = Duration::from_secs(3);
-const PRESENTATION_CURSOR_SETTLE: Duration = Duration::from_millis(200);
 
 /// Distance the scroll test moves per frame, in logical pixels.
 const SCROLL_TEST_STEP: f32 = 30.0;
@@ -597,8 +588,6 @@ impl App {
             motion: Motion::default(),
             immersive: false,
             presentation: None,
-            presentation_cursor_visible: false,
-            presentation_mouse_since: None,
             toolbar_hover_control: None,
             toolbar_hover_amount: Tween::new(0.0),
             window_maximized: false,
@@ -740,9 +729,9 @@ impl App {
         if self.toast.is_some()
             || self.screenshot_countdown.is_some()
             || self.resting_since.is_some()
-            || self.presentation_cursor_visible
+            || self.presentation_cursor_visible()
         {
-            let interval = if self.presentation_cursor_visible {
+            let interval = if self.presentation_cursor_visible() {
                 100
             } else {
                 200
@@ -1321,130 +1310,6 @@ impl App {
         self.view_transition = transition;
     }
 
-    fn start_presentation(&mut self, from_current: bool) -> Task<Message> {
-        if self.presenting() || self.dialog.is_some() || self.document().is_none() {
-            return Task::none();
-        }
-
-        let page = if from_current {
-            match self.view_mode {
-                ViewMode::Reader => self.viewer.current_page(),
-                ViewMode::Organizer => self
-                    .organizer
-                    .focused()
-                    .and_then(|source| self.viewer_slot(source))
-                    .unwrap_or_else(|| self.viewer.current_page()),
-            }
-        } else {
-            0
-        };
-        let restore = PresentationState {
-            view_mode: self.view_mode,
-            immersive: self.immersive,
-            reading: self.viewer.reading_position(),
-        };
-
-        self.presentation = Some(restore);
-        self.presentation_cursor_visible = false;
-        self.presentation_mouse_since = Some(Instant::now());
-        self.immersive = true;
-        self.view_mode = ViewMode::Reader;
-        self.view_transition = None;
-        self.more_open = false;
-        self.toolbar_hover_control = None;
-        self.toolbar_hover_amount = Tween::new(0.0);
-        self.viewer.stop_scroll();
-        self.viewer.set_presenting(true);
-        self.viewer.set_cursor_hidden(true);
-        self.viewer.set_double_page(false);
-        self.viewer.set_viewport(self.window_size);
-        self.viewer.present_page(page);
-        self.refresh_page_input();
-        self.sync();
-
-        window::oldest()
-            .and_then(|id| window::set_mode::<Message>(id, window::Mode::Fullscreen))
-            .discard()
-    }
-
-    fn stop_presentation(&mut self) -> Task<Message> {
-        let Some(restore) = self.presentation.take() else {
-            return Task::none();
-        };
-        let page = self.viewer.current_page();
-        let mut reading = restore.reading;
-        reading.page = page;
-        reading.top = 0.0;
-
-        self.presentation_cursor_visible = false;
-        self.presentation_mouse_since = None;
-        self.viewer.set_presenting(false);
-        self.viewer.set_cursor_hidden(false);
-        self.viewer.stop_scroll();
-        self.immersive = restore.immersive;
-        self.view_mode = restore.view_mode;
-        self.viewer.set_double_page(reading.double);
-        self.viewer.set_viewport(if self.immersive {
-            self.window_size
-        } else {
-            ui::page_view_size(self.window_size, self.motion.sidebar.value)
-        });
-        self.viewer.restore_reading_position(&reading);
-        if restore.view_mode == ViewMode::Organizer {
-            let source = self.viewer_source(page);
-            self.organizer
-                .select(source, keyboard::Modifiers::default(), &self.order);
-            self.organizer
-                .reveal_source(source, self.viewer.page_count(), &self.order);
-        }
-        self.refresh_page_input();
-        self.sync();
-
-        window::oldest()
-            .and_then(|id| window::set_mode::<Message>(id, window::Mode::Windowed))
-            .discard()
-    }
-
-    fn presentation_step(&mut self, direction: i32) -> Task<Message> {
-        let count = self.viewer.page_count();
-        if count == 0 {
-            return Task::none();
-        }
-        let page = (self.viewer.current_page() as i64 + direction as i64).clamp(0, count as i64 - 1)
-            as u32;
-        self.viewer.present_page(page);
-        self.refresh_page_input();
-        self.sync();
-        Task::none()
-    }
-
-    fn presentation_key_pressed(
-        &mut self,
-        key: Key,
-        modifiers: keyboard::Modifiers,
-    ) -> Task<Message> {
-        match key.as_ref() {
-            Key::Named(Named::ArrowRight)
-            | Key::Named(Named::ArrowDown)
-            | Key::Named(Named::PageDown) => self.presentation_step(1),
-            Key::Named(Named::ArrowLeft)
-            | Key::Named(Named::ArrowUp)
-            | Key::Named(Named::PageUp) => self.presentation_step(-1),
-            Key::Named(Named::Space) if modifiers.shift() => self.presentation_step(-1),
-            Key::Named(Named::Space) => self.presentation_step(1),
-            Key::Named(Named::Home) => {
-                self.viewer.present_page(0);
-                Task::none()
-            }
-            Key::Named(Named::End) => {
-                self.viewer
-                    .present_page(self.viewer.page_count().saturating_sub(1));
-                Task::none()
-            }
-            _ => Task::none(),
-        }
-    }
-
     /// Tells the engine what the current view is missing. Called after
     /// anything that changes what is on screen.
     fn settle_edit_animation(&mut self, sidebar_pages: &[u32], content_ready: bool) {
@@ -1780,17 +1645,7 @@ impl App {
                     );
                 }
             }
-            Message::PresentationMouseMoved => {
-                if self.presenting()
-                    && !self
-                        .presentation_mouse_since
-                        .is_some_and(|since| since.elapsed() < PRESENTATION_CURSOR_SETTLE)
-                {
-                    self.presentation_cursor_visible = true;
-                    self.presentation_mouse_since = Some(Instant::now());
-                    self.viewer.set_cursor_hidden(false);
-                }
-            }
+            Message::PresentationMouseMoved => self.presentation_mouse_moved(),
             Message::SetReadingLayout(double_page) => {
                 self.change_view(ViewMode::Reader, Some(double_page));
             }
@@ -1919,11 +1774,7 @@ impl App {
                 return window::oldest().and_then(window::drag::<Message>).discard();
             }
             Message::WindowSize(size) => {
-                if self.presenting() {
-                    self.presentation_cursor_visible = false;
-                    self.presentation_mouse_since = Some(Instant::now());
-                    self.viewer.set_cursor_hidden(true);
-                }
+                self.reset_presentation_cursor();
                 if size != self.window_size {
                     self.view_transition = None;
                 }
@@ -2614,15 +2465,7 @@ impl App {
                 return shape_window_task(window_border_color(self.palette));
             }
             Message::Tick(now) => {
-                if self.presentation_cursor_visible
-                    && self
-                        .presentation_mouse_since
-                        .is_some_and(|since| now.duration_since(since) >= PRESENTATION_CURSOR_IDLE)
-                {
-                    self.presentation_cursor_visible = false;
-                    self.presentation_mouse_since = None;
-                    self.viewer.set_cursor_hidden(true);
-                }
+                self.presentation_cursor_tick(now);
 
                 if self
                     .toast
@@ -4074,24 +3917,27 @@ mod tests {
             assert!(!app.viewer.is_double_page());
             assert_eq!(app.viewer.fit(), Fit::Page);
             assert_eq!(app.viewer.current_page(), expected);
-            assert!(!app.presentation_cursor_visible);
-            assert!(app.presentation_mouse_since.is_some());
+            assert!(!app.presentation.as_ref().unwrap().cursor_visible);
+            assert!(app.presentation.as_ref().unwrap().mouse_since.is_some());
 
             let _ = app.update(Message::WindowSize(Size::new(1200.0, 800.0)));
             let _ = app.update(Message::PresentationMouseMoved);
-            assert!(!app.presentation_cursor_visible);
+            assert!(!app.presentation.as_ref().unwrap().cursor_visible);
 
-            app.presentation_mouse_since = Some(Instant::now() - PRESENTATION_CURSOR_SETTLE);
+            app.presentation.as_mut().unwrap().mouse_since =
+                Some(Instant::now() - presentation::PRESENTATION_CURSOR_SETTLE);
             let _ = app.update(Message::PresentationMouseMoved);
-            assert!(app.presentation_cursor_visible);
-            let since = app.presentation_mouse_since.unwrap();
+            assert!(app.presentation.as_ref().unwrap().cursor_visible);
+            let since = app.presentation.as_ref().unwrap().mouse_since.unwrap();
             let _ = app.update(Message::Tick(since + Duration::from_millis(2999)));
-            assert!(app.presentation_cursor_visible);
-            let _ = app.update(Message::Tick(since + PRESENTATION_CURSOR_IDLE));
-            assert!(!app.presentation_cursor_visible);
+            assert!(app.presentation.as_ref().unwrap().cursor_visible);
+            let _ = app.update(Message::Tick(
+                since + presentation::PRESENTATION_CURSOR_IDLE,
+            ));
+            assert!(!app.presentation.as_ref().unwrap().cursor_visible);
 
             let _ = app.update(Message::PresentationMouseMoved);
-            assert!(app.presentation_cursor_visible);
+            assert!(app.presentation.as_ref().unwrap().cursor_visible);
 
             let _ = app.key_pressed(
                 Key::Named(Named::ArrowRight),

@@ -1,0 +1,254 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use iced::Task;
+
+use crate::engine;
+use crate::motion::Tween;
+use crate::ui::dialog;
+
+use super::{App, Message, Toast, Tone};
+
+impl App {
+    pub(super) fn show_dialog(&mut self, kind: dialog::Kind) {
+        if !matches!(kind, dialog::Kind::Settings | dialog::Kind::About)
+            && (self.document_busy
+                || self.opening.is_some()
+                || self.document().is_none_or(|doc| doc.pages.is_empty()))
+        {
+            return;
+        }
+        self.more_open = false;
+        self.dialog_serial += 1;
+        let mut state = dialog::State::new(kind);
+        state.original_bytes = self
+            .document()
+            .and_then(|doc| std::fs::metadata(&doc.path).ok())
+            .map(|metadata| metadata.len());
+        self.dialog = Some(state);
+        self.dialog_motion = Tween::new(0.0);
+        self.dialog_motion.retarget(1.0, Duration::from_millis(200));
+    }
+
+    fn estimate_dialog(&mut self) {
+        self.estimate_revision += 1;
+        if let Some(dialog) = &mut self.dialog {
+            dialog.estimate = None;
+            if let dialog::Operation::Raster(settings) = dialog.operation()
+                && settings.format == engine::raster::Format::Pdf
+            {
+                self.engine
+                    .estimate_raster(self.estimate_revision, settings);
+            }
+        }
+    }
+
+    pub(super) fn apply_raster_estimate(
+        &mut self,
+        doc: u64,
+        request: u64,
+        bytes: Result<u64, String>,
+    ) {
+        if self.document().is_some_and(|current| current.id == doc)
+            && request == self.estimate_revision
+            && let Some(dialog) = &mut self.dialog
+        {
+            dialog.estimate = Some(bytes);
+        }
+    }
+
+    pub(super) fn dialog_close(&mut self) {
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.kind == dialog::Kind::Leave)
+        {
+            self.leave_action = None;
+            self.leave_after_save = false;
+        }
+        self.dialog_serial += 1;
+        self.dialog_motion.retarget(0.0, Duration::from_millis(160));
+    }
+
+    pub(super) fn dialog_format(&mut self, format: dialog::ExportFormat) {
+        if let Some(dialog) = &mut self.dialog {
+            dialog.format = format;
+        }
+    }
+
+    pub(super) fn dialog_scale(&mut self, scale: f32) {
+        if [1.0, 1.5, 2.0, 3.0].contains(&scale)
+            && let Some(dialog) = &mut self.dialog
+        {
+            dialog.scale = scale;
+        }
+    }
+
+    pub(super) fn dialog_image_pdf(&mut self, value: bool) {
+        if let Some(dialog) = &mut self.dialog {
+            dialog.image_pdf = value;
+        }
+        self.estimate_dialog();
+    }
+
+    pub(super) fn dialog_dpi(&mut self, dpi: f32) {
+        if [72.0, 144.0, 216.0].contains(&dpi) {
+            if let Some(dialog) = &mut self.dialog {
+                dialog.dpi = dpi;
+            }
+            self.estimate_dialog();
+        }
+    }
+
+    pub(super) fn dialog_quality(&mut self, quality: u8) {
+        if [60, 75, 90].contains(&quality) {
+            if let Some(dialog) = &mut self.dialog {
+                dialog.quality = quality;
+            }
+            self.estimate_dialog();
+        }
+    }
+
+    pub(super) fn dialog_confirm(&mut self) -> Task<Message> {
+        if self.dialog.as_ref().is_some_and(|d| {
+            matches!(
+                d.kind,
+                dialog::Kind::Settings | dialog::Kind::About | dialog::Kind::Leave
+            )
+        }) {
+            return Task::none();
+        }
+        let Some(doc) = self.document().cloned() else {
+            return Task::none();
+        };
+        if self.document_busy || self.opening.is_some() {
+            return Task::none();
+        }
+        let Some(dialog) = &mut self.dialog else {
+            return Task::none();
+        };
+        if dialog.choosing || self.dialog_motion.to == 0.0 {
+            return Task::none();
+        }
+        let operation = dialog.operation();
+        if let dialog::Operation::Raster(settings) = operation
+            && let Some(error) = doc
+                .pages
+                .iter()
+                .find_map(|page| settings.dimensions(*page).err())
+        {
+            self.notify(error, Tone::Error);
+            return Task::none();
+        }
+        dialog.choosing = true;
+        let serial = self.dialog_serial;
+        let stem = doc
+            .path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let directory = doc.path.parent().map(PathBuf::from);
+        Task::perform(
+            async move {
+                let mut picker = rfd::AsyncFileDialog::new();
+                if let Some(directory) = directory {
+                    picker = picker.set_directory(directory);
+                }
+                let path = match operation {
+                    dialog::Operation::Raster(settings)
+                        if settings.format != engine::raster::Format::Pdf =>
+                    {
+                        picker
+                            .set_title("选择图片导出位置")
+                            .pick_folder()
+                            .await
+                            .map(|folder| {
+                                let stamp = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_millis();
+                                folder.path().join(format!("{stem}-图片-{stamp}"))
+                            })
+                    }
+                    _ => {
+                        let (title, name, filter, extension) = match operation {
+                            dialog::Operation::Markdown => {
+                                ("导出 Markdown", format!("{stem}.md"), "Markdown 文档", "md")
+                            }
+                            dialog::Operation::Compact => (
+                                "保存压缩副本",
+                                format!("{stem}-压缩.pdf"),
+                                "PDF 文档",
+                                "pdf",
+                            ),
+                            _ => (
+                                "保存纯图 PDF",
+                                format!("{stem}-纯图.pdf"),
+                                "PDF 文档",
+                                "pdf",
+                            ),
+                        };
+                        picker
+                            .set_title(title)
+                            .set_file_name(name)
+                            .add_filter(filter, &[extension])
+                            .save_file()
+                            .await
+                            .map(|file| file.path().to_path_buf())
+                    }
+                };
+                Message::DialogDestination {
+                    doc: doc.id,
+                    serial,
+                    operation,
+                    path,
+                }
+            },
+            |message| message,
+        )
+    }
+
+    pub(super) fn dialog_destination(
+        &mut self,
+        doc: u64,
+        serial: u64,
+        operation: dialog::Operation,
+        path: Option<PathBuf>,
+    ) {
+        if self.document().is_none_or(|current| current.id != doc) || self.dialog_serial != serial {
+            return;
+        }
+        if let Some(dialog) = &mut self.dialog {
+            dialog.choosing = false;
+        }
+        let Some(path) = path else {
+            return;
+        };
+        if self.document_busy || self.opening.is_some() {
+            return;
+        }
+        if let Some(current) = self.document()
+            && std::fs::canonicalize(&path)
+                .ok()
+                .zip(std::fs::canonicalize(&current.path).ok())
+                .is_some_and(|(a, b)| a == b)
+        {
+            self.notify("请选择其他路径，导出和压缩均保存为副本。", Tone::Error);
+            return;
+        }
+        self.document_busy = true;
+        self.dialog_motion.retarget(0.0, Duration::from_millis(160));
+        self.toast = Some(Toast {
+            text: "正在处理文档…".into(),
+            tone: Tone::Info,
+            expires: None,
+            progress: Some(0.0),
+        });
+        match operation {
+            dialog::Operation::Markdown => self.engine.export_markdown(path),
+            dialog::Operation::Compact => self.engine.compact(path),
+            dialog::Operation::Raster(settings) => self.engine.export_raster(path, settings),
+        }
+    }
+}

@@ -313,3 +313,4 @@ baseline 便携包位于 `../TEMP/refactor-20261129/run-550a5ed-01/baseline-550a
 - 阶段 5 后续：上述打开/作业/编辑归属风险已按 request ID 与文档/路径/家族修复；保存失败、内容链和原子发布已有回归用例，详见 `docs/ARCHITECTURE.md` 第 6 节。
 - 放映中 Tab 是已复现的产品行为差异，未修复。
 - 阶段 6 后续：`chrome::tool` 与 `window_tool` 已收敛到 `icon_tool`，保留各自颜色与消息语义；动画 frame 判断提取为 `needs_animation_frames`，调度时序未改。缺少测量依据，仍保留放映翻页的双 `sync()` 和 Reader 独立滚轮运动。详见 `docs/ARCHITECTURE.md` 第 7 节。
+- 阶段 7 后续：增加五页确定性几何 fixture 和标注准备文档；验证 CropBox、四向旋转、混合页尺寸、严格页命中、source 覆盖层与零新增瓦片，但没有实现标注 UI、存储或生产绘制入口。详见 `docs/ANNOTATION_READINESS.md`。

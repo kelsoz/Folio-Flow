@@ -548,6 +548,20 @@ pub(crate) mod tests {
         .clone()
     }
 
+    pub(crate) fn geometry_fixture_path() -> PathBuf {
+        static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+        PATH.get_or_init(|| {
+            let path = std::env::temp_dir()
+                .join(format!("folio-geometry-fixture-{}.pdf", std::process::id()));
+
+            std::fs::write(&path, include_bytes!("../../tests/fixtures/geometry.pdf"))
+                .expect("write geometry fixture");
+            path
+        })
+        .clone()
+    }
+
     pub(crate) fn open_fixture() -> Fixture {
         open_path(fixture_path())
     }

@@ -36,7 +36,7 @@ Linux/WSL 跨编译入口保留为 `scripts/package-windows.sh`；安装器定�
 
 ## 本地材料
 
-`target/` 为构建缓存、日志、截图和临时测试输出；`dist/` 为可运行产物；`vendor/pdfium/` 为单独获取的运行库。这些目录不提交。测试仅提交仓库内合成的 `tests/fixtures/sample.pdf`。
+`target/` 为构建缓存、日志、截图和临时测试输出；`dist/` 为可运行产物；`vendor/pdfium/` 为单独获取的运行库。这些目录不提交。测试只提交仓库内合成的 `tests/fixtures/sample.pdf` 与 `tests/fixtures/geometry.pdf`；后者由 `tests/fixtures/make_geometry_fixture.py` 确定性生成，并用于 CropBox、旋转、混合页尺寸与覆盖层几何验证。
 
 本机协作记录、私人测试样本与原始性能记录保留在本地，并通过 `.gitignore` 排除。README 中上游历史性能表不代表当前分支性能。
 

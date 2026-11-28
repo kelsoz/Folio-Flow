@@ -4,7 +4,7 @@
 - 基线：`550a5edfd05ea57031a622e7b325185a4b8f54e7`
 - 重构分支：`refactor/architecture-20261129`
 - 范围：正式 Rust + Iced 应用；不含 Rune/WebView 实验
-- 当前进度：阶段 0–6；阶段 7 标注准备和阶段 8 候选验收尚未完成
+- 当前进度：阶段 0–7；阶段 8 候选验收尚未完成
 
 ## 1. 模块边界
 
@@ -154,6 +154,7 @@ A/B 只临时改动公共控件半径和弹窗动画时长，用于验证共享�
 - 迟到打开/编辑/导入/作业结果、错误事件家族、旧文件选择结果不能接管新工作。
 - 重排/旋转/删除/导入后的搜索、提取、Markdown、压缩、原路径保存和另存内容链；保存失败保留原文件、编辑、历史和重试能力。
 - 工具栏图标控件合并后的点击、窄宽布局、独立悬停；弹窗与悬停动画的起始/中间/最终帧、空闲无 frame 需求、局部动画标志，以及重复 sync 的 Wanted 稳定性。
+- 确定性五页几何 fixture：CropBox 偏移、0/90/180/270°、混合尺寸；严格页命中与最近页文字选择分离；source 重排、缩放/滚动/DPI/放映 resize 对齐；旧瓦片回退与覆盖层移动零新增 tile。见 `docs/ANNOTATION_READINESS.md`。
 
 已知差异不在本阶段修复：
 
@@ -161,7 +162,7 @@ A/B 只临时改动公共控件半径和弹窗动画时长，用于验证共享�
 - 弹窗 Esc 在 Ignored 状态下可能被两条键盘路径消费；Organizer / Sidebar 失焦不取消拖动。
 - 删除当前阅读页后回到第一个幸存 source；undo 后仍停留该页。
 
-详见 `docs/INPUT_DISPATCH.md`、`docs/REGRESSION_BASELINE.md` 与 `docs/ARCHITECTURE_AUDIT.md`。
+详见 `docs/INPUT_DISPATCH.md`、`docs/REGRESSION_BASELINE.md`、`docs/ARCHITECTURE_AUDIT.md` 与 `docs/ANNOTATION_READINESS.md`。
 
 ## 9. 阶段索引
 
@@ -174,5 +175,5 @@ A/B 只临时改动公共控件半径和弹窗动画时长，用于验证共享�
 | 4 上下文输入 | 完成 | `docs/INPUT_DISPATCH.md`、共享快捷键合并与输入消费测试 |
 | 5 编辑与后台任务 | 完成 | 请求归属、合并待处理状态、失败路径与原子文件发布 |
 | 6 公共 UI 与动画 | 完成 | 共享图标控件、动画所有者表、帧需求判断、末帧/重复 sync 保护与 A/B 记录 |
-| 7 标注准备 | 待开始 | `docs/ANNOTATION_READINESS.md` 与几何验证 |
+| 7 标注准备 | 完成 | `docs/ANNOTATION_READINESS.md`、`geometry.pdf`、绝对坐标/严格命中/source 覆盖层/零新增渲染测试 |
 | 8 候选交付 | 待开始 | Release 候选包、`docs/REFACTOR_REPORT.md`、用户实测与最终复审 |

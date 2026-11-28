@@ -1345,14 +1345,28 @@ impl Viewer {
                 distance(*left).total_cmp(&distance(*right))
             })
             .unwrap_or(first);
+
+        Some(self.anchor_at(page, point))
+    }
+
+    fn anchor_at(&self, page: u32, point: Point) -> Anchor {
         let rect = self.page_rect(page);
         let size = self.size(page);
 
-        Some(Anchor {
+        Anchor {
             page,
             x: (point.x - rect.x) / rect.width * size.width,
             y: (point.y - rect.y) / rect.height * size.height,
-        })
+        }
+    }
+
+    #[cfg(test)]
+    fn locate_strict(&self, point: Point) -> Option<Anchor> {
+        let page = self
+            .visible_pages()
+            .find(|page| self.page_rect(*page).contains(point))?;
+
+        Some(self.anchor_at(page, point))
     }
 
     pub fn is_over_text(&self, point: Point) -> bool {
@@ -2276,6 +2290,60 @@ pub(crate) mod tests {
         width: 612.0,
         height: 792.0,
     };
+    const GEOMETRY_PAGES: [PageSize; 5] = [
+        PageSize {
+            width: 512.0,
+            height: 672.0,
+        },
+        PageSize {
+            width: 672.0,
+            height: 512.0,
+        },
+        PageSize {
+            width: 512.0,
+            height: 672.0,
+        },
+        PageSize {
+            width: 672.0,
+            height: 512.0,
+        },
+        PageSize {
+            width: 732.0,
+            height: 532.0,
+        },
+    ];
+    const GEOMETRY_RECTS: [Rect; 5] = [
+        Rect {
+            x0: 50.0,
+            y0: 522.0,
+            x1: 130.0,
+            y1: 582.0,
+        },
+        Rect {
+            x0: 90.0,
+            y0: 50.0,
+            x1: 150.0,
+            y1: 130.0,
+        },
+        Rect {
+            x0: 382.0,
+            y0: 90.0,
+            x1: 462.0,
+            y1: 150.0,
+        },
+        Rect {
+            x0: 522.0,
+            y0: 382.0,
+            x1: 582.0,
+            y1: 462.0,
+        },
+        Rect {
+            x0: 70.0,
+            y0: 362.0,
+            x1: 150.0,
+            y1: 422.0,
+        },
+    ];
 
     fn viewer(pages: usize) -> Viewer {
         viewer_of(LETTER, pages)
@@ -2290,6 +2358,23 @@ pub(crate) mod tests {
             path: PathBuf::new(),
             title: String::new(),
             pages: vec![page; pages],
+            outline: Vec::new(),
+        }));
+        viewer
+    }
+
+    fn viewer_in_order(order: &PageOrder) -> Viewer {
+        let mut viewer = Viewer::default();
+        viewer.set_viewport(Size::new(900.0, 700.0));
+        viewer.set_document(Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: order
+                .as_sources()
+                .iter()
+                .map(|source| GEOMETRY_PAGES[*source as usize])
+                .collect(),
             outline: Vec::new(),
         }));
         viewer
@@ -2796,6 +2881,51 @@ pub(crate) mod tests {
         )
     }
 
+    fn overlay_rect(viewer: &Viewer, page: u32, rect: Rect) -> Option<Rectangle> {
+        let page_rect = viewer.page_rect(page);
+        let size = viewer.size(page);
+        let (sx, sy) = (page_rect.width / size.width, page_rect.height / size.height);
+        let mapped = Rectangle {
+            x: page_rect.x + rect.x0 * sx,
+            y: page_rect.y + rect.y0 * sy,
+            width: rect.width() * sx,
+            height: rect.height() * sy,
+        };
+        let x = mapped.x.max(page_rect.x).max(0.0);
+        let y = mapped.y.max(page_rect.y).max(0.0);
+        let right = (mapped.x + mapped.width)
+            .min(page_rect.x + page_rect.width)
+            .min(viewer.viewport.width);
+        let bottom = (mapped.y + mapped.height)
+            .min(page_rect.y + page_rect.height)
+            .min(viewer.viewport.height);
+        let clipped = Rectangle {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        };
+
+        (clipped.width > 0.0 && clipped.height > 0.0).then_some(clipped)
+    }
+
+    fn rect_center(rect: Rectangle) -> Point {
+        Point::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0)
+    }
+
+    fn assert_point_close(actual: Point, expected: Point, tolerance: f32) {
+        assert!(
+            (actual.x - expected.x).abs() <= tolerance
+                && (actual.y - expected.y).abs() <= tolerance,
+            "{actual:?} != {expected:?} within {tolerance}"
+        );
+    }
+
+    fn assert_anchor_close(actual: Anchor, page: u32, x: f32, y: f32, tolerance: f32) {
+        assert_eq!(actual.page, page);
+        assert_point_close(Point::new(actual.x, actual.y), Point::new(x, y), tolerance);
+    }
+
     #[test]
     fn fits_the_page_width_to_the_viewport() {
         let mut viewer = viewer(3);
@@ -2893,6 +3023,201 @@ pub(crate) mod tests {
         }
 
         panic!("the view never had all its tiles");
+    }
+
+    #[test]
+    fn strict_page_hits_preserve_nearest_selection_and_reject_gutters() {
+        let empty = viewer(0);
+        assert!(empty.locate_strict(Point::ORIGIN).is_none());
+        let mut viewer = viewer(2);
+        viewer.set_double_page(true);
+        let left = viewer.page_rect(0);
+        let right = viewer.page_rect(1);
+        let y = left.y + left.height / 2.0;
+
+        for (page, rect) in [(0, left), (1, right)] {
+            let point = Point::new(rect.x + rect.width / 2.0, y);
+            let strict = viewer.locate_strict(point).unwrap();
+            assert_eq!(strict, viewer.locate(point).unwrap());
+            assert_eq!(strict.page, page);
+        }
+
+        let gutter = Point::new((left.x + left.width + right.x) / 2.0, y);
+        assert!(viewer.locate(gutter).is_some());
+        assert!(viewer.locate_strict(gutter).is_none());
+
+        let outside = Point::new(left.x - 1.0, y);
+        assert!(viewer.locate(outside).is_some());
+        assert!(viewer.locate_strict(outside).is_none());
+    }
+
+    #[test]
+    fn page_geometry_round_trips_across_layout_zoom_dpi_and_scroll() {
+        for double in [false, true] {
+            for scale_factor in [1.0, 1.25, 1.75] {
+                for zoom in [0.75, 1.0, 1.65] {
+                    let mut order = PageOrder::default();
+                    order.reset(GEOMETRY_PAGES.len() as u32);
+                    let mut viewer = viewer_in_order(&order);
+                    viewer.set_double_page(double);
+                    viewer.set_scale_factor(scale_factor);
+                    viewer.zoom_to(zoom, None);
+                    viewer.go_to_page(2);
+                    viewer.scroll_by(41.25, 27.5);
+
+                    let point = on_screen(&viewer, 2, 123.25, 234.75);
+                    let anchor = viewer.locate_strict(point).unwrap_or_else(|| {
+                        panic!("missed {point:?} at {double}/{scale_factor}/{zoom}")
+                    });
+                    assert_anchor_close(anchor, 2, 123.25, 234.75, 1.0 / scale_factor + 0.001);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn page_geometry_round_trips_after_presentation_resize() {
+        let mut order = PageOrder::default();
+        order.reset(GEOMETRY_PAGES.len() as u32);
+        let mut viewer = viewer_in_order(&order);
+        viewer.set_scale_factor(1.25);
+        viewer.set_presenting(true);
+        viewer.present_page(3);
+
+        for size in [
+            Size::new(800.0, 600.0),
+            Size::new(1360.0, 870.0),
+            Size::new(900.0, 500.0),
+        ] {
+            viewer.set_viewport(size);
+            let point = on_screen(&viewer, 3, 123.25, 234.75);
+            let anchor = viewer
+                .locate_strict(point)
+                .unwrap_or_else(|| panic!("missed {point:?} at {size:?}"));
+            assert_anchor_close(anchor, 3, 123.25, 234.75, 1.0 / 1.25 + 0.001);
+        }
+    }
+
+    #[test]
+    fn fixed_overlay_is_clipped_and_uses_the_current_page_rectangle() {
+        let mut order = PageOrder::default();
+        order.reset(GEOMETRY_PAGES.len() as u32);
+        let mut viewer = viewer_in_order(&order);
+        viewer.zoom_to(2.0, None);
+        viewer.go_to(0, Some(480.0));
+        viewer.scroll_by(-viewer.scroll_x as f32, 0.0);
+        let marker = overlay_rect(&viewer, 0, GEOMETRY_RECTS[0]).unwrap_or_else(|| {
+            panic!(
+                "marker outside {:?}; scroll {:?}; size {:?}",
+                viewer.page_rect(0),
+                (viewer.scroll_x, viewer.scroll_y),
+                viewer.size(0)
+            )
+        });
+        assert_point_close(
+            rect_center(marker),
+            on_screen(&viewer, 0, 90.0, 552.0),
+            0.01,
+        );
+        let anchor = viewer.locate_strict(rect_center(marker)).unwrap();
+        assert_anchor_close(anchor, 0, 90.0, 552.0, 0.01);
+
+        let page = viewer.page_rect(0);
+        let clipped = overlay_rect(
+            &viewer,
+            0,
+            Rect {
+                x0: -20.0,
+                y0: 500.0,
+                x1: 30.0,
+                y1: 540.0,
+            },
+        )
+        .unwrap();
+        let size = viewer.size(0);
+        assert_point_close(
+            Point::new(clipped.x, clipped.y),
+            Point::new(page.x, page.y + 500.0 / size.height * page.height),
+            0.01,
+        );
+        assert!((clipped.width - 30.0 / size.width * page.width).abs() < 0.01);
+        assert!((clipped.height - 40.0 / size.height * page.height).abs() < 0.01);
+        assert!(
+            overlay_rect(
+                &viewer,
+                0,
+                Rect {
+                    x0: size.width + 10.0,
+                    y0: 10.0,
+                    x1: size.width + 30.0,
+                    y1: 30.0,
+                },
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn source_anchored_overlay_follows_reorder_instead_of_slot_identity() {
+        let mut order = PageOrder::default();
+        order.reset(GEOMETRY_PAGES.len() as u32);
+        assert!(order.move_source(4, 0));
+        assert!(order.move_source(3, 1));
+        assert_eq!(order.as_sources(), [4, 3, 0, 1, 2]);
+        let mut viewer = viewer_in_order(&order);
+
+        for source in 0..GEOMETRY_PAGES.len() as u32 {
+            let slot = order.slot_of(source).unwrap();
+            let rect = GEOMETRY_RECTS[source as usize];
+            let x = (rect.x0 + rect.x1) / 2.0;
+            let y = (rect.y0 + rect.y1) / 2.0;
+            viewer.go_to(slot, Some((y - 60.0).max(0.0)));
+            let overlay = overlay_rect(&viewer, slot, rect).unwrap();
+            assert_point_close(rect_center(overlay), on_screen(&viewer, slot, x, y), 0.01);
+            let anchor = viewer.locate_strict(rect_center(overlay)).unwrap();
+            assert_anchor_close(anchor, slot, x, y, 0.01);
+        }
+    }
+
+    #[test]
+    fn overlay_alignment_ignores_tile_resolution_and_moving_it_requests_no_tiles() {
+        let mut order = PageOrder::default();
+        order.reset(GEOMETRY_PAGES.len() as u32);
+        let mut viewer = viewer_in_order(&order);
+        viewer.set_scale_factor(1.25);
+        viewer.zoom_to(1.25, None);
+        render_until_complete(&mut viewer);
+        viewer.go_to(0, Some(480.0));
+        let anchor = on_screen(&viewer, 0, 90.0, 552.0);
+        viewer.zoom_to(2.0, Some(anchor));
+
+        let mut marker = GEOMETRY_RECTS[0];
+        let before = overlay_rect(&viewer, 0, marker).unwrap();
+        let wanted = viewer.wanted(0..0);
+        assert!(!wanted.tiles.is_empty());
+        assert!(viewer.fallback_scale(0).is_some());
+        assert!(viewer.fallback_bytes > 0);
+        assert_eq!(overlay_rect(&viewer, 0, marker), Some(before));
+
+        render_until_complete(&mut viewer);
+        assert!(viewer.fallback_scale(0).is_none());
+        assert_eq!(overlay_rect(&viewer, 0, marker), Some(before));
+
+        let stable = viewer.wanted(0..0);
+        let tiles = viewer.tiles.len();
+        let received = viewer.received;
+        marker.x0 += 10.0;
+        marker.x1 += 10.0;
+        assert_ne!(overlay_rect(&viewer, 0, marker), Some(before));
+        let moved = viewer.wanted(0..0);
+        assert_eq!(moved, stable);
+        assert_eq!(viewer.tiles.len(), tiles);
+        assert_eq!(viewer.received, received);
+        assert_eq!(
+            moved.tiles.len(),
+            0,
+            "moving only the overlay rendered new tiles"
+        );
     }
 
     #[test]

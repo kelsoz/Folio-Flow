@@ -2271,6 +2271,139 @@ mod tests {
     }
 
     #[test]
+    fn view_map_matches_known_crop_rotation_and_mixed_page_geometry() {
+        let _exclusive = exclusive();
+        let pdfium = pdfium().as_ref().unwrap();
+        let document = pdfium
+            .load_pdf_from_file(&crate::engine::tests::geometry_fixture_path(), None)
+            .unwrap();
+
+        let sizes = document.pages().page_sizes().unwrap();
+        assert_eq!(
+            sizes
+                .iter()
+                .map(|size| (size.width().value, size.height().value))
+                .collect::<Vec<_>>(),
+            [
+                (512.0, 672.0),
+                (672.0, 512.0),
+                (512.0, 672.0),
+                (672.0, 512.0),
+                (732.0, 532.0),
+            ]
+        );
+
+        let expected = [
+            (
+                (-50.0, 732.0),
+                (1.0, 0.0),
+                (0.0, -1.0),
+                (50.0, 582.0),
+                (130.0, 522.0),
+                Rect {
+                    x0: 50.0,
+                    y0: 522.0,
+                    x1: 130.0,
+                    y1: 582.0,
+                },
+            ),
+            (
+                (-60.0, -50.0),
+                (0.0, 1.0),
+                (1.0, 0.0),
+                (90.0, 50.0),
+                (150.0, 130.0),
+                Rect {
+                    x0: 90.0,
+                    y0: 50.0,
+                    x1: 150.0,
+                    y1: 130.0,
+                },
+            ),
+            (
+                (562.0, -60.0),
+                (-1.0, 0.0),
+                (0.0, 1.0),
+                (462.0, 90.0),
+                (382.0, 150.0),
+                Rect {
+                    x0: 382.0,
+                    y0: 90.0,
+                    x1: 462.0,
+                    y1: 150.0,
+                },
+            ),
+            (
+                (732.0, 562.0),
+                (0.0, -1.0),
+                (-1.0, 0.0),
+                (582.0, 462.0),
+                (522.0, 382.0),
+                Rect {
+                    x0: 522.0,
+                    y0: 382.0,
+                    x1: 582.0,
+                    y1: 462.0,
+                },
+            ),
+            (
+                (-30.0, 572.0),
+                (1.0, 0.0),
+                (0.0, -1.0),
+                (70.0, 422.0),
+                (150.0, 362.0),
+                Rect {
+                    x0: 70.0,
+                    y0: 362.0,
+                    x1: 150.0,
+                    y1: 422.0,
+                },
+            ),
+        ];
+
+        for (index, (origin, x_axis, y_axis, lower_left, upper_right, rect)) in
+            expected.into_iter().enumerate()
+        {
+            let page = document.pages().get(index as i32).unwrap();
+            let map = ViewMap::new(&page);
+            assert_close(map.origin, origin);
+            assert_close(map.x_axis, x_axis);
+            assert_close(map.y_axis, y_axis);
+            assert_close(map.point(100.0, 150.0), lower_left);
+            assert_close(map.point(180.0, 210.0), upper_right);
+
+            let source = PdfRect::new(
+                PdfPoints::new(150.0),
+                PdfPoints::new(100.0),
+                PdfPoints::new(210.0),
+                PdfPoints::new(180.0),
+            );
+            assert_close(
+                (map.rect(&source).x0, map.rect(&source).y0),
+                (rect.x0, rect.y0),
+            );
+            assert_close(
+                (map.rect(&source).x1, map.rect(&source).y1),
+                (rect.x1, rect.y1),
+            );
+
+            let display = map.point(123.25, 234.75);
+            let delta = (display.0 - map.origin.0, display.1 - map.origin.1);
+            let determinant = map.x_axis.0 * map.y_axis.1 - map.y_axis.0 * map.x_axis.1;
+            let source_x = (delta.0 * map.y_axis.1 - delta.1 * map.y_axis.0) / determinant;
+            let source_y = (map.x_axis.0 * delta.1 - map.x_axis.1 * delta.0) / determinant;
+            assert_close((source_x, source_y), (123.25, 234.75));
+        }
+
+        fn assert_close(actual: (f32, f32), expected: (f32, f32)) {
+            assert!(
+                (actual.0 - expected.0).abs() < 0.01 && (actual.1 - expected.1).abs() < 0.01,
+                "{actual:?} != {expected:?}"
+            );
+        }
+    }
+
+    #[test]
     fn recycling_an_edited_document_keeps_its_content_and_returns_to_idle() {
         let _exclusive = exclusive();
         let pdfium = pdfium().as_ref().unwrap();

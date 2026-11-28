@@ -486,6 +486,35 @@ fn hover_area<'a>(content: Element<'a, Message>, control: ToolbarControl) -> Ele
         .into()
 }
 
+fn icon_tool<'a>(
+    app: &'a App,
+    control: ToolbarControl,
+    icon: Icon,
+    label: &'a str,
+    color: Color,
+    message: Option<Message>,
+    active: bool,
+) -> Element<'a, Message> {
+    let palette = app.palette;
+    let hover = app.toolbar_hover(control);
+
+    let button: Element<'a, Message> =
+        button(container(icon.view(16.0, color)).center(theme::CONTROL))
+            .padding(0)
+            .on_press_maybe(message)
+            .style(move |_, status| theme::ghost_button_motion(palette, status, active, hover))
+            .into();
+
+    tooltip(
+        hover_area(button, control),
+        super::hint(palette, label),
+        tooltip::Position::Bottom,
+    )
+    .gap(8)
+    .delay(Duration::from_millis(450))
+    .into()
+}
+
 fn tool<'a>(
     app: &'a App,
     control: ToolbarControl,
@@ -494,30 +523,12 @@ fn tool<'a>(
     message: Option<Message>,
     active: bool,
 ) -> Element<'a, Message> {
-    let palette = app.palette;
-    let hover = app.toolbar_hover(control);
     let color = match (&message, active) {
-        (None, _) => palette.faint,
-        (_, true) => palette.on_accent,
-        _ => palette.muted,
+        (None, _) => app.palette.faint,
+        (_, true) => app.palette.on_accent,
+        _ => app.palette.muted,
     };
-
-    let button: Element<'a, Message> =
-        button(container(icon.view(16.0, color)).center(theme::CONTROL))
-            .padding(0)
-            .on_press_maybe(message)
-            .style(move |_, status| theme::ghost_button_motion(palette, status, active, hover))
-            .into();
-    let button = hover_area(button, control);
-
-    tooltip(
-        button,
-        super::hint(palette, label),
-        tooltip::Position::Bottom,
-    )
-    .gap(8)
-    .delay(Duration::from_millis(450))
-    .into()
+    icon_tool(app, control, icon, label, color, message, active)
 }
 
 fn window_controls(app: &App) -> Element<'_, Message> {
@@ -562,29 +573,20 @@ fn window_tool<'a>(
     label: &'a str,
     action: WindowAction,
 ) -> Element<'a, Message> {
-    let palette = app.palette;
-    let hover = app.toolbar_hover(control);
     let color = if icon == Icon::Close {
-        palette.danger
+        app.palette.danger
     } else {
-        palette.muted
+        app.palette.muted
     };
-
-    let button: Element<'a, Message> =
-        button(container(icon.view(16.0, color)).center(theme::CONTROL))
-            .padding(0)
-            .on_press(Message::WindowAction(action))
-            .style(move |_, status| theme::ghost_button_motion(palette, status, false, hover))
-            .into();
-
-    tooltip(
-        hover_area(button, control),
-        super::hint(palette, label),
-        tooltip::Position::Bottom,
+    icon_tool(
+        app,
+        control,
+        icon,
+        label,
+        color,
+        Some(Message::WindowAction(action)),
+        false,
     )
-    .gap(8)
-    .delay(Duration::from_millis(450))
-    .into()
 }
 
 fn operation<'a>(

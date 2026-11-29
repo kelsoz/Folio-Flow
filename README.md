@@ -173,6 +173,13 @@ folio --bench book.pdf
 
 感谢 PDFium（BSD-3-Clause / Apache-2.0）、[bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)、[pdfium-render](https://github.com/ajrcarey/pdfium-render)、Iced（MIT）和 [Lucide](https://lucide.dev) 图标（ISC）。
 
+## 0.4.3 更新
+
+- 设置新增简体中文 / English 双语界面即时切换并持久化偏好，覆盖工具栏提示、侧栏、弹窗、提示条、文件选择与命令行帮助。
+- 修复 Windows 窗口最大化后按 `F5` / `Shift+F5` 进入放映模式底部留出任务栏高度空白的问题（兼容 `winit` 上游修复 `rust-windowing/winit#4756`）。
+
+详见 [0.4.3 发布说明](docs/releases/0.4.3.md)。
+
 ## 0.4.2 更新
 
 - 完成内部核心架构重构（拆分放映、原生窗口、文件弹窗、导航、跨进程实例与编排模块，统一输入分发、异步任务归属与原子文件发布，并为后续标注准备页面几何与覆盖层验证）。

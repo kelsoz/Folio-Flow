@@ -173,6 +173,13 @@ Based on [Folio](https://github.com/Dethon/folio), retaining the original attrib
 
 Thanks to PDFium (BSD-3-Clause / Apache-2.0), [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries), [pdfium-render](https://github.com/ajrcarey/pdfium-render), Iced (MIT), and [Lucide](https://lucide.dev) icons (ISC).
 
+## 0.4.3 update
+
+- Adds an instant Chinese / English UI language switch in Settings (persisted across sessions), covering tooltips, sidebar, dialogs, toasts, file dialogs, and CLI help.
+- Fixes the taskbar-sized bottom gap on Windows when entering fullscreen presentation (`F5` / `Shift+F5`) from a maximized window (forward-compatible with upstream `rust-windowing/winit#4756`).
+
+See the [0.4.3 release notes](docs/releases/0.4.3.md).
+
 ## 0.4.2 update
 
 - Major internal architecture refactor extracting presentation, native window, file dialog, navigation, instance handoff, and organizer modules, consolidating input dispatch, async job ownership, and atomic file publication, and preparing geometry/overlay foundations for future annotations.

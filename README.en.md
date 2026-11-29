@@ -175,7 +175,12 @@ Thanks to PDFium (BSD-3-Clause / Apache-2.0), [bblanchon/pdfium-binaries](https:
 
 ## 0.4.2 update
 
-Adds fullscreen presentation with F5 and Shift+F5, double-click to maximize or restore from the draggable top background on Windows, and fixes for document switching and export protection. See the [0.4.2 release notes](docs/releases/0.4.2.md).
+- Major internal architecture refactor extracting presentation, native window, file dialog, navigation, instance handoff, and organizer modules, consolidating input dispatch, async job ownership, and atomic file publication, and preparing geometry/overlay foundations for future annotations.
+- Adds fullscreen presentation (`F5` / `Shift+F5`) with exact-scale adjacent-slide background prefetching for crisp slide transitions.
+- Adds drag-to-resize sidebar width (double-click to reset, persisted), Windows system wheel speed in main views, whole-page / spread Up/Down stepping in Reader, a DPI-aware grabbing hand cursor for middle-button pan on Windows, and window reuse when reopening an already-open PDF.
+- Double-click draggable top background on Windows to maximize/restore, plus fixes for failed document switching and source-PDF export protection.
+
+See the [0.4.2 release notes](docs/releases/0.4.2.md).
 
 ## 0.4.1 update
 

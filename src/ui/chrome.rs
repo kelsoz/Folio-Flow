@@ -2,10 +2,16 @@
 
 use std::time::Duration;
 
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer;
+use iced::advanced::widget::{Operation, Tree, Widget};
+use iced::advanced::{Clipboard, Shell, mouse};
 use iced::widget::{
     button, container, mouse_area, row, scrollable, slider, space, text, text_input, tooltip,
 };
-use iced::{Border, Center, Color, Element, Fill, Length, Padding, mouse};
+use iced::{
+    Border, Center, Color, Element, Event, Fill, Length, Padding, Point, Rectangle, Size, Vector,
+};
 
 use crate::app::{App, Message, ToolbarControl, ViewMode, WindowAction};
 use crate::ui::icon::Icon;
@@ -107,16 +113,45 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
         .into()
     };
 
-    container(content)
+    let panel = container(content)
         .width(Fill)
-        .height(Fill)
+        .height(edge + height)
         .padding(Padding {
             top: edge,
             right: edge,
             bottom: 0.0,
             left: edge,
-        })
-        .into()
+        });
+
+    #[cfg(windows)]
+    let panel = drag_area(panel);
+
+    #[cfg(windows)]
+    {
+        panel
+    }
+
+    #[cfg(not(windows))]
+    {
+        panel.into()
+    }
+}
+
+fn drag_area<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let content = content.into();
+
+    #[cfg(windows)]
+    {
+        Element::new(WindowDragArea { content })
+    }
+
+    #[cfg(not(windows))]
+    {
+        mouse_area(content)
+            .on_press(Message::DragWindow)
+            .interaction(mouse::Interaction::Idle)
+            .into()
+    }
 }
 
 fn capsule<'a>(
@@ -125,7 +160,7 @@ fn capsule<'a>(
     height: f32,
     palette: Palette,
 ) -> Element<'a, Message> {
-    mouse_area(
+    drag_area(
         container(content)
             .width(width)
             .height(height)
@@ -133,16 +168,188 @@ fn capsule<'a>(
             .align_y(Center)
             .style(move |_| theme::capsule(palette)),
     )
-    .on_press(Message::DragWindow)
-    .interaction(mouse::Interaction::Idle)
-    .into()
 }
 
 fn drag_space(width: impl Into<Length>, height: f32) -> Element<'static, Message> {
-    mouse_area(space().width(width).height(height))
-        .on_press(Message::DragWindow)
-        .interaction(mouse::Interaction::Idle)
-        .into()
+    drag_area(space().width(width).height(height))
+}
+
+#[cfg(windows)]
+struct WindowDragArea<'a> {
+    content: Element<'a, Message>,
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct WindowDragState {
+    pressed: Option<Point>,
+    previous_click: Option<mouse::Click>,
+}
+
+#[cfg(windows)]
+impl Widget<Message, iced::Theme, iced::Renderer> for WindowDragArea<'_> {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<WindowDragState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(WindowDragState::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &iced::Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        if shell.is_event_captured() || !cursor.is_over(layout.bounds()) {
+            tree.state.downcast_mut::<WindowDragState>().pressed = None;
+            return;
+        }
+
+        let state = tree.state.downcast_mut::<WindowDragState>();
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if state
+                    .pressed
+                    .is_some_and(|pressed| pressed.distance(*position) >= 4.0)
+                {
+                    state.pressed = None;
+                    state.previous_click = None;
+                    shell.publish(Message::DragWindow);
+                    shell.capture_event();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(position) = cursor.position() {
+                    let click =
+                        mouse::Click::new(position, mouse::Button::Left, state.previous_click);
+                    state.previous_click = Some(click);
+                    if click.kind() == mouse::click::Kind::Double {
+                        state.pressed = None;
+                        shell.publish(Message::WindowAction(WindowAction::Maximize));
+                    } else {
+                        state.pressed = Some(position);
+                    }
+                    shell.capture_event();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                state.pressed = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let content = self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        );
+        if content == mouse::Interaction::None && cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Idle
+        } else {
+            content
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
 }
 
 fn capsule_scroller(palette: Palette, status: scrollable::Status) -> scrollable::Style {
@@ -752,6 +959,10 @@ mod tests {
         );
         ui.point_at(Point::new(150.0, 25.0));
         ui.simulate([press]);
+        #[cfg(windows)]
+        ui.simulate([Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(150.0, 33.0),
+        })]);
 
         let messages: Vec<_> = ui.into_messages().collect();
         assert_eq!(messages.len(), 1);
@@ -769,6 +980,10 @@ mod tests {
         ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(
             mouse::Button::Left,
         ))]);
+        #[cfg(windows)]
+        ui.simulate([Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(195.0, 33.0),
+        })]);
 
         let messages: Vec<_> = ui.into_messages().collect();
         assert_eq!(messages.len(), 1);
@@ -786,10 +1001,201 @@ mod tests {
         ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(
             mouse::Button::Left,
         ))]);
+        #[cfg(windows)]
+        ui.simulate([Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(100.0, 33.0),
+        })]);
 
         let messages: Vec<_> = ui.into_messages().collect();
         assert_eq!(messages.len(), 1);
         assert!(matches!(messages[0], Message::DragWindow));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn background_double_click_maximizes_once_across_toolbar_layouts() {
+        let (mut app, _) = crate::app::App::boot(crate::app::Options::default());
+
+        for maximized in [false, true] {
+            app.window_maximized = maximized;
+            for width in [560.0, 1360.0] {
+                let edge = theme::edge(width);
+                let height = theme::chrome_height(width);
+                let mut points = vec![
+                    ("top center", Point::new(width / 2.0, edge / 2.0)),
+                    ("top left", Point::new(edge * 2.0, edge / 2.0)),
+                    ("top right", Point::new(width - edge * 2.0, edge / 2.0)),
+                    ("left outside", Point::new(edge / 2.0, edge + height / 2.0)),
+                    (
+                        "right outside",
+                        Point::new(width - edge / 2.0, edge + height / 2.0),
+                    ),
+                    (
+                        "capsule padding",
+                        Point::new(
+                            edge + CAPSULE_PADDING_X / 2.0,
+                            edge + CAPSULE_PADDING_Y / 2.0,
+                        ),
+                    ),
+                ];
+                if width < FULL_WIDTH {
+                    let read_width = compact_capsule_width(&app, width);
+                    points.push((
+                        "capsule gap",
+                        Point::new(edge + read_width + COMPACT_GAP / 2.0, edge + height / 2.0),
+                    ));
+                } else {
+                    points.extend([
+                        ("file capsule gap", Point::new(400.0, edge + height / 2.0)),
+                        ("action capsule gap", Point::new(980.0, edge + height / 2.0)),
+                    ]);
+                }
+
+                for (label, point) in points {
+                    let mut ui = iced_test::Simulator::with_size(
+                        iced::Settings::default(),
+                        Size::new(width, 94.0),
+                        view(&app, width),
+                    );
+                    ui.point_at(point);
+                    ui.simulate(iced_test::simulator::click());
+                    ui.simulate(iced_test::simulator::click());
+
+                    let messages: Vec<_> = ui.into_messages().collect();
+                    let maximizations = messages
+                        .iter()
+                        .filter(|message| {
+                            matches!(message, Message::WindowAction(WindowAction::Maximize))
+                        })
+                        .count();
+                    assert_eq!(
+                        maximizations, 1,
+                        "{label}: width={width}, maximized={maximized}, messages={messages:?}"
+                    );
+                    assert!(
+                        !messages
+                            .iter()
+                            .any(|message| matches!(message, Message::DragWindow)),
+                        "{label}: double click started a drag: {messages:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn background_double_click_keeps_controls_and_overlays_isolated() {
+        let (mut app, _) = crate::app::App::boot(crate::app::Options::default());
+        let controls: Vec<(&str, Element<'_, Message>)> = vec![
+            (
+                "button",
+                button(text(""))
+                    .width(120)
+                    .height(30)
+                    .padding(0)
+                    .on_press(Message::ZoomReset)
+                    .into(),
+            ),
+            (
+                "slider",
+                slider(MIN_ZOOM..=MAX_ZOOM, 1.0_f32, Message::ZoomTo)
+                    .width(120)
+                    .height(30)
+                    .into(),
+            ),
+            (
+                "text input",
+                text_input("", "")
+                    .width(120)
+                    .on_input(|_| Message::ZoomReset)
+                    .into(),
+            ),
+        ];
+
+        for (label, control) in controls {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                Size::new(200.0, 50.0),
+                capsule(control, 200.0, 50.0, Palette::DARK),
+            );
+            ui.point_at(Point::new(70.0, 25.0));
+            ui.simulate(iced_test::simulator::click());
+            ui.simulate(iced_test::simulator::click());
+
+            let messages: Vec<_> = ui.into_messages().collect();
+            assert!(
+                !messages.iter().any(|message| {
+                    matches!(
+                        message,
+                        Message::DragWindow | Message::WindowAction(WindowAction::Maximize)
+                    )
+                }),
+                "{label}: background gesture leaked from a control: {messages:?}"
+            );
+        }
+
+        app.dialog = Some(crate::ui::dialog::State::new(
+            crate::ui::dialog::Kind::Settings,
+        ));
+        app.dialog_motion = crate::motion::Tween::new(1.0);
+        let size = Size::new(1360.0, 870.0);
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            size,
+            crate::ui::view_at(&app, size),
+        );
+        ui.point_at(Point::new(size.width / 2.0, theme::edge(size.width) / 2.0));
+        ui.simulate(iced_test::simulator::click());
+        ui.simulate(iced_test::simulator::click());
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            !messages.iter().any(|message| {
+                matches!(
+                    message,
+                    Message::DragWindow | Message::WindowAction(WindowAction::Maximize)
+                )
+            }),
+            "modal backdrop did not isolate the toolbar: {messages:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn background_gestures_stop_at_the_toolbar_lower_edge() {
+        let (app, _) = crate::app::App::boot(crate::app::Options::default());
+
+        for width in [560.0, 1360.0] {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                Size::new(width, 120.0),
+                view(&app, width),
+            );
+            ui.point_at(Point::new(
+                width / 2.0,
+                theme::edge(width) + theme::chrome_height(width) + 2.0,
+            ));
+            ui.simulate(iced_test::simulator::click());
+            ui.simulate(iced_test::simulator::click());
+            assert!(ui.into_messages().next().is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn immersive_top_edge_does_not_own_window_gestures() {
+        let (mut app, _) = crate::app::App::boot(crate::app::Options::default());
+        app.immersive = true;
+        let size = Size::new(1360.0, 870.0);
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            size,
+            crate::ui::view_at(&app, size),
+        );
+        ui.point_at(Point::new(size.width / 2.0, theme::edge(size.width) / 2.0));
+        ui.simulate(iced_test::simulator::click());
+        ui.simulate(iced_test::simulator::click());
+        assert!(ui.into_messages().next().is_none());
     }
 
     #[test]

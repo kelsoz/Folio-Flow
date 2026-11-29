@@ -69,6 +69,8 @@ impl App {
             cursor_visible: false,
             mouse_since: Some(Instant::now()),
         });
+        #[cfg(windows)]
+        super::native_window::set_frame_resize_enabled(false);
         self.immersive = true;
         self.view_mode = ViewMode::Reader;
         self.view_transition = None;
@@ -122,10 +124,13 @@ impl App {
         }
         self.refresh_page_input();
         self.sync();
+        #[cfg(windows)]
+        super::native_window::set_frame_resize_enabled(true);
 
+        let revision = self.next_window_state_revision();
         window::oldest()
             .and_then(|id| window::set_mode::<Message>(id, window::Mode::Windowed))
-            .discard()
+            .then(move |_| super::maximized_state_task(revision))
     }
 
     pub(super) fn presentation_step(&mut self, direction: i32) -> Task<Message> {

@@ -1,7 +1,7 @@
 use iced::Task;
 use iced::window;
 
-use crate::ui::theme::{self, Palette};
+use crate::ui::theme::Palette;
 
 use super::Message;
 
@@ -99,6 +99,14 @@ const RESIZE_EDGE: f32 = 6.0;
 const RESIZE_CORNER: f32 = 18.0;
 #[cfg(windows)]
 static FRAME_SUBCLASS_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+#[cfg(windows)]
+static FRAME_RESIZE_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+#[cfg(windows)]
+pub(super) fn set_frame_resize_enabled(enabled: bool) {
+    FRAME_RESIZE_ENABLED.store(enabled, std::sync::atomic::Ordering::Release);
+}
 
 #[cfg(windows)]
 fn install_frame_subclass(hwnd: windows::Win32::Foundation::HWND) {
@@ -126,6 +134,8 @@ unsafe extern "system" fn frame_subclass(
     _subclass_id: usize,
     _reference_data: usize,
 ) -> windows::Win32::Foundation::LRESULT {
+    use std::sync::atomic::Ordering;
+
     use windows::Win32::Foundation::{LRESULT, POINT, RECT};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Shell::DefSubclassProc;
@@ -137,8 +147,7 @@ unsafe extern "system" fn frame_subclass(
         let mut rect = RECT::default();
 
         // SAFETY: the handle belongs to the subclassed window.
-        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() && !unsafe { IsZoomed(hwnd) }.as_bool()
-        {
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
             let packed = lparam.0 as u32;
             let point = POINT {
                 x: (packed & 0xffff) as i16 as i32,
@@ -146,8 +155,9 @@ unsafe extern "system" fn frame_subclass(
             };
             let dpi = unsafe { GetDpiForWindow(hwnd) };
             let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
-            let width = (rect.right - rect.left) as f32 / scale;
-            let hit = frame_hit_test(rect, point, scale, theme::edge(width));
+            let maximized = unsafe { IsZoomed(hwnd) }.as_bool();
+            let presenting = !FRAME_RESIZE_ENABLED.load(Ordering::Acquire);
+            let hit = frame_hit_test(rect, point, scale, maximized, presenting);
 
             if hit != HTCLIENT {
                 return LRESULT(hit as isize);
@@ -175,12 +185,17 @@ pub(super) fn frame_hit_test(
     rect: windows::Win32::Foundation::RECT,
     point: windows::Win32::Foundation::POINT,
     scale: f32,
-    drag_height: f32,
+    maximized: bool,
+    presenting: bool,
 ) -> u32 {
     use windows::Win32::UI::WindowsAndMessaging::{
-        HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
-        HTTOPLEFT, HTTOPRIGHT,
+        HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
+        HTTOPRIGHT,
     };
+
+    if maximized || presenting {
+        return HTCLIENT;
+    }
 
     let edge = (RESIZE_EDGE * scale).round().max(1.0) as i32;
     let corner = (RESIZE_CORNER * scale).round().max(edge as f32) as i32;
@@ -213,8 +228,6 @@ pub(super) fn frame_hit_test(
         HTTOP
     } else if bottom {
         HTBOTTOM
-    } else if y >= 0 && y < (drag_height * scale).round() as i32 {
-        HTCAPTION
     } else {
         HTCLIENT
     }

@@ -205,7 +205,10 @@ pub enum Message {
     DragWindow,
     WindowSize(Size),
     WindowAction(WindowAction),
-    WindowMaximized(bool),
+    WindowMaximized {
+        revision: u64,
+        maximized: bool,
+    },
     OpenDialog,
     Open(Option<PathBuf>),
     ToggleSidebar,
@@ -526,6 +529,7 @@ pub struct App {
     pub toolbar_hover_control: Option<ToolbarControl>,
     pub toolbar_hover_amount: Tween,
     pub window_maximized: bool,
+    window_state_revision: u64,
     pub page_input: String,
     pub find: Find,
     pub toast: Option<Toast>,
@@ -628,6 +632,7 @@ impl App {
             toolbar_hover_control: None,
             toolbar_hover_amount: Tween::new(0.0),
             window_maximized: false,
+            window_state_revision: 0,
             page_input: String::new(),
             find: Find::default(),
             toast: None,
@@ -711,9 +716,7 @@ impl App {
         let scale = window::oldest()
             .and_then(window::scale_factor)
             .map(Message::ScaleFactor);
-        let maximized = window::oldest()
-            .and_then(window::is_maximized)
-            .map(Message::WindowMaximized);
+        let maximized = maximized_state_task(app.window_state_revision);
 
         (app, Task::batch([events, scale, maximized]))
     }
@@ -735,6 +738,11 @@ impl App {
 
     pub fn presenting(&self) -> bool {
         self.presentation.is_some()
+    }
+
+    fn next_window_state_revision(&mut self) -> u64 {
+        self.window_state_revision = self.window_state_revision.wrapping_add(1);
+        self.window_state_revision
     }
 
     pub fn toolbar_hover(&self, control: ToolbarControl) -> f32 {
@@ -1800,22 +1808,30 @@ impl App {
                     self.view_transition = None;
                 }
                 self.window_size = size;
-                return native_window::shape_window_task(native_window::window_border_color(
-                    self.palette,
-                ));
+                let revision = self.next_window_state_revision();
+                return Task::batch([
+                    native_window::shape_window_task(native_window::window_border_color(
+                        self.palette,
+                    )),
+                    maximized_state_task(revision),
+                ]);
             }
-            Message::WindowMaximized(maximized) => self.window_maximized = maximized,
+            Message::WindowMaximized {
+                revision,
+                maximized,
+            } => {
+                if revision == self.window_state_revision {
+                    self.window_maximized = maximized;
+                }
+            }
             Message::WindowAction(action) => {
                 return match action {
                     WindowAction::Minimize => window::oldest()
                         .and_then(|id| window::minimize::<Message>(id, true))
                         .discard(),
-                    WindowAction::Maximize => {
-                        self.window_maximized = !self.window_maximized;
-                        window::oldest()
-                            .and_then(window::toggle_maximize::<Message>)
-                            .discard()
-                    }
+                    WindowAction::Maximize => window::oldest()
+                        .and_then(window::toggle_maximize::<Message>)
+                        .discard(),
                     WindowAction::Close => self.request_leave(LeaveAction::Close),
                 };
             }
@@ -3310,6 +3326,15 @@ fn escape(
         }) if modifiers.is_empty() => Some(Message::ToggleImmersive),
         _ => None,
     }
+}
+
+fn maximized_state_task(revision: u64) -> Task<Message> {
+    window::oldest()
+        .and_then(window::is_maximized)
+        .map(move |maximized| Message::WindowMaximized {
+            revision,
+            maximized,
+        })
 }
 
 /// The window events the app acts on. The rest are left out on purpose:
@@ -5481,11 +5506,11 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn native_frame_hit_testing_covers_drag_and_resize_edges() {
+    fn native_frame_hit_testing_only_resizes_normal_windows() {
         use windows::Win32::Foundation::{POINT, RECT};
         use windows::Win32::UI::WindowsAndMessaging::{
-            HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
-            HTTOPLEFT, HTTOPRIGHT,
+            HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
+            HTTOPRIGHT,
         };
 
         let rect = RECT {
@@ -5494,19 +5519,93 @@ mod tests {
             right: 900,
             bottom: 700,
         };
-        let hit = |x, y| native_window::frame_hit_test(rect, POINT { x, y }, 1.0, 20.0);
+        let hit = |x, y, scale: f32| {
+            native_window::frame_hit_test(rect, POINT { x, y }, scale, false, false)
+        };
 
-        assert_eq!(hit(500, 110), HTCAPTION);
-        assert_eq!(hit(500, 100), HTTOP);
-        assert_eq!(hit(101, 400), HTLEFT);
-        assert_eq!(hit(899, 400), HTRIGHT);
-        assert_eq!(hit(500, 699), HTBOTTOM);
-        assert_eq!(hit(101, 101), HTTOPLEFT);
-        assert_eq!(hit(110, 105), HTTOPLEFT);
-        assert_eq!(hit(899, 101), HTTOPRIGHT);
-        assert_eq!(hit(101, 699), HTBOTTOMLEFT);
-        assert_eq!(hit(899, 699), HTBOTTOMRIGHT);
-        assert_eq!(hit(500, 400), HTCLIENT);
+        assert_eq!(hit(500, 110, 1.0), HTCLIENT);
+        assert_eq!(hit(500, 100, 1.0), HTTOP);
+        assert_eq!(hit(101, 400, 1.0), HTLEFT);
+        assert_eq!(hit(899, 400, 1.0), HTRIGHT);
+        assert_eq!(hit(500, 699, 1.0), HTBOTTOM);
+        assert_eq!(hit(101, 101, 1.0), HTTOPLEFT);
+        assert_eq!(hit(110, 105, 1.0), HTTOPLEFT);
+        assert_eq!(hit(899, 101, 1.0), HTTOPRIGHT);
+        assert_eq!(hit(101, 699, 1.0), HTBOTTOMLEFT);
+        assert_eq!(hit(899, 699, 1.0), HTBOTTOMRIGHT);
+        assert_eq!(hit(500, 400, 1.0), HTCLIENT);
+
+        for scale in [1.25_f32, 1.5, 2.0] {
+            let edge = (6.0 * scale).round() as i32;
+            assert_eq!(hit(100 + edge - 1, 400, scale), HTLEFT);
+            assert_eq!(hit(100 + edge + 1, 400, scale), HTCLIENT);
+            assert_eq!(hit(500, 100 + edge - 1, scale), HTTOP);
+            assert_eq!(hit(500, 100 + edge + 1, scale), HTCLIENT);
+            for (maximized, presenting) in [(true, false), (false, true), (true, true)] {
+                assert_eq!(
+                    native_window::frame_hit_test(
+                        rect,
+                        POINT { x: 101, y: 101 },
+                        scale,
+                        maximized,
+                        presenting,
+                    ),
+                    HTCLIENT
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn maximize_icon_changes_only_from_system_state() {
+        let (mut app, _) = App::boot(Options::default());
+        app.window_maximized = false;
+
+        let _ = app.update(Message::WindowAction(WindowAction::Maximize));
+        assert!(!app.window_maximized);
+
+        let _ = app.update(Message::WindowMaximized {
+            revision: 0,
+            maximized: true,
+        });
+        assert!(app.window_maximized);
+
+        let _ = app.update(Message::WindowSize(Size::new(1200.0, 800.0)));
+        assert!(app.window_maximized);
+
+        let _ = app.update(Message::WindowMaximized {
+            revision: 0,
+            maximized: false,
+        });
+        assert!(app.window_maximized);
+
+        let _ = app.update(Message::WindowMaximized {
+            revision: 1,
+            maximized: false,
+        });
+        assert!(!app.window_maximized);
+
+        let _ = app.update(Message::WindowSize(Size::new(1200.0, 800.0)));
+        let _ = app.update(Message::WindowMaximized {
+            revision: 1,
+            maximized: true,
+        });
+        let _ = app.update(Message::WindowMaximized {
+            revision: 2,
+            maximized: true,
+        });
+        assert!(app.window_maximized);
+
+        let _ = app.update(Message::WindowSize(Size::new(1200.0, 800.0)));
+        let _ = app.update(Message::WindowMaximized {
+            revision: 2,
+            maximized: false,
+        });
+        let _ = app.update(Message::WindowMaximized {
+            revision: 3,
+            maximized: false,
+        });
+        assert!(!app.window_maximized);
     }
 
     #[test]

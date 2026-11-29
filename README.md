@@ -173,6 +173,10 @@ folio --bench book.pdf
 
 感谢 PDFium（BSD-3-Clause / Apache-2.0）、[bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)、[pdfium-render](https://github.com/ajrcarey/pdfium-render)、Iced（MIT）和 [Lucide](https://lucide.dev) 图标（ISC）。
 
+## 0.4.2 更新
+
+新增全屏放映。F5 从首页开始，Shift+F5 从当前页开始。Windows 顶部可拖动背景支持双击最大化和还原。本版也修复了文档切换失败后的会话恢复和导出文件保护。详见 [0.4.2 发布说明](docs/releases/0.4.2.md)。
+
 ## 0.4.1 更新
 
 - 统一设置、关于、导出、压缩和保存确认弹窗，精简说明；图片输出尺寸在倍率或清晰度标题右侧同步显示。

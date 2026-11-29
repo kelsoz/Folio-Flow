@@ -173,6 +173,10 @@ Based on [Folio](https://github.com/Dethon/folio), retaining the original attrib
 
 Thanks to PDFium (BSD-3-Clause / Apache-2.0), [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries), [pdfium-render](https://github.com/ajrcarey/pdfium-render), Iced (MIT), and [Lucide](https://lucide.dev) icons (ISC).
 
+## 0.4.2 update
+
+Adds fullscreen presentation with F5 and Shift+F5, double-click to maximize or restore from the draggable top background on Windows, and fixes for document switching and export protection. See the [0.4.2 release notes](docs/releases/0.4.2.md).
+
 ## 0.4.1 update
 
 - Unified settings, about, export, compression and unsaved-change dialogs with concise copy and live pixel dimensions.

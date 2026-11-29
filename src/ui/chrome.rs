@@ -369,16 +369,16 @@ fn capsule_scroller(palette: Palette, status: scrollable::Status) -> scrollable:
 
 fn file_capsule(app: &App) -> Element<'_, Message> {
     let palette = app.palette;
+    let lang = app.language;
     let doc = app.viewer.document();
     let title: Element<'_, Message> = match (doc, app.opening_path()) {
-        (_, Some(path)) => text(format!(
-            "正在打开 {}…",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        ))
-        .size(theme::TEXT)
-        .color(palette.muted)
-        .wrapping(text::Wrapping::None)
-        .into(),
+        (_, Some(path)) => {
+            text(lang.opening_file(&path.file_name().unwrap_or_default().to_string_lossy()))
+                .size(theme::TEXT)
+                .color(palette.muted)
+                .wrapping(text::Wrapping::None)
+                .into()
+        }
         (Some(doc), None) => text(format!(
             "{}{}",
             if app.edits.dirty() { "● " } else { "" },
@@ -392,7 +392,7 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
         .color(palette.text)
         .wrapping(text::Wrapping::None)
         .into(),
-        (None, None) => text("打开 PDF")
+        (None, None) => text(lang.pick("打开 PDF", "Open PDF"))
             .size(theme::TEXT)
             .font(super::strong())
             .color(palette.muted)
@@ -421,7 +421,7 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
             app,
             ToolbarControl::Open,
             Icon::Open,
-            "文件菜单",
+            lang.pick("文件菜单", "File menu"),
             Some(Message::ToggleMore),
             app.more_open,
         ),
@@ -432,7 +432,7 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
             app,
             ToolbarControl::Undo,
             Icon::Undo,
-            "撤销  Ctrl+Z",
+            lang.pick("撤销  Ctrl+Z", "Undo  Ctrl+Z"),
             (editable && app.edits.can_undo()).then_some(Message::Undo),
             false,
         ),
@@ -440,7 +440,7 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
             app,
             ToolbarControl::Redo,
             Icon::Redo,
-            "重做  Ctrl+Y",
+            lang.pick("重做  Ctrl+Y", "Redo  Ctrl+Y"),
             (editable && app.edits.can_redo()).then_some(Message::Redo),
             false,
         ),
@@ -453,6 +453,7 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
 
 fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
     let palette = app.palette;
+    let lang = app.language;
     let doc = app.viewer.document();
     let when_open = |message: Message| doc.is_some().then_some(message);
     let editable = doc.is_some() && app.opening.is_none() && !app.document_busy();
@@ -464,7 +465,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
             app,
             ToolbarControl::Sidebar,
             Icon::Sidebar,
-            "侧栏  Ctrl+B",
+            lang.pick("侧栏  Ctrl+B", "Sidebar  Ctrl+B"),
             Some(Message::ToggleSidebar),
             app.sidebar.open,
         ),
@@ -472,7 +473,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
             app,
             ToolbarControl::Reader,
             Icon::Document,
-            "单页",
+            lang.pick("单页", "Single page"),
             Some(Message::SetReadingLayout(false)),
             mode == ViewMode::Reader && !app.viewer.is_double_page(),
         ),
@@ -480,7 +481,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
             app,
             ToolbarControl::DoublePage,
             Icon::DoublePage,
-            "双页",
+            lang.pick("双页", "Two-page"),
             Some(Message::SetReadingLayout(true)),
             mode == ViewMode::Reader && app.viewer.is_double_page(),
         ),
@@ -488,7 +489,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
             app,
             ToolbarControl::Organizer,
             Icon::Organizer,
-            "页面编排",
+            lang.pick("页面编排", "Page organizer"),
             Some(Message::SetView(ViewMode::Organizer)),
             mode == ViewMode::Organizer,
         ),
@@ -512,7 +513,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
                 ToolbarControl::Zoom,
                 format!("{:.0}%", zoom * 100.0),
                 Message::ZoomReset,
-                "原始大小  Ctrl+0",
+                lang.pick("原始大小  Ctrl+0", "Actual size  Ctrl+0"),
                 zoom_slider.into(),
             ));
             tools = tools
@@ -520,7 +521,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
                     app,
                     ToolbarControl::FitWidth,
                     Icon::FitWidth,
-                    "适合宽度  Ctrl+1",
+                    lang.pick("适合宽度  Ctrl+1", "Fit width  Ctrl+1"),
                     when_open(Message::Fit(Fit::Width)),
                     doc.is_some() && app.viewer.fit() == Fit::Width,
                 ))
@@ -528,7 +529,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
                     app,
                     ToolbarControl::FitPage,
                     Icon::FitPage,
-                    "适合页面  Ctrl+2",
+                    lang.pick("适合页面  Ctrl+2", "Fit page  Ctrl+2"),
                     when_open(Message::Fit(Fit::Page)),
                     doc.is_some() && app.viewer.fit() == Fit::Page,
                 ));
@@ -549,7 +550,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
                 ToolbarControl::Grid,
                 format!("{:.0}", app.organizer.track),
                 Message::GridSize(organizer::DEFAULT_TRACK),
-                "重置网格大小  Ctrl+0",
+                lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
                 grid_slider.into(),
             ));
         }
@@ -558,12 +559,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
     tools = tools.push(divider(palette));
 
     if mode == ViewMode::Organizer {
-        let count = app.organizer.selected.len();
-        let selection = if count == 0 {
-            "未选择".to_string()
-        } else {
-            format!("已选 {count} 页")
-        };
+        let selection = lang.selected_pages(app.organizer.selected.len());
         tools = tools.push(
             container(text(selection).size(11).color(palette.muted))
                 .width(72)
@@ -576,7 +572,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
             app,
             ToolbarControl::RotateLeft,
             Icon::RotateLeft,
-            "向左旋转  Ctrl+Shift+R",
+            lang.pick("向左旋转  Ctrl+Shift+R", "Rotate left  Ctrl+Shift+R"),
             (editable && has_target).then_some(Message::Rotate(-1)),
             false,
         ))
@@ -584,7 +580,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
             app,
             ToolbarControl::RotateRight,
             Icon::RotateRight,
-            "向右旋转  Ctrl+R",
+            lang.pick("向右旋转  Ctrl+R", "Rotate right  Ctrl+R"),
             (editable && has_target).then_some(Message::Rotate(1)),
             false,
         ))
@@ -592,7 +588,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
             app,
             ToolbarControl::Extract,
             Icon::Extract,
-            "提取页面",
+            lang.pick("提取页面", "Extract pages"),
             (editable && has_target).then_some(Message::Extract),
             false,
         ))
@@ -600,7 +596,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
             app,
             ToolbarControl::Delete,
             Icon::Delete,
-            "删除页面  Delete",
+            lang.pick("删除页面  Delete", "Delete pages  Delete"),
             (editable && app.can_delete()).then_some(Message::DeletePages),
             false,
         ));
@@ -611,7 +607,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
                 app,
                 ToolbarControl::Open,
                 Icon::Open,
-                "文件菜单",
+                lang.pick("文件菜单", "File menu"),
                 Some(Message::ToggleMore),
                 app.more_open
             ),
@@ -625,6 +621,7 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
 
 fn action_capsule(app: &App, wide: bool) -> Element<'_, Message> {
     let palette = app.palette;
+    let lang = app.language;
     let doc = app.viewer.document();
     let when_open = |message: Message| doc.is_some().then_some(message);
 
@@ -633,7 +630,7 @@ fn action_capsule(app: &App, wide: bool) -> Element<'_, Message> {
             app,
             ToolbarControl::Search,
             Icon::Search,
-            "查找",
+            lang.pick("查找", "Find"),
             when_open(Message::Find),
             wide,
         ),
@@ -641,7 +638,7 @@ fn action_capsule(app: &App, wide: bool) -> Element<'_, Message> {
             app,
             ToolbarControl::Print,
             Icon::Print,
-            "打印",
+            lang.pick("打印", "Print"),
             when_open(Message::Print),
             wide,
         ),
@@ -649,7 +646,7 @@ fn action_capsule(app: &App, wide: bool) -> Element<'_, Message> {
             app,
             ToolbarControl::Compress,
             Icon::Compress,
-            "压缩",
+            lang.pick("压缩", "Compress"),
             (doc.is_some() && app.opening.is_none() && !app.document_busy())
                 .then_some(Message::Compact),
             wide,
@@ -658,7 +655,7 @@ fn action_capsule(app: &App, wide: bool) -> Element<'_, Message> {
             app,
             ToolbarControl::Export,
             Icon::Export,
-            "导出",
+            lang.pick("导出", "Export"),
             when_open(Message::Export),
             wide,
         ),
@@ -667,7 +664,7 @@ fn action_capsule(app: &App, wide: bool) -> Element<'_, Message> {
             app,
             ToolbarControl::Theme,
             Icon::Settings,
-            "设置",
+            lang.pick("设置", "Settings"),
             Some(Message::ShowSettings),
             false,
         ),
@@ -740,13 +737,14 @@ fn tool<'a>(
 
 fn window_controls(app: &App) -> Element<'_, Message> {
     let maximized = app.window_maximized;
+    let lang = app.language;
 
     row![
         window_tool(
             app,
             ToolbarControl::Minimize,
             Icon::Minimize,
-            "最小化",
+            lang.pick("最小化", "Minimize"),
             WindowAction::Minimize,
         ),
         window_tool(
@@ -757,14 +755,18 @@ fn window_controls(app: &App) -> Element<'_, Message> {
             } else {
                 Icon::Maximize
             },
-            if maximized { "还原" } else { "最大化" },
+            if maximized {
+                lang.pick("还原", "Restore")
+            } else {
+                lang.pick("最大化", "Maximize")
+            },
             WindowAction::Maximize,
         ),
         window_tool(
             app,
             ToolbarControl::Close,
             Icon::Close,
-            "关闭",
+            lang.pick("关闭", "Close"),
             WindowAction::Close,
         ),
     ]

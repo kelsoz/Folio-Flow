@@ -253,10 +253,14 @@ fn next_open(shared: &Shared) -> Option<Open> {
 fn describe_open_error(error: &PdfiumError) -> String {
     match error {
         PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
-            "此文档有密码保护。".into()
+            crate::i18n::pick("此文档有密码保护。", "This document is password-protected.").into()
         }
         PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::FormatError) => {
-            "此文件不是有效的 PDF，或已损坏。".into()
+            crate::i18n::pick(
+                "此文件不是有效的 PDF，或已损坏。",
+                "This file is not a valid PDF or is corrupted.",
+            )
+            .into()
         }
         PdfiumError::IoError(error) => error.to_string(),
         other => format!("{other:?}"),
@@ -798,7 +802,10 @@ impl<'p> Session<'_, 'p> {
             Ok(document) => document,
             Err(error) => {
                 let _ = fs::remove_file(temp);
-                return Err(format!("无法关闭先前的 PDF：{error}"));
+                return Err(match crate::i18n::current() {
+                    crate::i18n::Language::Zh => format!("无法关闭先前的 PDF：{error}"),
+                    crate::i18n::Language::En => format!("Could not close previous PDF: {error}"),
+                });
             }
         };
         let previous = std::mem::replace(&mut self.document, placeholder);
@@ -808,11 +815,15 @@ impl<'p> Session<'_, 'p> {
             self.document = self
                 .pdfium
                 .load_pdf_from_byte_vec(recovery, None)
-                .map_err(|e| {
-                    format!(
+                .map_err(|e| match crate::i18n::current() {
+                    crate::i18n::Language::Zh => format!(
                         "保存失败，无法恢复编辑内容：{e}；临时副本位于 {}",
                         temp.display()
-                    )
+                    ),
+                    crate::i18n::Language::En => format!(
+                        "Save failed and edits could not be restored: {e}; temporary copy at {}",
+                        temp.display()
+                    ),
                 })?;
             self.reset_document_state(self.info.pages.len());
             let _ = fs::remove_file(temp);
@@ -823,7 +834,10 @@ impl<'p> Session<'_, 'p> {
             .pdfium
             .load_pdf_from_file(dest, None)
             .or_else(|_| self.pdfium.load_pdf_from_byte_vec(recovery, None))
-            .map_err(|error| format!("无法重新打开保存后的 PDF：{error}"))?;
+            .map_err(|error| match crate::i18n::current() {
+                crate::i18n::Language::Zh => format!("无法重新打开保存后的 PDF：{error}"),
+                crate::i18n::Language::En => format!("Could not reopen saved PDF: {error}"),
+            })?;
         self.reset_document_state(self.info.pages.len());
         Ok(())
     }
@@ -892,7 +906,10 @@ impl<'p> Session<'_, 'p> {
         } else {
             self.pdfium.load_pdf_from_file(&self.info.path, None)
         }
-        .map_err(|error| format!("无法重新加载源 PDF：{error}"))?;
+        .map_err(|error| match crate::i18n::current() {
+            crate::i18n::Language::Zh => format!("无法重新加载源 PDF：{error}"),
+            crate::i18n::Language::En => format!("Could not reload source PDF: {error}"),
+        })?;
         self.rebuild_from(baseline, sources, rotations)
     }
 
@@ -905,37 +922,60 @@ impl<'p> Session<'_, 'p> {
         let page_count = baseline.pages().len() as u32;
 
         if sources.is_empty() || sources.len() > page_count as usize {
-            return Err("PDF 必须至少保留一页。".into());
+            return Err(crate::i18n::pick(
+                "PDF 必须至少保留一页。",
+                "A PDF must keep at least one page.",
+            )
+            .into());
         }
 
         let unique: HashSet<_> = sources.iter().copied().collect();
         if unique.len() != sources.len() || sources.iter().any(|source| *source >= page_count) {
-            return Err("所选页面已失效。".into());
+            return Err(crate::i18n::pick(
+                "所选页面已失效。",
+                "Selected pages are no longer valid.",
+            )
+            .into());
         }
         if rotations
             .iter()
             .any(|(source, turns)| *source >= page_count || *turns >= 4)
         {
-            return Err("页面旋转参数已失效。".into());
+            return Err(crate::i18n::pick(
+                "页面旋转参数已失效。",
+                "Page rotation parameters are invalid.",
+            )
+            .into());
         }
 
         if sources.len() == page_count as usize && sources.iter().copied().eq(0..page_count) {
             let mut output = baseline;
             for (source, turns) in rotations {
-                let mut page = output
-                    .pages_mut()
-                    .get(*source as PdfPageIndex)
-                    .map_err(|error| format!("无法旋转第 {} 页：{error}", source + 1))?;
+                let mut page =
+                    output
+                        .pages_mut()
+                        .get(*source as PdfPageIndex)
+                        .map_err(|error| match crate::i18n::current() {
+                            crate::i18n::Language::Zh => {
+                                format!("无法旋转第 {} 页：{error}", source + 1)
+                            }
+                            crate::i18n::Language::En => {
+                                format!("Could not rotate page {}: {error}", source + 1)
+                            }
+                        })?;
                 let original = page.rotation().unwrap_or(PdfPageRenderRotation::None);
                 page.set_rotation(rotate(original, *turns));
             }
             return Ok(output);
         }
 
-        let mut output = self
-            .pdfium
-            .create_new_pdf()
-            .map_err(|error| format!("无法创建编辑后的 PDF：{error}"))?;
+        let mut output =
+            self.pdfium
+                .create_new_pdf()
+                .map_err(|error| match crate::i18n::current() {
+                    crate::i18n::Language::Zh => format!("无法创建编辑后的 PDF：{error}"),
+                    crate::i18n::Language::En => format!("Could not create edited PDF: {error}"),
+                })?;
 
         let range = sources
             .iter()
@@ -945,14 +985,24 @@ impl<'p> Session<'_, 'p> {
         output
             .pages_mut()
             .copy_pages_from_document(&baseline, &range, 0)
-            .map_err(|error| format!("无法复制所选页面：{error}"))?;
+            .map_err(|error| match crate::i18n::current() {
+                crate::i18n::Language::Zh => format!("无法复制所选页面：{error}"),
+                crate::i18n::Language::En => format!("Could not copy selected pages: {error}"),
+            })?;
 
         for (slot, source) in sources.iter().copied().enumerate() {
             if let Some((_, turns)) = rotations.iter().find(|(page, _)| *page == source) {
                 let mut page = output
                     .pages_mut()
                     .get(slot as PdfPageIndex)
-                    .map_err(|error| format!("无法旋转第 {} 页：{error}", slot + 1))?;
+                    .map_err(|error| match crate::i18n::current() {
+                        crate::i18n::Language::Zh => {
+                            format!("无法旋转第 {} 页：{error}", slot + 1)
+                        }
+                        crate::i18n::Language::En => {
+                            format!("Could not rotate page {}: {error}", slot + 1)
+                        }
+                    })?;
                 let original = page.rotation().unwrap_or(PdfPageRenderRotation::None);
                 page.set_rotation(rotate(original, *turns));
             }
@@ -993,7 +1043,11 @@ impl<'p> Session<'_, 'p> {
                     .load_pdf_from_file(&request.path, None)
                     .map_err(|e| describe_open_error(&e))?;
                 if first_source + incoming.pages().len() as u32 > u16::MAX as u32 {
-                    return Err("合并后的 PDF 页数超出支持范围".into());
+                    return Err(crate::i18n::pick(
+                        "合并后的 PDF 页数超出支持范围",
+                        "Combined PDF exceeds the maximum supported page count",
+                    )
+                    .into());
                 }
                 combined
                     .pages_mut()
@@ -1002,16 +1056,28 @@ impl<'p> Session<'_, 'p> {
             } else {
                 let image = raster::load_image(&request.path)?;
                 if first_source == u16::MAX as u32 {
-                    return Err("PDF 页数超出支持范围".into());
+                    return Err(crate::i18n::pick(
+                        "PDF 页数超出支持范围",
+                        "PDF exceeds the maximum supported page count",
+                    )
+                    .into());
                 }
                 raster::append_image(&mut combined, &image)?;
             }
             let count = combined.pages().len() as u32 - first_source;
             if count == 0 {
-                return Err("拖入的文件没有可插入页面".into());
+                return Err(crate::i18n::pick(
+                    "拖入的文件没有可插入页面",
+                    "Dropped file contains no insertable pages",
+                )
+                .into());
             }
             if request.slot as usize > request.edit.sources.len() {
-                return Err("插入位置已失效".into());
+                return Err(crate::i18n::pick(
+                    "插入位置已失效",
+                    "Insertion position is no longer valid",
+                )
+                .into());
             }
             let mut sources = request.edit.sources.clone();
             sources.splice(
@@ -1069,7 +1135,11 @@ impl<'p> Session<'_, 'p> {
                     (self.emit)(Event::JobFailed {
                         request,
                         kind: JobKind::Raster,
-                        error: "请选择新路径，纯图 PDF 不覆盖源文档".into(),
+                        error: crate::i18n::pick(
+                            "请选择新路径，纯图 PDF 不覆盖源文档",
+                            "Please choose a new path; image-only PDF does not overwrite the source document",
+                        )
+                        .into(),
                     });
                     return;
                 }
@@ -1109,7 +1179,11 @@ impl<'p> Session<'_, 'p> {
                     (self.emit)(Event::JobFailed {
                         request,
                         kind: JobKind::Export,
-                        error: "请选择其他路径，Markdown 导出不覆盖源文档。".into(),
+                        error: crate::i18n::pick(
+                            "请选择其他路径，Markdown 导出不覆盖源文档。",
+                            "Please choose a different path; Markdown export does not overwrite the source document.",
+                        )
+                        .into(),
                     });
                     return;
                 }
@@ -1149,7 +1223,11 @@ impl<'p> Session<'_, 'p> {
                     (self.emit)(Event::JobFailed {
                         request,
                         kind: JobKind::Extract,
-                        error: "请选择其他路径，以免替换当前 PDF。".into(),
+                        error: crate::i18n::pick(
+                            "请选择其他路径，以免替换当前 PDF。",
+                            "Please choose a different path to avoid replacing the current PDF.",
+                        )
+                        .into(),
                     });
                     return;
                 }
@@ -1159,9 +1237,18 @@ impl<'p> Session<'_, 'p> {
                 let mut output = if valid {
                     self.pdfium
                         .create_new_pdf()
-                        .map_err(|error| format!("无法创建提取的 PDF：{error}"))
+                        .map_err(|error| match crate::i18n::current() {
+                            crate::i18n::Language::Zh => format!("无法创建提取的 PDF：{error}"),
+                            crate::i18n::Language::En => {
+                                format!("Could not create extracted PDF: {error}")
+                            }
+                        })
                 } else {
-                    Err("所选页面已失效。".into())
+                    Err(crate::i18n::pick(
+                        "所选页面已失效。",
+                        "Selected pages are no longer valid.",
+                    )
+                    .into())
                 };
 
                 if let Ok(document) = &mut output {
@@ -1178,7 +1265,12 @@ impl<'p> Session<'_, 'p> {
                         (self.emit)(Event::JobFailed {
                             request,
                             kind: JobKind::Extract,
-                            error: format!("无法复制所选页面：{error}"),
+                            error: match crate::i18n::current() {
+                                crate::i18n::Language::Zh => format!("无法复制所选页面：{error}"),
+                                crate::i18n::Language::En => {
+                                    format!("Could not copy selected pages: {error}")
+                                }
+                            },
                         });
                         return;
                     }
@@ -1646,7 +1738,10 @@ fn create_temporary(
     }
     Err(std::io::Error::new(
         std::io::ErrorKind::AlreadyExists,
-        "临时文件路径持续被占用",
+        crate::i18n::pick(
+            "临时文件路径持续被占用",
+            "Temporary file path remained in use",
+        ),
     ))
 }
 
@@ -1659,17 +1754,28 @@ fn same_file(left: &Path, right: &Path) -> bool {
 }
 
 fn stage_save(document: &PdfDocument, dest: &Path) -> Result<PathBuf, String> {
-    let (mut file, temp) = create_temporary(dest, &TEMP_SEQUENCE)
-        .map_err(|error| format!("无法创建临时 PDF：{error}"))?;
+    let (mut file, temp) =
+        create_temporary(dest, &TEMP_SEQUENCE).map_err(|error| match crate::i18n::current() {
+            crate::i18n::Language::Zh => format!("无法创建临时 PDF：{error}"),
+            crate::i18n::Language::En => format!("Could not create temporary PDF: {error}"),
+        })?;
 
     let saved = (|| {
         document
             .save_to_writer(&mut file)
-            .map_err(|error| format!("无法写入 PDF：{error}"))?;
-        file.flush()
-            .map_err(|error| format!("无法刷新 PDF 文件：{error}"))?;
+            .map_err(|error| match crate::i18n::current() {
+                crate::i18n::Language::Zh => format!("无法写入 PDF：{error}"),
+                crate::i18n::Language::En => format!("Could not write PDF: {error}"),
+            })?;
+        file.flush().map_err(|error| match crate::i18n::current() {
+            crate::i18n::Language::Zh => format!("无法刷新 PDF 文件：{error}"),
+            crate::i18n::Language::En => format!("Could not flush PDF file: {error}"),
+        })?;
         file.sync_all()
-            .map_err(|error| format!("无法同步 PDF 文件：{error}"))
+            .map_err(|error| match crate::i18n::current() {
+                crate::i18n::Language::Zh => format!("无法同步 PDF 文件：{error}"),
+                crate::i18n::Language::En => format!("Could not sync PDF file: {error}"),
+            })
     })();
 
     if saved.is_err() {
@@ -1681,7 +1787,10 @@ fn stage_save(document: &PdfDocument, dest: &Path) -> Result<PathBuf, String> {
 }
 
 fn publish_save(temp: &Path, dest: &Path) -> Result<(), String> {
-    fs::rename(temp, dest).map_err(|error| format!("无法替换 {}：{error}", dest.display()))
+    fs::rename(temp, dest).map_err(|error| match crate::i18n::current() {
+        crate::i18n::Language::Zh => format!("无法替换 {}：{error}", dest.display()),
+        crate::i18n::Language::En => format!("Could not replace {}: {error}", dest.display()),
+    })
 }
 
 fn atomic_save(document: &PdfDocument, dest: &Path) -> Result<(), String> {

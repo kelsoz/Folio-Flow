@@ -34,11 +34,11 @@ impl State {
             .filter(|target| target.zone == zone)
             .map(|target| target.slot)
     }
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self, language: crate::i18n::Language) -> &'static str {
         if self.path.as_deref().is_some_and(is_pdf) {
-            "插入 PDF 全部页面"
+            language.pick("插入 PDF 全部页面", "Insert all PDF pages")
         } else {
-            "插入图片页"
+            language.pick("插入图片页", "Insert image page")
         }
     }
 }

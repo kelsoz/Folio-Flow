@@ -405,6 +405,7 @@ pub(crate) fn tool<'a>(
 
 fn more_menu(app: &App) -> Element<'_, Message> {
     let palette = app.palette;
+    let lang = app.language;
     let ready = app.viewer.document().is_some() && !app.document_busy() && app.opening.is_none();
     let rule = || {
         container(space().height(1))
@@ -414,34 +415,49 @@ fn more_menu(app: &App) -> Element<'_, Message> {
     container(
         column![
             menu_item(
-                "打开…",
+                lang.pick("打开…", "Open…"),
                 "Ctrl+O",
                 (!app.document_busy()).then_some(Message::OpenDialog),
                 palette
             ),
             menu_item(
-                "保存",
+                lang.pick("保存", "Save"),
                 "Ctrl+S",
                 (ready && app.edits.dirty()).then_some(Message::Save),
                 palette
             ),
             menu_item(
-                "另存为…",
+                lang.pick("另存为…", "Save As…"),
                 "Ctrl+Shift+S",
                 ready.then_some(Message::SaveAs),
                 palette
             ),
             rule(),
-            menu_item("导出…", "Ctrl+E", ready.then_some(Message::Export), palette),
+            menu_item(
+                lang.pick("导出…", "Export…"),
+                "Ctrl+E",
+                ready.then_some(Message::Export),
+                palette
+            ),
             if app.window_size.width < 1280.0 {
-                menu_item("压缩 PDF…", "", ready.then_some(Message::Compact), palette)
+                menu_item(
+                    lang.pick("压缩 PDF…", "Compress PDF…"),
+                    "",
+                    ready.then_some(Message::Compact),
+                    palette,
+                )
             } else {
                 space().height(0).into()
             },
             rule(),
-            menu_item("设置…", "", Some(Message::ShowSettings), palette),
             menu_item(
-                "退出",
+                lang.pick("设置…", "Settings…"),
+                "",
+                Some(Message::ShowSettings),
+                palette
+            ),
+            menu_item(
+                lang.pick("退出", "Quit"),
                 "",
                 Some(Message::WindowAction(crate::app::WindowAction::Close)),
                 palette
@@ -484,19 +500,23 @@ fn menu_item<'a>(
 /// The find bar, floating over the top right of the page view.
 fn find_bar(app: &App) -> Element<'_, Message> {
     let palette = app.palette;
+    let lang = app.language;
     let find = &app.find;
     let count = app.viewer.match_count();
     let more = if find.capped { "+" } else { "" };
 
     let (status, color) = match (count, app.viewer.current_match()) {
         (0, _) if find.query.trim().is_empty() => (String::new(), palette.muted),
-        (0, _) if find.searching => ("正在查找…".into(), palette.muted),
-        (0, _) => ("未找到结果".into(), palette.danger),
-        (_, Some(current)) => (format!("{current} of {count}{more}"), palette.muted),
+        (0, _) if find.searching => (lang.pick("正在查找…", "Searching…").into(), palette.muted),
+        (0, _) => (lang.pick("未找到结果", "No results").into(), palette.danger),
+        (_, Some(current)) => (
+            lang.find_progress(current, count, find.capped),
+            palette.muted,
+        ),
         (_, None) => (format!("{count}{more}"), palette.muted),
     };
 
-    let field = text_input("在文档中查找", &find.query)
+    let field = text_input(lang.pick("在文档中查找", "Find in document"), &find.query)
         .id(Find::FIELD)
         .on_input(Message::FindInput)
         .on_submit(Message::FindSubmit)
@@ -524,15 +544,21 @@ fn find_bar(app: &App) -> Element<'_, Message> {
             tool(
                 palette,
                 Icon::ChevronUp,
-                "上一个  Shift+Enter",
+                lang.pick("上一个  Shift+Enter", "Previous  Shift+Enter"),
                 step(-1),
                 false,
             ),
-            tool(palette, Icon::ChevronDown, "下一个  Enter", step(1), false),
+            tool(
+                palette,
+                Icon::ChevronDown,
+                lang.pick("下一个  Enter", "Next  Enter"),
+                step(1),
+                false,
+            ),
             tool(
                 palette,
                 Icon::Close,
-                "关闭  Esc",
+                lang.pick("关闭  Esc", "Close  Esc"),
                 Some(Message::Escape),
                 false,
             ),
@@ -548,23 +574,31 @@ fn find_bar(app: &App) -> Element<'_, Message> {
 
 fn welcome(app: &App) -> Element<'_, Message> {
     let palette = app.palette;
+    let lang = app.language;
 
-    let open = button(text("打开 PDF").size(theme::TEXT).font(strong()))
-        .padding([8, 16])
-        .on_press(Message::OpenDialog)
-        .style(move |_, status| theme::primary_button(palette, status));
+    let open = button(
+        text(lang.pick("打开 PDF", "Open PDF"))
+            .size(theme::TEXT)
+            .font(strong()),
+    )
+    .padding([8, 16])
+    .on_press(Message::OpenDialog)
+    .style(move |_, status| theme::primary_button(palette, status));
 
     container(
         column![
             Icon::Document.view(40.0, palette.faint),
             space().height(6),
-            text("尚未打开文档")
+            text(lang.pick("尚未打开文档", "No document open"))
                 .size(17)
                 .font(strong())
                 .color(palette.text),
-            text("将 PDF 拖到此处，或按 Ctrl+O 打开")
-                .size(theme::TEXT)
-                .color(palette.muted),
+            text(lang.pick(
+                "将 PDF 拖到此处，或按 Ctrl+O 打开",
+                "Drop a PDF here, or press Ctrl+O to open",
+            ))
+            .size(theme::TEXT)
+            .color(palette.muted),
             space().height(10),
             open,
         ]

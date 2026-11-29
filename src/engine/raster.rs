@@ -33,14 +33,22 @@ impl Settings {
             || size.width <= 0.0
             || size.height <= 0.0
         {
-            return Err("图片尺寸或质量无效".into());
+            return Err(crate::i18n::pick(
+                "图片尺寸或质量无效",
+                "Invalid image dimensions or quality",
+            )
+            .into());
         }
         let dimensions = page_pixels(size, self.dpi / 72.0);
         if dimensions.0 > 16384
             || dimensions.1 > 16384
             || u64::from(dimensions.0) * u64::from(dimensions.1) > 48_000_000
         {
-            return Err("单页图片超过 4800 万像素或 16384 像素边长，请降低倍率".into());
+            return Err(crate::i18n::pick(
+                "单页图片超过 4800 万像素或 16384 像素边长，请降低倍率",
+                "Page image exceeds 48 MP or 16,384 px side limit; please lower the scale",
+            )
+            .into());
         }
         Ok(dimensions)
     }
@@ -59,13 +67,20 @@ pub fn load_image(path: &Path) -> Result<RgbImage, String> {
     reader.limits(limits);
     let mut decoder = reader
         .into_decoder()
-        .map_err(|e| format!("无法读取图片：{e}"))?;
+        .map_err(|e| match crate::i18n::current() {
+            crate::i18n::Language::Zh => format!("无法读取图片：{e}"),
+            crate::i18n::Language::En => format!("Could not read image: {e}"),
+        })?;
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
     let (width, height) = decoder.dimensions();
     if u64::from(width) * u64::from(height) > 48_000_000 {
-        return Err("图片超过 4800 万像素，请先缩小图片".into());
+        return Err(crate::i18n::pick(
+            "图片超过 4800 万像素，请先缩小图片",
+            "Image exceeds 48 MP; please resize it first",
+        )
+        .into());
     }
     let mut image = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     image.apply_orientation(orientation);
@@ -136,7 +151,8 @@ pub fn render(
         .chunks_exact(4)
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
-    RgbImage::from_raw(width, height, rgb).ok_or_else(|| "无法读取页面图像".into())
+    RgbImage::from_raw(width, height, rgb)
+        .ok_or_else(|| crate::i18n::pick("无法读取页面图像", "Could not read page image").into())
 }
 
 pub fn jpeg(image: &RgbImage, quality: u8) -> Result<Vec<u8>, String> {
@@ -180,10 +196,16 @@ impl<'p> Output<'p> {
                 .map_err(|e| e.to_string());
         }
         if dest.exists() {
-            return Err("导出文件夹已存在，请选择新名称".into());
+            return Err(crate::i18n::pick(
+                "导出文件夹已存在，请选择新名称",
+                "Export folder already exists; please choose a new name",
+            )
+            .into());
         }
         static SEQUENCE: AtomicU64 = AtomicU64::new(1);
-        let parent = dest.parent().ok_or("无效的导出目录")?;
+        let parent = dest
+            .parent()
+            .ok_or_else(|| crate::i18n::pick("无效的导出目录", "Invalid export directory"))?;
         for _ in 0..32 {
             let stage = parent.join(format!(
                 ".folio-images-{}-{}",
@@ -201,7 +223,11 @@ impl<'p> Output<'p> {
                 Err(e) => return Err(e.to_string()),
             }
         }
-        Err("无法创建导出临时目录".into())
+        Err(crate::i18n::pick(
+            "无法创建导出临时目录",
+            "Could not create temporary export folder",
+        )
+        .into())
     }
 
     pub fn add(
@@ -220,7 +246,7 @@ impl<'p> Output<'p> {
                 };
                 let path = output
                     .stage
-                    .join(format!("第{:04}页.{extension}", index + 1));
+                    .join(crate::i18n::current().raster_page_filename(index, extension));
                 output.files.push(path.clone());
                 let mut file = fs::File::create(&path).map_err(|e| e.to_string())?;
                 if settings.format == Format::Png {
@@ -264,10 +290,14 @@ impl<'p> Output<'p> {
 
     pub fn publish_images(&self, dest: &Path) -> Result<(), String> {
         let Self::Images(output) = self else {
-            return Err("导出类型无效".into());
+            return Err(crate::i18n::pick("导出类型无效", "Invalid export type").into());
         };
         if dest.exists() {
-            return Err("导出文件夹已存在，未覆盖已有文件".into());
+            return Err(crate::i18n::pick(
+                "导出文件夹已存在，未覆盖已有文件",
+                "Export folder already exists; existing files were not overwritten",
+            )
+            .into());
         }
         fs::rename(&output.stage, dest).map_err(|e| e.to_string())
     }

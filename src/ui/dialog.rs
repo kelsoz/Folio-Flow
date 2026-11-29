@@ -7,6 +7,7 @@ use iced::{Center, Color, Element, Fill, Length, Padding};
 use super::theme;
 use crate::app::{App, Message};
 use crate::engine::raster::{Format, Settings};
+use crate::i18n::Language;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -168,12 +169,13 @@ fn title<'a>(value: &'a str, palette: theme::Palette) -> Element<'a, Message> {
 }
 
 fn dimensions(app: &App, settings: Settings) -> String {
+    let lang = app.language;
     app.viewer
         .document()
         .and_then(|doc| doc.pages.get(app.current_page() as usize))
         .map(|page| match settings.dimensions(*page) {
-            Ok((w, h)) => format!("{w} × {h} 像素"),
-            Err(_) => "尺寸过大".into(),
+            Ok((w, h)) => lang.dimensions(w, h),
+            Err(_) => lang.pick("尺寸过大", "Too large").into(),
         })
         .unwrap_or_default()
 }
@@ -195,6 +197,7 @@ fn dimension_label<'a>(
 pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
     let state = app.dialog.as_ref().expect("visible dialog");
     let p = app.palette;
+    let lang = app.language;
     let enabled = !state.choosing;
     let secondary = |label: &'static str, message| {
         button(text(label).size(12))
@@ -209,11 +212,11 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
             .style(move |_, status| theme::primary_button(p, status))
     };
     let header = match state.kind {
-        Kind::Export => "导出",
-        Kind::Compress => "压缩 PDF",
-        Kind::Leave => "保存更改？",
-        Kind::Settings => "设置",
-        Kind::About => "关于",
+        Kind::Export => lang.pick("导出", "Export"),
+        Kind::Compress => lang.pick("压缩 PDF", "Compress PDF"),
+        Kind::Leave => lang.pick("保存更改？", "Save changes?"),
+        Kind::Settings => lang.pick("设置", "Settings"),
+        Kind::About => lang.pick("关于", "About"),
     };
     let mut content = column![title(header, p)].spacing(20).width(Fill);
     match state.kind {
@@ -221,7 +224,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
             let theme_options = segment(
                 vec![
                     choice(
-                        "浅色",
+                        lang.pick("浅色", "Light"),
                         !p.is_dark,
                         true,
                         if p.is_dark {
@@ -232,7 +235,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                         p,
                     ),
                     choice(
-                        "深色",
+                        lang.pick("深色", "Dark"),
                         p.is_dark,
                         true,
                         if p.is_dark {
@@ -245,13 +248,49 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                 ],
                 p,
             );
+            let language_options = segment(
+                vec![
+                    choice(
+                        "中文",
+                        lang == Language::Zh,
+                        true,
+                        if lang == Language::Zh {
+                            Message::DialogIgnore
+                        } else {
+                            Message::SetLanguage(Language::Zh)
+                        },
+                        p,
+                    ),
+                    choice(
+                        "English",
+                        lang == Language::En,
+                        true,
+                        if lang == Language::En {
+                            Message::DialogIgnore
+                        } else {
+                            Message::SetLanguage(Language::En)
+                        },
+                        p,
+                    ),
+                ],
+                p,
+            );
             content = content
-                .push(note("偏好", p))
+                .push(note(lang.pick("偏好", "Preferences"), p))
                 .push(
                     row![
-                        text("外观").size(13),
+                        text(lang.pick("外观", "Appearance")).size(13),
                         space().width(Fill),
-                        container(theme_options).width(148)
+                        container(theme_options).width(160)
+                    ]
+                    .align_y(Center),
+                )
+                .push(rule(p))
+                .push(
+                    row![
+                        text(lang.pick("语言", "Language")).size(13),
+                        space().width(Fill),
+                        container(language_options).width(160)
                     ]
                     .align_y(Center),
                 )
@@ -259,8 +298,14 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                 .push(
                     row![
                         column![
-                            text("记住阅读位置").size(13),
-                            note("再次打开 PDF 时继续阅读", p)
+                            text(lang.pick("记住阅读位置", "Remember reading position")).size(13),
+                            note(
+                                lang.pick(
+                                    "再次打开 PDF 时继续阅读",
+                                    "Resume where you left off when reopening a PDF",
+                                ),
+                                p,
+                            )
                         ]
                         .spacing(4)
                         .width(Fill),
@@ -275,12 +320,15 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                 .push(
                     row![
                         column![
-                            text("默认 PDF 阅读器").size(13),
-                            note("在 Windows 设置中确认", p)
+                            text(lang.pick("默认 PDF 阅读器", "Default PDF reader")).size(13),
+                            note(
+                                lang.pick("在 Windows 设置中确认", "Confirm in Windows Settings",),
+                                p,
+                            )
                         ]
                         .spacing(4)
                         .width(Fill),
-                        secondary("设为默认…", Message::DefaultPdf)
+                        secondary(lang.pick("设为默认…", "Set default…"), Message::DefaultPdf)
                     ]
                     .align_y(Center),
                 )
@@ -288,7 +336,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                 .push(
                     button(
                         row![
-                            text("关于 Folio Flow").size(13),
+                            text(lang.pick("关于 Folio Flow", "About Folio Flow")).size(13),
                             space().width(Fill),
                             super::icon::Icon::ChevronRight.view(16.0, p.muted)
                         ]
@@ -302,40 +350,59 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                 .push(rule(p))
                 .push(
                     row![
-                        button(text("清除阅读记录").size(12).color(p.danger))
-                            .padding(0)
-                            .on_press(Message::ClearReading)
-                            .style(move |_, status| {
-                                let mut style = theme::ghost_button(p, status, false);
-                                style.text_color = p.danger;
-                                style
-                            }),
+                        button(
+                            text(lang.pick("清除阅读记录", "Clear reading history"))
+                                .size(12)
+                                .color(p.danger)
+                        )
+                        .padding(0)
+                        .on_press(Message::ClearReading)
+                        .style(move |_, status| {
+                            let mut style = theme::ghost_button(p, status, false);
+                            style.text_color = p.danger;
+                            style
+                        }),
                         space().width(Fill),
-                        primary("完成", Message::DialogClose)
+                        primary(lang.pick("完成", "Done"), Message::DialogClose)
                     ]
                     .align_y(Center),
                 );
         }
         Kind::About => {
             content = content
-                .push(secondary("‹ 返回设置", Message::ShowSettings).padding(0))
+                .push(
+                    secondary(
+                        lang.pick("‹ 返回设置", "‹ Back to Settings"),
+                        Message::ShowSettings,
+                    )
+                    .padding(0),
+                )
                 .push(
                     container(
                         column![
                             super::icon::Icon::DoublePage.view(44.0, p.text),
                             text("Folio Flow").size(23),
-                            text(format!("版本 {}", env!("CARGO_PKG_VERSION")))
+                            text(lang.version(env!("CARGO_PKG_VERSION")))
                                 .size(12)
                                 .color(p.faint)
                                 .width(Fill)
                                 .align_x(Center),
-                            text("轻盈的 PDF 阅读与页面编辑工具。\n让阅读、整理与导出更顺手。")
-                                .size(13)
-                                .color(p.muted)
-                                .align_x(Center),
+                            text(lang.pick(
+                                "轻盈的 PDF 阅读与页面编辑工具。\n让阅读、整理与导出更顺手。",
+                                "A lightweight PDF reader and page editor.\nBuilt for effortless reading, organizing, and exporting.",
+                            ))
+                            .size(13)
+                            .color(p.muted)
+                            .align_x(Center),
                             row![
-                                secondary("项目主页 ↗", Message::OpenProject(false)),
-                                secondary("更新说明 ↗", Message::OpenProject(true))
+                                secondary(
+                                    lang.pick("项目主页 ↗", "Project Home ↗"),
+                                    Message::OpenProject(false),
+                                ),
+                                secondary(
+                                    lang.pick("更新说明 ↗", "Release Notes ↗"),
+                                    Message::OpenProject(true),
+                                )
                             ]
                             .spacing(8)
                         ]
@@ -349,26 +416,38 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                 .push(rule(p))
                 .push(
                     row![
-                        note("基于开源项目 Folio", p),
-                        secondary("检查更新 ↗", Message::OpenProject(true))
+                        note(
+                            lang.pick("基于开源项目 Folio", "Based on the open-source Folio project"),
+                            p,
+                        ),
+                        secondary(
+                            lang.pick("检查更新 ↗", "Check for Updates ↗"),
+                            Message::OpenProject(true),
+                        )
                     ]
                     .align_y(Center),
                 );
         }
         Kind::Leave => {
             content = content
-                .push(note("文档有未保存的页面编辑。", p))
+                .push(note(
+                    lang.pick(
+                        "文档有未保存的页面编辑。",
+                        "This document has unsaved page edits.",
+                    ),
+                    p,
+                ))
                 .push(rule(p))
                 .push(
                     row![
-                        secondary("取消", Message::DialogClose),
+                        secondary(lang.pick("取消", "Cancel"), Message::DialogClose),
                         space().width(Fill),
                         secondary(
-                            "不保存",
+                            lang.pick("不保存", "Don't Save"),
                             Message::LeaveChoice(crate::app::LeaveChoice::Discard)
                         ),
                         primary(
-                            "保存并继续",
+                            lang.pick("保存并继续", "Save & Continue"),
                             Message::LeaveChoice(crate::app::LeaveChoice::Save)
                         )
                     ]
@@ -378,11 +457,11 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
         Kind::Export | Kind::Compress => {
             if state.kind == Kind::Export {
                 content = content.push(field(
-                    note("文件格式", p),
+                    note(lang.pick("文件格式", "Format"), p),
                     row![
                         format_card(
                             "Markdown",
-                            "提取文字",
+                            lang.pick("提取文字", "Extract text"),
                             state.format == ExportFormat::Markdown,
                             enabled,
                             Message::DialogFormat(ExportFormat::Markdown),
@@ -390,7 +469,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                         ),
                         format_card(
                             "JPG",
-                            "体积更小",
+                            lang.pick("体积更小", "Smaller size"),
                             state.format == ExportFormat::Jpg,
                             enabled,
                             Message::DialogFormat(ExportFormat::Jpg),
@@ -398,7 +477,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                         ),
                         format_card(
                             "PNG",
-                            "清晰无损",
+                            lang.pick("清晰无损", "Lossless quality"),
                             state.format == ExportFormat::Png,
                             enabled,
                             Message::DialogFormat(ExportFormat::Png),
@@ -408,10 +487,20 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                     .spacing(8),
                 ));
                 if state.format == ExportFormat::Markdown {
-                    content = content.push(note("保留文字与基本排版，保存为 .md 文件。", p));
+                    content = content.push(note(
+                        lang.pick(
+                            "保留文字与基本排版，保存为 .md 文件。",
+                            "Preserve text and basic layout as a .md file.",
+                        ),
+                        p,
+                    ));
                 } else if let Operation::Raster(settings) = state.operation() {
                     content = content.push(field(
-                        dimension_label("图片尺寸", dimensions(app, settings), p),
+                        dimension_label(
+                            lang.pick("图片尺寸", "Image size"),
+                            dimensions(app, settings),
+                            p,
+                        ),
                         segment(
                             vec![
                                 choice(
@@ -449,18 +538,18 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                 }
             } else {
                 content = content.push(field(
-                    note("压缩方式", p),
+                    note(lang.pick("压缩方式", "Method"), p),
                     segment(
                         vec![
                             choice(
-                                "无损整理",
+                                lang.pick("无损整理", "Lossless"),
                                 !state.image_pdf,
                                 enabled,
                                 Message::DialogImagePdf(false),
                                 p,
                             ),
                             choice(
-                                "纯图压缩",
+                                lang.pick("纯图压缩", "Image-only"),
                                 state.image_pdf,
                                 enabled,
                                 Message::DialogImagePdf(true),
@@ -473,25 +562,29 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                 if state.image_pdf {
                     if let Operation::Raster(settings) = state.operation() {
                         content = content.push(field(
-                            dimension_label("清晰度", dimensions(app, settings), p),
+                            dimension_label(
+                                lang.pick("清晰度", "Resolution"),
+                                dimensions(app, settings),
+                                p,
+                            ),
                             segment(
                                 vec![
                                     choice(
-                                        "轻巧",
+                                        lang.pick("轻巧", "Compact"),
                                         state.dpi == 72.0,
                                         enabled,
                                         Message::DialogDpi(72.0),
                                         p,
                                     ),
                                     choice(
-                                        "标准",
+                                        lang.pick("标准", "Standard"),
                                         state.dpi == 144.0,
                                         enabled,
                                         Message::DialogDpi(144.0),
                                         p,
                                     ),
                                     choice(
-                                        "高清",
+                                        lang.pick("高清", "High"),
                                         state.dpi == 216.0,
                                         enabled,
                                         Message::DialogDpi(216.0),
@@ -504,7 +597,10 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                     }
                 } else {
                     content = content.push(note(
-                        "保留内容与画质，优化文件结构。体积可能不变或增大。",
+                        lang.pick(
+                            "保留内容与画质，优化文件结构。体积可能不变或增大。",
+                            "Keep content and visual quality while optimizing structure. File size may stay the same or increase.",
+                        ),
                         p,
                     ));
                 }
@@ -512,25 +608,25 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
             if let Operation::Raster(settings) = state.operation() {
                 if settings.format != Format::Png {
                     content = content.push(field(
-                        note("图片质量", p),
+                        note(lang.pick("图片质量", "Image quality"), p),
                         segment(
                             vec![
                                 choice(
-                                    "体积优先",
+                                    lang.pick("体积优先", "Smaller"),
                                     state.quality == 60,
                                     enabled,
                                     Message::DialogQuality(60),
                                     p,
                                 ),
                                 choice(
-                                    "均衡",
+                                    lang.pick("均衡", "Balanced"),
                                     state.quality == 75,
                                     enabled,
                                     Message::DialogQuality(75),
                                     p,
                                 ),
                                 choice(
-                                    "画质优先",
+                                    lang.pick("画质优先", "Higher"),
                                     state.quality == 90,
                                     enabled,
                                     Message::DialogQuality(90),
@@ -544,7 +640,10 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                 if settings.format == Format::Pdf {
                     content = content.push(
                         container(note(
-                            "仅保留页面外观，文字将无法搜索或复制，链接、书签与表单数据也会移除。",
+                            lang.pick(
+                                "仅保留页面外观，文字将无法搜索或复制，链接、书签与表单数据也会移除。",
+                                "Preserves page appearance only. Text cannot be searched or copied, and links, bookmarks, and form data will be removed.",
+                            ),
                             p,
                         ))
                         .padding(12)
@@ -558,25 +657,37 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                         }),
                     );
                 } else {
-                    content = content.push(note("每页一张图片，保存到新文件夹。", p));
+                    content = content.push(note(
+                        lang.pick(
+                            "每页一张图片，保存到新文件夹。",
+                            "One image per page, saved to a new folder.",
+                        ),
+                        p,
+                    ));
                 }
                 if app
                     .viewer
                     .document()
                     .is_some_and(|doc| doc.pages.windows(2).any(|pages| pages[0] != pages[1]))
                 {
-                    content = content.push(note("尺寸以当前页为参考，各页按自身尺寸输出。", p));
+                    content = content.push(note(
+                        lang.pick(
+                            "尺寸以当前页为参考，各页按自身尺寸输出。",
+                            "Dimensions reflect the current page; each page is exported at its own size.",
+                        ),
+                        p,
+                    ));
                 }
             }
             if state.kind == Kind::Compress {
                 let estimate = if state.image_pdf {
                     match &state.estimate {
-                        None => "估算中…".into(),
+                        None => lang.pick("估算中…", "Estimating…").into(),
                         Some(Ok(bytes)) => format!("≈ {}", crate::app::format_bytes(*bytes)),
-                        Some(Err(_)) => "暂无法估算".into(),
+                        Some(Err(_)) => lang.pick("暂无法估算", "Unavailable").into(),
                     }
                 } else {
-                    "待估算".into()
+                    lang.pick("待估算", "Not estimated").into()
                 };
                 let original = state
                     .original_bytes
@@ -585,9 +696,17 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                 content = content.push(
                     container(
                         row![
-                            column![note("原文件", p), text(original).size(14)].spacing(4),
+                            column![
+                                note(lang.pick("原文件", "Original"), p),
+                                text(original).size(14)
+                            ]
+                            .spacing(4),
                             space().width(Fill),
-                            column![note("预计大小", p), text(estimate).size(18)].spacing(4)
+                            column![
+                                note(lang.pick("预计大小", "Estimated"), p),
+                                text(estimate).size(18)
+                            ]
+                            .spacing(4)
                         ]
                         .align_y(Center),
                     )
@@ -602,7 +721,13 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                     }),
                 );
                 if state.image_pdf {
-                    content = content.push(note("抽样估算，实际大小可能有差异。", p));
+                    content = content.push(note(
+                        lang.pick(
+                            "抽样估算，实际大小可能有差异。",
+                            "Sample-based estimate; actual size may vary.",
+                        ),
+                        p,
+                    ));
                 }
             }
             let can_export = enabled
@@ -616,21 +741,21 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                         }
                 });
             let meta = if state.kind == Kind::Compress {
-                "原文件不变".into()
+                lang.pick("原文件不变", "Original unchanged").into()
             } else {
-                format!("全部 {} 页", app.viewer.page_count())
+                lang.all_pages(app.viewer.page_count())
             };
             content = content.push(rule(p)).push(
                 row![
                     note(meta, p),
-                    secondary("取消", Message::DialogClose),
+                    secondary(lang.pick("取消", "Cancel"), Message::DialogClose),
                     button(
                         text(if state.choosing {
-                            "选择保存位置…"
+                            lang.pick("选择保存位置…", "Choose location…")
                         } else if state.kind == Kind::Compress {
-                            "另存为副本…"
+                            lang.pick("另存为副本…", "Save as copy…")
                         } else {
-                            "选择保存位置…"
+                            lang.pick("选择保存位置…", "Choose location…")
                         })
                         .size(12)
                         .font(super::strong())
@@ -808,10 +933,13 @@ mod tests {
                             delta: iced::mouse::ScrollDelta::Lines { x: 0.0, y: -100.0 },
                         })]);
                     }
-                    ui.click(match variant {
-                        6 => "完成",
-                        7 => "检查更新 ↗",
-                        _ => "取消",
+                    ui.click(match (app.language, variant) {
+                        (Language::Zh, 6) => "完成",
+                        (Language::Zh, 7) => "检查更新 ↗",
+                        (Language::Zh, _) => "取消",
+                        (Language::En, 6) => "Done",
+                        (Language::En, 7) => "Check for Updates ↗",
+                        (Language::En, _) => "Cancel",
                     })
                     .unwrap();
                     let messages: Vec<_> = ui.into_messages().collect();
@@ -827,5 +955,127 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn english_dialog_layouts_keep_actions_reachable() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(crate::engine::tests::fixture_path()),
+            ..Options::default()
+        });
+        app.language = Language::En;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.viewer.document().is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+            let _ = app.update(Message::Engine);
+        }
+        for (width, height) in [(560.0, 380.0), (1360.0, 870.0)] {
+            for variant in 0..8 {
+                let mut state = State::new(match variant {
+                    0..=2 => Kind::Export,
+                    5 => Kind::Leave,
+                    6 => Kind::Settings,
+                    7 => Kind::About,
+                    _ => Kind::Compress,
+                });
+                state.format = match variant {
+                    1 => ExportFormat::Jpg,
+                    2 => ExportFormat::Png,
+                    _ => ExportFormat::Markdown,
+                };
+                state.image_pdf = variant == 4;
+                app.dialog = Some(state);
+                app.dialog_motion = Tween::new(1.0);
+                let mut ui = iced_test::Simulator::with_size(
+                    iced::Settings {
+                        default_font: super::super::font(),
+                        ..iced::Settings::default()
+                    },
+                    iced::Size::new(width, height),
+                    super::super::view_at(&app, iced::Size::new(width, height)),
+                );
+                if height < 400.0 {
+                    ui.point_at(iced::Point::new(width / 2.0, height / 2.0));
+                    ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+                        delta: iced::mouse::ScrollDelta::Lines { x: 0.0, y: -100.0 },
+                    })]);
+                }
+                ui.click(match variant {
+                    6 => "Done",
+                    7 => "Check for Updates ↗",
+                    _ => "Cancel",
+                })
+                .unwrap();
+                let messages: Vec<_> = ui.into_messages().collect();
+                assert!(messages.iter().any(|message| if variant == 7 {
+                    matches!(message, Message::OpenProject(true))
+                } else {
+                    matches!(message, Message::DialogClose)
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn settings_dialog_switches_between_chinese_and_english() {
+        let (mut app, _) = App::boot(Options::default());
+        assert_eq!(app.language, Language::Zh);
+        app.dialog = Some(State::new(Kind::Settings));
+        app.dialog_motion = Tween::new(1.0);
+
+        let size = iced::Size::new(1360.0, 870.0);
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: super::super::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            super::super::view_at(&app, size),
+        );
+        ui.click("English").unwrap();
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|message| matches!(message, Message::SetLanguage(Language::En)))
+        );
+
+        let _ = app.update(Message::SetLanguage(Language::En));
+        assert_eq!(app.language, Language::En);
+
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: super::super::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            super::super::view_at(&app, size),
+        );
+        assert!(ui.find("Appearance").is_ok());
+        assert!(ui.find("Language").is_ok());
+        assert!(ui.find("Done").is_ok());
+        ui.click("中文").unwrap();
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|message| matches!(message, Message::SetLanguage(Language::Zh)))
+        );
+
+        let _ = app.update(Message::SetLanguage(Language::Zh));
+        assert_eq!(app.language, Language::Zh);
+
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: super::super::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            super::super::view_at(&app, size),
+        );
+        assert!(ui.find("外观").is_ok());
+        assert!(ui.find("语言").is_ok());
+        assert!(ui.find("完成").is_ok());
     }
 }

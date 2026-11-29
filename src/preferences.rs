@@ -1,6 +1,8 @@
 //! Per-user preferences, independent of the portable executable location.
 use std::{io, path::PathBuf};
 
+use crate::i18n::Language;
+
 pub fn directory() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
@@ -76,8 +78,35 @@ fn write_sidebar_width(path: &std::path::Path, width: Option<f32>) -> io::Result
     std::fs::write(path, content)
 }
 
+pub fn load_language() -> Language {
+    directory()
+        .map(|p| p.join("language.txt"))
+        .and_then(|path| read_language(&path))
+        .unwrap_or(Language::Zh)
+}
+
+pub fn save_language(language: Language) -> io::Result<()> {
+    let path = directory()
+        .map(|p| p.join("language.txt"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No user config directory"))?;
+    write_language(&path, language)
+}
+
+fn read_language(path: &std::path::Path) -> Option<Language> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|raw| Language::from_code(&raw))
+}
+
+fn write_language(path: &std::path::Path, language: Language) -> io::Result<()> {
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    std::fs::write(path, format!("{}\n", language.code()))
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::i18n::Language;
+
     #[test]
     fn theme_survives_reopening_and_can_be_replaced() {
         let root = std::env::temp_dir().join(format!("folio-theme-{}", std::process::id()));
@@ -99,6 +128,20 @@ mod tests {
         assert_eq!(super::read_sidebar_width(&path), None);
         std::fs::write(&path, "NaN\n").unwrap();
         assert_eq!(super::read_sidebar_width(&path), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn language_roundtrips_and_defaults_safely() {
+        let root = std::env::temp_dir().join(format!("folio-language-{}", std::process::id()));
+        let path = root.join("language.txt");
+        assert_eq!(super::read_language(&path), None);
+        super::write_language(&path, Language::En).unwrap();
+        assert_eq!(super::read_language(&path), Some(Language::En));
+        super::write_language(&path, Language::Zh).unwrap();
+        assert_eq!(super::read_language(&path), Some(Language::Zh));
+        std::fs::write(&path, "unexpected\n").unwrap();
+        assert_eq!(super::read_language(&path), Some(Language::Zh));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

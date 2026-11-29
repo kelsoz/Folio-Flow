@@ -83,7 +83,10 @@ pub fn default_pdf() -> std::io::Result<()> {
 
 #[cfg(not(windows))]
 pub fn default_pdf() -> std::io::Result<()> {
-    Err(std::io::Error::other("此入口仅支持 Windows"))
+    Err(std::io::Error::other(crate::i18n::pick(
+        "此入口仅支持 Windows",
+        "This option is only supported on Windows",
+    )))
 }
 
 /// An address that is safe to open.

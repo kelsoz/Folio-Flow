@@ -112,7 +112,10 @@ mod platform {
         release(dialog.hDevMode);
         release(dialog.hDevNames);
 
-        result.map_err(|error| format!("打印对话框无法打开：{error}"))?;
+        result.map_err(|error| match crate::i18n::current() {
+            crate::i18n::Language::Zh => format!("打印对话框无法打开：{error}"),
+            crate::i18n::Language::En => format!("Could not open print dialog: {error}"),
+        })?;
 
         if dialog.dwResultAction != PD_RESULT_PRINT || dialog.hDC.is_invalid() {
             if !dialog.hDC.is_invalid() {
@@ -172,7 +175,9 @@ mod platform {
             };
 
             if dc.is_invalid() {
-                return Err("无法打开打印机。".into());
+                return Err(
+                    crate::i18n::pick("无法打开打印机。", "Could not open printer.").into(),
+                );
             }
 
             Ok(Self {
@@ -283,7 +288,11 @@ mod platform {
             };
 
             if document.is_null() {
-                return Err("无法打开待打印文档。".into());
+                return Err(crate::i18n::pick(
+                    "无法打开待打印文档。",
+                    "Could not open document for printing.",
+                )
+                .into());
             }
 
             let pages = target.selection.resolve(info.pages.len() as u32);
@@ -310,7 +319,11 @@ mod platform {
             };
 
             if unsafe { StartDocW(session.dc(), &doc_info) } <= 0 {
-                return Err("打印机未接受任务。".into());
+                return Err(crate::i18n::pick(
+                    "打印机未接受任务。",
+                    "Printer did not accept the print job.",
+                )
+                .into());
             }
 
             Ok(session)
@@ -331,7 +344,10 @@ mod platform {
                 return if unsafe { EndDoc(dc) } > 0 {
                     Ok(None)
                 } else {
-                    Err("打印机拒绝了任务。".into())
+                    Err(
+                        crate::i18n::pick("打印机拒绝了任务。", "Printer rejected the print job.")
+                            .into(),
+                    )
                 };
             };
 
@@ -341,7 +357,11 @@ mod platform {
                 unsafe {
                     if StartPage(dc) <= 0 {
                         (self.pdfium.close_page)(page);
-                        return Err("打印机停止响应。".into());
+                        return Err(crate::i18n::pick(
+                            "打印机停止响应。",
+                            "Printer stopped responding.",
+                        )
+                        .into());
                     }
 
                     // Device units of the printable area, whose origin is
@@ -389,7 +409,11 @@ mod platform {
                     (self.pdfium.close_page)(page);
 
                     if EndPage(dc) <= 0 {
-                        return Err("打印机停止响应。".into());
+                        return Err(crate::i18n::pick(
+                            "打印机停止响应。",
+                            "Printer stopped responding.",
+                        )
+                        .into());
                     }
                 }
             }
@@ -492,10 +516,20 @@ mod platform {
                 .arg("--")
                 .arg(&self.path)
                 .status()
-                .map_err(|_| "打印需要 lp 命令（CUPS），当前未找到。".to_owned())?;
+                .map_err(|_| {
+                    crate::i18n::pick(
+                        "打印需要 lp 命令（CUPS），当前未找到。",
+                        "Printing requires the lp command (CUPS), which was not found.",
+                    )
+                    .to_owned()
+                })?;
 
             if !status.success() {
-                return Err("打印后台程序拒绝了此文档。".into());
+                return Err(crate::i18n::pick(
+                    "打印后台程序拒绝了此文档。",
+                    "The print spooler rejected this document.",
+                )
+                .into());
             }
 
             self.sent = true;

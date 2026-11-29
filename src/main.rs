@@ -5,6 +5,7 @@ mod app;
 mod bench;
 mod engine;
 mod graphics;
+mod i18n;
 mod instance;
 mod motion;
 mod preferences;
@@ -17,8 +18,9 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 use engine::{Engine, Event};
+use i18n::Language;
 
-const USAGE: &str = r#"Folio Flow — 快速 PDF 阅读与页面编辑工具
+const USAGE_ZH: &str = r#"Folio Flow — 快速 PDF 阅读与页面编辑工具
 
 用法：
   "Folio Flow.exe" [文件]                              打开阅读器
@@ -33,8 +35,31 @@ const USAGE: &str = r#"Folio Flow — 快速 PDF 阅读与页面编辑工具
   -h, --help             显示帮助
 "#;
 
+const USAGE_EN: &str = r#"Folio Flow — Fast PDF reader and page editor
+
+Usage:
+  "Folio Flow.exe" [file]                                Open the reader
+  "Folio Flow.exe" --export-markdown <in.pdf> <out.md>   Export Markdown headlessly
+
+Options:
+  --light                Start in light mode
+  --page <N>             Open at page N
+  --zoom <percent>       Set initial zoom percentage
+  --sidebar <mode>       outline, pages, or hidden
+  --print                Open the print dialog after loading
+  -h, --help             Show this help
+"#;
+
+fn usage() -> &'static str {
+    match preferences::load_language() {
+        Language::Zh => USAGE_ZH,
+        Language::En => USAGE_EN,
+    }
+}
+
 fn main() -> iced::Result {
     trace::init();
+    i18n::set_current(preferences::load_language());
 
     let mut options = app::Options::default();
     let mut args = std::env::args().skip(1);
@@ -44,7 +69,7 @@ fn main() -> iced::Result {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
-                print!("{USAGE}");
+                print!("{}", usage());
                 return Ok(());
             }
             "--export-markdown" => match (args.next(), args.next()) {
@@ -52,7 +77,7 @@ fn main() -> iced::Result {
                     std::process::exit(export(input.into(), output.into()));
                 }
                 _ => {
-                    eprint!("{USAGE}");
+                    eprint!("{}", usage());
                     std::process::exit(2);
                 }
             },

@@ -142,6 +142,7 @@ impl App {
         }
         dialog.choosing = true;
         let serial = self.dialog_serial;
+        let lang = self.language;
         let stem = doc
             .path
             .file_stem()
@@ -160,7 +161,7 @@ impl App {
                         if settings.format != engine::raster::Format::Pdf =>
                     {
                         picker
-                            .set_title("选择图片导出位置")
+                            .set_title(lang.pick("选择图片导出位置", "Choose Image Export Folder"))
                             .pick_folder()
                             .await
                             .map(|folder| {
@@ -168,24 +169,27 @@ impl App {
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .unwrap_or_default()
                                     .as_millis();
-                                folder.path().join(format!("{stem}-图片-{stamp}"))
+                                folder.path().join(lang.export_images_folder(&stem, stamp))
                             })
                     }
                     _ => {
                         let (title, name, filter, extension) = match operation {
-                            dialog::Operation::Markdown => {
-                                ("导出 Markdown", format!("{stem}.md"), "Markdown 文档", "md")
-                            }
+                            dialog::Operation::Markdown => (
+                                lang.pick("导出 Markdown", "Export Markdown"),
+                                format!("{stem}.md"),
+                                lang.pick("Markdown 文档", "Markdown Document"),
+                                "md",
+                            ),
                             dialog::Operation::Compact => (
-                                "保存压缩副本",
-                                format!("{stem}-压缩.pdf"),
-                                "PDF 文档",
+                                lang.pick("保存压缩副本", "Save Compressed Copy"),
+                                lang.compact_filename(&stem),
+                                lang.pick("PDF 文档", "PDF Document"),
                                 "pdf",
                             ),
                             _ => (
-                                "保存纯图 PDF",
-                                format!("{stem}-纯图.pdf"),
-                                "PDF 文档",
+                                lang.pick("保存纯图 PDF", "Save Image-Only PDF"),
+                                lang.image_pdf_filename(&stem),
+                                lang.pick("PDF 文档", "PDF Document"),
                                 "pdf",
                             ),
                         };
@@ -234,12 +238,21 @@ impl App {
                 .zip(std::fs::canonicalize(&current.path).ok())
                 .is_some_and(|(a, b)| a == b)
         {
-            self.notify("请选择其他路径，导出和压缩均保存为副本。", Tone::Error);
+            self.notify(
+                self.language.pick(
+                    "请选择其他路径，导出和压缩均保存为副本。",
+                    "Please choose a different path; export and compression always save as a copy.",
+                ),
+                Tone::Error,
+            );
             return;
         }
         self.dialog_motion.retarget(0.0, Duration::from_millis(160));
         self.toast = Some(Toast {
-            text: "正在处理文档…".into(),
+            text: self
+                .language
+                .pick("正在处理文档…", "Processing document…")
+                .into(),
             tone: Tone::Info,
             expires: None,
             progress: Some(0.0),

@@ -453,6 +453,7 @@ impl State {
 
 pub fn view(app: &App, width: f32) -> Element<'_, Message> {
     let palette = app.palette;
+    let lang = app.language;
     let state = &app.sidebar;
 
     let group_width = (width - 24.0).clamp(1.0, TAB_GROUP_WIDTH);
@@ -485,9 +486,12 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
     };
 
     let tabs = container(
-        row![tab(Tab::Pages, "页面"), tab(Tab::Outline, "书签")]
-            .width(Fill)
-            .height(Fill),
+        row![
+            tab(Tab::Pages, lang.pick("页面", "Pages")),
+            tab(Tab::Outline, lang.pick("书签", "Bookmarks"))
+        ]
+        .width(Fill)
+        .height(Fill),
     )
     .width(group_width)
     .height(TAB_GROUP_HEIGHT)
@@ -510,8 +514,11 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
         .align_x(Center);
 
     let body: Element<'_, Message> = match (app.viewer.document(), state.tab) {
-        (None, _) => empty(palette, "尚未打开文档"),
-        (Some(doc), Tab::Outline) if doc.outline.is_empty() => empty(palette, "此文档没有书签"),
+        (None, _) => empty(palette, lang.pick("尚未打开文档", "No document open")),
+        (Some(doc), Tab::Outline) if doc.outline.is_empty() => empty(
+            palette,
+            lang.pick("此文档没有书签", "No bookmarks in this document"),
+        ),
         (Some(doc), Tab::Outline) => {
             let active = state.active_row();
 
@@ -910,7 +917,7 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
     }
     canvas::Canvas::new(Canvas {
         external_slot,
-        external_label: app.external_drop.label(),
+        external_label: app.external_drop.label(app.language),
         preserve_reorder: app
             .viewer
             .document()

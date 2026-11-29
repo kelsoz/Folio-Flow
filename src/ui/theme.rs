@@ -184,12 +184,12 @@ impl Palette {
         scrollbar: rgb(0xa6a6ac),
     };
 
-    pub fn iced(&self) -> iced::Theme {
+    pub fn iced(&self, language: crate::i18n::Language) -> iced::Theme {
         iced::Theme::custom(
             if self.is_dark {
-                "Folio Flow 暗色"
+                language.pick("Folio Flow 暗色", "Folio Flow Dark")
             } else {
-                "Folio Flow 亮色"
+                language.pick("Folio Flow 亮色", "Folio Flow Light")
             }
             .to_string(),
             iced::theme::Palette {

@@ -422,7 +422,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         palette: app.palette,
         animation: app.edit_animation.as_ref(),
         external_slot: app.external_drop.slot(file_drop::Zone::Organizer),
-        external_label: app.external_drop.label(),
+        external_label: app.external_drop.label(app.language),
         preserve_reorder: app
             .viewer
             .document()

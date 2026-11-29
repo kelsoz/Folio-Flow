@@ -20,6 +20,7 @@ use iced::window;
 use iced::{Element, Point, Rectangle, Size, Subscription, Task, Vector};
 
 use crate::engine::{self, DocInfo, Engine, JobKind, Target, print};
+use crate::i18n::Language;
 use crate::motion::{Motion, Tween};
 use crate::trace;
 use crate::ui::order::{EditHistory, EditState, PageOrder};
@@ -283,6 +284,7 @@ pub enum Message {
         target: Once<Result<Option<print::Target>, String>>,
     },
     ToggleTheme,
+    SetLanguage(Language),
     ShowSettings,
     ShowAbout,
     ToggleRemember,
@@ -538,6 +540,7 @@ pub struct App {
     sidebar_resize_origin: Option<Option<f32>>,
     reader_sidebar_open: bool,
     pub palette: Palette,
+    pub language: Language,
     pub motion: Motion,
     pub immersive: bool,
     presentation: Option<presentation::Session>,
@@ -622,6 +625,14 @@ impl App {
             }
         });
 
+        let language = if cfg!(test) {
+            Language::Zh
+        } else {
+            let lang = crate::preferences::load_language();
+            crate::i18n::set_current(lang);
+            lang
+        };
+
         let mut app = Self {
             engine,
             events,
@@ -642,6 +653,7 @@ impl App {
             } else {
                 Palette::DARK
             },
+            language,
             motion: Motion::default(),
             immersive: false,
             presentation: None,
@@ -759,7 +771,7 @@ impl App {
     }
 
     pub fn theme(&self) -> iced::Theme {
-        self.palette.iced()
+        self.palette.iced(self.language)
     }
 
     pub fn presenting(&self) -> bool {
@@ -918,7 +930,12 @@ impl App {
                         position.top
                     )
                 }),
-                Err(error) => self.notify(format!("无法保存阅读记录：{error}"), Tone::Error),
+                Err(error) => {
+                    self.notify(
+                        self.language.save_reading_error(&error.to_string()),
+                        Tone::Error,
+                    );
+                }
             }
         }
     }
@@ -1057,10 +1074,16 @@ impl App {
             }),
             Target::Uri(uri) => match web::Address::parse(&uri) {
                 Some(address) => {
-                    self.notify(format!("正在打开 {}", address.place()), Tone::Info);
+                    self.notify(self.language.opening_link(address.place()), Tone::Info);
                     address.open();
                 }
-                None => self.notify("Folio Flow 仅支持打开网页和电子邮件链接。", Tone::Error),
+                None => self.notify(
+                    self.language.pick(
+                        "Folio Flow 仅支持打开网页和电子邮件链接。",
+                        "Folio Flow only supports opening web and email links.",
+                    ),
+                    Tone::Error,
+                ),
             },
         }
     }
@@ -1141,7 +1164,13 @@ impl App {
 
     fn request_leave(&mut self, action: LeaveAction) -> Task<Message> {
         if self.document_busy() || self.opening.is_some() {
-            self.notify("请等待当前操作完成后再关闭或切换文档", Tone::Info);
+            self.notify(
+                self.language.pick(
+                    "请等待当前操作完成后再关闭或切换文档",
+                    "Please wait for the current operation to finish before closing or switching documents",
+                ),
+                Tone::Info,
+            );
             return Task::none();
         }
         if self.edits.dirty() {
@@ -1774,9 +1803,15 @@ impl App {
                     self.more_open = false;
                     self.notify(
                         if self.immersive {
-                            "已进入沉浸模式 · 按 Tab 恢复工具栏"
+                            self.language.pick(
+                                "已进入沉浸模式 · 按 Tab 恢复工具栏",
+                                "Immersive mode on · Press Tab to show toolbars",
+                            )
                         } else {
-                            "已退出沉浸模式 · 按 Tab 隐藏工具栏"
+                            self.language.pick(
+                                "已退出沉浸模式 · 按 Tab 隐藏工具栏",
+                                "Immersive mode off · Press Tab to hide toolbars",
+                            )
                         },
                         Tone::Info,
                     );
@@ -1989,12 +2024,13 @@ impl App {
                 if self.document_busy() {
                     return Task::none();
                 }
+                let lang = self.language;
                 return Task::perform(
-                    async {
+                    async move {
                         rfd::AsyncFileDialog::new()
-                            .set_title("打开 PDF")
-                            .add_filter("PDF 文档", &["pdf"])
-                            .add_filter("所有文件", &["*"])
+                            .set_title(lang.pick("打开 PDF", "Open PDF"))
+                            .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"])
+                            .add_filter(lang.pick("所有文件", "All Files"), &["*"])
                             .pick_file()
                             .await
                             .map(|file| file.path().to_path_buf())
@@ -2123,13 +2159,14 @@ impl App {
                 let directory = doc.path.parent().map(PathBuf::from);
                 self.dialog_serial += 1;
                 let serial = self.dialog_serial;
+                let lang = self.language;
 
                 return Task::perform(
                     async move {
                         let mut dialog = rfd::AsyncFileDialog::new()
-                            .set_title("提取页面")
+                            .set_title(lang.pick("提取页面", "Extract Pages"))
                             .set_file_name(name)
-                            .add_filter("PDF 文档", &["pdf"]);
+                            .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"]);
                         if let Some(directory) = directory {
                             dialog = dialog.set_directory(directory);
                         }
@@ -2161,7 +2198,10 @@ impl App {
                     }
                     self.more_open = false;
                     self.toast = Some(Toast {
-                        text: "正在提取页面…".into(),
+                        text: self
+                            .language
+                            .pick("正在提取页面…", "Extracting pages…")
+                            .into(),
                         tone: Tone::Info,
                         expires: None,
                         progress: Some(0.0),
@@ -2178,19 +2218,26 @@ impl App {
             Message::Save => {
                 self.more_open = false;
                 let Some(doc) = self.document().cloned() else {
-                    self.notify("请先打开 PDF 再保存。", Tone::Error);
+                    self.notify(
+                        self.language
+                            .pick("请先打开 PDF 再保存。", "Open a PDF before saving."),
+                        Tone::Error,
+                    );
                     return Task::none();
                 };
                 if self.document_busy() || self.opening.is_some() {
                     return Task::none();
                 }
                 if !self.edits.dirty() {
-                    self.notify("没有未保存的更改", Tone::Info);
+                    self.notify(
+                        self.language.pick("没有未保存的更改", "No unsaved changes"),
+                        Tone::Info,
+                    );
                     return Task::none();
                 }
                 self.more_open = false;
                 self.toast = Some(Toast {
-                    text: "正在保存 PDF…".into(),
+                    text: self.language.pick("正在保存 PDF…", "Saving PDF…").into(),
                     tone: Tone::Info,
                     expires: None,
                     progress: None,
@@ -2219,13 +2266,14 @@ impl App {
                 let directory = doc.path.parent().map(PathBuf::from);
                 self.dialog_serial += 1;
                 let serial = self.dialog_serial;
+                let lang = self.language;
 
                 return Task::perform(
                     async move {
                         let mut dialog = rfd::AsyncFileDialog::new()
-                            .set_title("PDF 另存为")
+                            .set_title(lang.pick("PDF 另存为", "Save PDF As"))
                             .set_file_name(name)
-                            .add_filter("PDF 文档", &["pdf"]);
+                            .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"]);
                         if let Some(directory) = directory {
                             dialog = dialog.set_directory(directory);
                         }
@@ -2252,7 +2300,7 @@ impl App {
                     }
                     self.more_open = false;
                     self.toast = Some(Toast {
-                        text: "正在保存 PDF…".into(),
+                        text: self.language.pick("正在保存 PDF…", "Saving PDF…").into(),
                         tone: Tone::Info,
                         expires: None,
                         progress: None,
@@ -2311,7 +2359,10 @@ impl App {
                         self.remember_reading = enabled;
                         self.reading_suppressed = false;
                     }
-                    Err(error) => self.notify(format!("无法保存阅读设置：{error}"), Tone::Error),
+                    Err(error) => self.notify(
+                        self.language.save_remember_error(&error.to_string()),
+                        Tone::Error,
+                    ),
                 }
             }
             Message::ClearReading => {
@@ -2321,11 +2372,16 @@ impl App {
                         Ok(()) => {
                             self.reading_store = empty;
                             self.reading_suppressed = true;
-                            self.notify("已清除阅读记录", Tone::Info);
+                            self.notify(
+                                self.language
+                                    .pick("已清除阅读记录", "Reading history cleared"),
+                                Tone::Info,
+                            );
                         }
-                        Err(error) => {
-                            self.notify(format!("无法清除阅读记录：{error}"), Tone::Error)
-                        }
+                        Err(error) => self.notify(
+                            self.language.clear_reading_error(&error.to_string()),
+                            Tone::Error,
+                        ),
                     }
                 }
             }
@@ -2346,10 +2402,13 @@ impl App {
             }
             Message::DefaultPdfResult(result) => match result {
                 Ok(()) => self.notify(
-                    "请在 Windows 设置中选择 Folio Flow 作为 PDF 默认应用",
+                    self.language.pick(
+                        "请在 Windows 设置中选择 Folio Flow 作为 PDF 默认应用",
+                        "Choose Folio Flow as your default PDF app in Windows Settings",
+                    ),
                     Tone::Info,
                 ),
-                Err(error) => self.notify(format!("无法打开默认应用设置：{error}"), Tone::Error),
+                Err(error) => self.notify(self.language.default_pdf_error(&error), Tone::Error),
             },
             Message::Export => self.show_dialog(dialog::Kind::Export),
             Message::Print => {
@@ -2401,7 +2460,7 @@ impl App {
                         && self.dialog_serial == serial =>
                 {
                     self.toast = Some(Toast {
-                        text: "正在打印…".into(),
+                        text: self.language.pick("正在打印…", "Printing…").into(),
                         tone: Tone::Info,
                         expires: None,
                         progress: Some(0.0),
@@ -2424,11 +2483,28 @@ impl App {
                     Palette::DARK
                 };
                 if let Err(error) = crate::preferences::save_light(!self.palette.is_dark) {
-                    self.notify(format!("无法保存主题设置：{error}"), Tone::Error);
+                    self.notify(
+                        self.language.save_theme_error(&error.to_string()),
+                        Tone::Error,
+                    );
                 }
                 return native_window::shape_window_task(native_window::window_border_color(
                     self.palette,
                 ));
+            }
+            Message::SetLanguage(language) => {
+                if self.language != language {
+                    self.language = language;
+                    if !cfg!(test) {
+                        crate::i18n::set_current(language);
+                        if let Err(error) = crate::preferences::save_language(language) {
+                            self.notify(
+                                self.language.save_language_error(&error.to_string()),
+                                Tone::Error,
+                            );
+                        }
+                    }
+                }
             }
             Message::Find => {
                 self.set_view(ViewMode::Reader);
@@ -2500,13 +2576,22 @@ impl App {
             Message::FileDropped(path) => return external_position_task(Some(path)),
             Message::DropAt { path, point } => {
                 if self.document_busy() || self.opening.is_some() || self.dialog.is_some() {
-                    self.notify("请等待当前操作完成后再拖入文件", Tone::Info);
+                    self.notify(
+                        self.language.pick(
+                            "请等待当前操作完成后再拖入文件",
+                            "Please wait for the current operation to finish before dropping files",
+                        ),
+                        Tone::Info,
+                    );
                     return Task::none();
                 }
                 if point.is_none() && self.document().is_some() {
                     self.external_drop = file_drop::State::default();
                     self.notify(
-                        "无法确定放置位置，请重新拖入页面导航栏或页面编排视图",
+                        self.language.pick(
+                            "无法确定放置位置，请重新拖入页面导航栏或页面编排视图",
+                            "Could not determine drop position; drop onto the Pages sidebar or Page Organizer",
+                        ),
                         Tone::Error,
                     );
                     return Task::none();
@@ -2518,7 +2603,10 @@ impl App {
                     if !file_drop::supported(&path) {
                         self.external_drop = file_drop::State::default();
                         self.notify(
-                            "支持拖入 PDF、PNG、JPG、WebP、BMP、GIF 和 TIFF 文件",
+                            self.language.pick(
+                                "支持拖入 PDF、PNG、JPG、WebP、BMP、GIF 和 TIFF 文件",
+                                "Supported drop formats: PDF, PNG, JPG, WebP, BMP, GIF, and TIFF",
+                            ),
                             Tone::Error,
                         );
                         return Task::none();
@@ -2544,7 +2632,10 @@ impl App {
                         selection: Vec::new(),
                     });
                     self.toast = Some(Toast {
-                        text: "正在插入页面…".into(),
+                        text: self
+                            .language
+                            .pick("正在插入页面…", "Inserting pages…")
+                            .into(),
                         tone: Tone::Info,
                         expires: None,
                         progress: None,
@@ -2554,7 +2645,13 @@ impl App {
                     if file_drop::is_pdf(&path) {
                         return self.request_open(path);
                     } else {
-                        self.notify("请将图片拖入页面导航栏或页面编排视图", Tone::Info);
+                        self.notify(
+                            self.language.pick(
+                                "请将图片拖入页面导航栏或页面编排视图",
+                                "Drop images onto the Pages sidebar or Page Organizer",
+                            ),
+                            Tone::Info,
+                        );
                     }
                 }
             }
@@ -2724,10 +2821,7 @@ impl App {
                 };
                 let pending = self.pending_edit.take().unwrap();
                 self.complete_edit(info, pending);
-                self.notify(
-                    format!("已插入 {count} 页，可撤销；按 Ctrl+S 保存"),
-                    Tone::Info,
-                );
+                self.notify(self.language.inserted_pages(count), Tone::Info);
             }
             engine::Event::Edited { request, info } => {
                 let Some(pending) = self.pending_edit.as_ref() else {
@@ -2754,7 +2848,7 @@ impl App {
                 self.external_drop = file_drop::State::default();
                 self.edits.restore(pending.previous);
                 self.order = self.edits.current().order.clone();
-                self.notify(format!("无法编辑 PDF。{error}"), Tone::Error);
+                self.notify(self.language.cannot_edit(&error), Tone::Error);
             }
             engine::Event::OpenFailed {
                 request,
@@ -2776,7 +2870,7 @@ impl App {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
 
-                self.notify(format!("无法打开 {name}。{error}"), Tone::Error);
+                self.notify(self.language.cannot_open(&name, &error), Tone::Error);
             }
             engine::Event::Tile { doc, key, bitmap } if Some(doc) == current => {
                 trace::mark("first tile received");
@@ -2824,12 +2918,14 @@ impl App {
                     return Task::none();
                 }
                 let label = match kind {
-                    JobKind::Export => "正在导出 Markdown…",
-                    JobKind::Print => "正在打印…",
-                    JobKind::Save => "正在保存 PDF…",
-                    JobKind::Extract => "正在提取页面…",
-                    JobKind::Compact => "正在压缩 PDF…",
-                    JobKind::Raster => "正在导出页面…",
+                    JobKind::Export => self
+                        .language
+                        .pick("正在导出 Markdown…", "Exporting Markdown…"),
+                    JobKind::Print => self.language.pick("正在打印…", "Printing…"),
+                    JobKind::Save => self.language.pick("正在保存 PDF…", "Saving PDF…"),
+                    JobKind::Extract => self.language.pick("正在提取页面…", "Extracting pages…"),
+                    JobKind::Compact => self.language.pick("正在压缩 PDF…", "Compressing PDF…"),
+                    JobKind::Raster => self.language.pick("正在导出页面…", "Exporting pages…"),
                 };
 
                 self.toast = Some(Toast {
@@ -2841,7 +2937,10 @@ impl App {
             }
             engine::Event::Copied(text) => {
                 if !text.is_empty() {
-                    self.notify("已复制到剪贴板", Tone::Info);
+                    self.notify(
+                        self.language.pick("已复制到剪贴板", "Copied to clipboard"),
+                        Tone::Info,
+                    );
                     return iced::clipboard::write(text);
                 }
             }
@@ -2865,7 +2964,7 @@ impl App {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
 
-                self.notify(format!("已导出 {name}"), Tone::Info);
+                self.notify(self.language.exported_file(&name), Tone::Info);
             }
             engine::Event::Saved {
                 request,
@@ -2891,7 +2990,7 @@ impl App {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.notify(format!("已保存 {name}"), Tone::Info);
+                self.notify(self.language.saved_file(&name), Tone::Info);
                 if self.leave_after_save
                     && let Some(action) = self.leave_action.take()
                 {
@@ -2914,7 +3013,7 @@ impl App {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.notify(format!("已提取 {pages} 页至 {name}"), Tone::Info);
+                self.notify(self.language.extracted_pages(pages, &name), Tone::Info);
             }
             engine::Event::Compacted {
                 request,
@@ -2934,25 +3033,18 @@ impl App {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                let before_text = format_bytes(before);
+                let after_text = format_bytes(after);
                 let message = if !replaced {
-                    format!(
-                        "原文件已保留：整理后为 {}，未小于当前文件（{}）",
-                        format_bytes(after),
-                        format_bytes(before)
-                    )
+                    self.language
+                        .compact_kept_original(&after_text, &before_text)
                 } else if after < before {
                     let saved = (before - after) as f64 / before as f64 * 100.0;
-                    format!(
-                        "已压缩 {name}：{} → {}（减小 {saved:.0}%）",
-                        format_bytes(before),
-                        format_bytes(after)
-                    )
+                    self.language
+                        .compact_reduced(&name, &before_text, &after_text, saved)
                 } else {
-                    format!(
-                        "已保存压缩副本 {name}，大小 {}；未小于当前文件（{}）",
-                        format_bytes(after),
-                        format_bytes(before)
-                    )
+                    self.language
+                        .compact_copy_not_smaller(&name, &after_text, &before_text)
                 };
                 self.notify(message, Tone::Info);
             }
@@ -2964,7 +3056,10 @@ impl App {
                     return Task::none();
                 }
                 self.pending_print = None;
-                self.notify("已发送至打印机", Tone::Info);
+                self.notify(
+                    self.language.pick("已发送至打印机", "Sent to printer"),
+                    Tone::Info,
+                );
             }
             engine::Event::JobFailed {
                 request,
@@ -2989,15 +3084,15 @@ impl App {
                     return Task::none();
                 }
                 let what = match kind {
-                    JobKind::Export => "导出失败",
-                    JobKind::Print => "打印失败",
-                    JobKind::Save => "保存失败",
-                    JobKind::Extract => "提取失败",
-                    JobKind::Compact => "压缩失败",
-                    JobKind::Raster => "图片导出失败",
+                    JobKind::Export => self.language.pick("导出失败", "Export failed"),
+                    JobKind::Print => self.language.pick("打印失败", "Print failed"),
+                    JobKind::Save => self.language.pick("保存失败", "Save failed"),
+                    JobKind::Extract => self.language.pick("提取失败", "Extract failed"),
+                    JobKind::Compact => self.language.pick("压缩失败", "Compression failed"),
+                    JobKind::Raster => self.language.pick("图片导出失败", "Image export failed"),
                 };
 
-                self.notify(format!("{what}. {error}"), Tone::Error);
+                self.notify(self.language.job_failed(what, &error), Tone::Error);
             }
         }
 
@@ -6343,5 +6438,50 @@ mod tests {
         assert_eq!(app.current_page(), 2);
         press(&mut app, Named::ArrowUp);
         assert_eq!(app.current_page(), 0);
+    }
+
+    #[test]
+    fn language_switch_updates_toasts_and_views() {
+        use iced::theme::Base as _;
+
+        let (mut app, _) = App::boot(Options::default());
+        assert_eq!(app.language, Language::Zh);
+
+        let _ = app.update(Message::SetLanguage(Language::En));
+        assert_eq!(app.language, Language::En);
+        assert_eq!(app.theme().name(), "Folio Flow Dark");
+
+        let _ = app.update(Message::ToggleImmersive);
+        assert!(
+            app.toast
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("Immersive mode on")
+        );
+        let _ = app.update(Message::ToggleImmersive);
+        assert!(
+            app.toast
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("Immersive mode off")
+        );
+
+        app.more_open = true;
+        let size = Size::new(1600.0, 900.0);
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            app.view(),
+        );
+        assert!(ui.find("No document open").is_ok());
+        assert!(ui.find("Pages").is_ok());
+        assert!(ui.find("Bookmarks").is_ok());
+        assert!(ui.find("Settings…").is_ok());
+        assert!(ui.find("Export").is_ok());
     }
 }

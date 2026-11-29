@@ -21,7 +21,11 @@ pub(crate) fn origin(app: &App) -> Vector {
     }
     match app.view_mode {
         ViewMode::Reader => {
-            let padding = theme::reader_insets(app.window_size.width, app.motion.sidebar.value);
+            let padding = theme::reader_insets(
+                app.window_size.width,
+                app.motion.sidebar.value,
+                app.sidebar.width,
+            );
             Vector::new(padding.left, padding.top)
         }
         ViewMode::Organizer => Vector::new(0.0, theme::content_top(app.window_size.width)),

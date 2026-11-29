@@ -698,11 +698,35 @@ impl Viewer {
         self.go_to(page, None);
     }
 
+    /// Moves forward or backward by one page (or one spread in double-page mode).
+    pub fn step_page(&mut self, direction: i32) {
+        let count = self.page_count();
+        if count == 0 || direction == 0 {
+            return;
+        }
+        self.page_scroll = None;
+        self.wheel = None;
+        let stride = self.columns();
+        let current_row = self.current_page() / stride;
+        let max_row = (count - 1) / stride;
+        let next_row =
+            (current_row as i64 + direction.signum() as i64).clamp(0, max_row as i64) as u32;
+        if next_row == current_row && direction > 0 {
+            return;
+        }
+        self.heading = direction.signum() as f64;
+        self.go_to_page((next_row * stride).min(count - 1));
+    }
+
     pub fn present_page(&mut self, page: u32) {
         if self.page_count() == 0 {
             return;
         }
+        let previous = self.current_page();
         let page = page.min(self.page_count() - 1);
+        if page != previous {
+            self.heading = if page > previous { 1.0 } else { -1.0 };
+        }
         self.page_scroll = None;
         self.wheel = None;
         self.fit = Fit::Page;
@@ -1037,6 +1061,15 @@ impl Viewer {
         )
     }
 
+    /// Exact device scale that [`Self::present_page`] will render `page` at.
+    fn presentation_scale(&self, page: u32) -> f32 {
+        let zoom = self
+            .fit_zoom(Fit::Page, page)
+            .unwrap_or(self.zoom)
+            .clamp(MIN_ZOOM, MAX_ZOOM);
+        zoom * POINT * self.scale_factor
+    }
+
     /// Everything missing for the current view, most urgent first: visible
     /// tiles nearest the centre, then text, then a screenful of prefetch in
     /// the direction of travel.
@@ -1113,23 +1146,61 @@ impl Viewer {
             }
         }
 
-        // Prefetch ahead, then a little behind.
-        let span = self.viewport.height as f64;
-        let (ahead, behind) = if self.heading >= 0.0 {
-            ((bottom, bottom + span), (top - span * 0.5, top))
-        } else {
-            ((top - span, top), (bottom, bottom + span * 0.5))
-        };
+        if self.presenting {
+            // Prefetch the full previous and next slides at their exact
+            // Fit::Page scales so flipping slides never flashes blurry tiles.
+            let current = self.current_page();
+            let count = self.page_count();
+            let next = (current + 1 < count).then_some(current + 1);
+            let prev = current.checked_sub(1);
+            let neighbors = if self.heading >= 0.0 {
+                [next, prev]
+            } else {
+                [prev, next]
+            };
 
-        for (from, to) in [ahead, behind] {
-            collect(
-                self,
-                from.max(0.0),
-                to.min(self.content_height()),
-                &mut tiles,
-            );
-            tiles.sort_by(|a, b| a.0.total_cmp(&b.0));
-            wanted.tiles.extend(tiles.drain(..).map(|(_, key)| key));
+            for neighbor in neighbors.into_iter().flatten() {
+                let neighbor_scale = self.presentation_scale(neighbor);
+                let (width, height) = page_pixels(self.size(neighbor), neighbor_scale);
+                let cols = (width as f64 / TILE as f64).ceil() as u16;
+                let rows = (height as f64 / TILE as f64).ceil() as u16;
+
+                for row in 0..rows {
+                    for col in 0..cols {
+                        let key = TileKey {
+                            page: neighbor,
+                            scale: neighbor_scale.to_bits(),
+                            col,
+                            row,
+                        };
+                        if let Some(tile) = self.tiles.get(&key) {
+                            self.needed += tile.bytes;
+                        } else {
+                            wanted.tiles.push(key);
+                            self.needed += (TILE * TILE * 4) as usize;
+                        }
+                    }
+                }
+            }
+        } else {
+            // Prefetch ahead, then a little behind.
+            let span = self.viewport.height as f64;
+            let (ahead, behind) = if self.heading >= 0.0 {
+                ((bottom, bottom + span), (top - span * 0.5, top))
+            } else {
+                ((top - span, top), (bottom, bottom + span * 0.5))
+            };
+
+            for (from, to) in [ahead, behind] {
+                collect(
+                    self,
+                    from.max(0.0),
+                    to.min(self.content_height()),
+                    &mut tiles,
+                );
+                tiles.sort_by(|a, b| a.0.total_cmp(&b.0));
+                wanted.tiles.extend(tiles.drain(..).map(|(_, key)| key));
+            }
         }
 
         if complete {
@@ -1803,6 +1874,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 }
             }
             Event::Window(window::Event::Unfocused) => {
+                if matches!(state.drag, Drag::Pan { .. }) {
+                    crate::app::native_window::set_grabbing_cursor(false);
+                }
                 if state.drag != Drag::None {
                     shell.request_redraw();
                 }
@@ -1832,20 +1906,28 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                     return;
                 };
 
-                let (dx, dy) = match *delta {
-                    mouse::ScrollDelta::Lines { x, y } => (x * WHEEL_LINE, y * WHEEL_LINE),
-                    mouse::ScrollDelta::Pixels { x, y } => (x, y),
-                };
-
                 if state.modifiers.command() {
+                    let dy = match *delta {
+                        mouse::ScrollDelta::Lines { y, .. } => y * WHEEL_LINE,
+                        mouse::ScrollDelta::Pixels { y, .. } => y,
+                    };
                     publish(Interaction::Zoomed {
                         factor: (dy / WHEEL_LINE * 0.12).exp(),
                         at: position,
                     });
-                } else if state.modifiers.shift() {
-                    publish(Interaction::Scrolled { dx: -dy, dy: 0.0 });
                 } else {
-                    publish(Interaction::Scrolled { dx: -dx, dy: -dy });
+                    let (dx, dy) = match *delta {
+                        mouse::ScrollDelta::Lines { x, y } => (
+                            x * crate::ui::content_wheel_step(bounds.width),
+                            y * crate::ui::content_wheel_step(bounds.height),
+                        ),
+                        mouse::ScrollDelta::Pixels { x, y } => (x, y),
+                    };
+                    if state.modifiers.shift() {
+                        publish(Interaction::Scrolled { dx: -dy, dy: 0.0 });
+                    } else {
+                        publish(Interaction::Scrolled { dx: -dx, dy: -dy });
+                    }
                 }
 
                 shell.capture_event();
@@ -1869,6 +1951,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 };
                 state.drag = Drag::Pan { last: position };
                 state.last_click = None;
+                crate::app::native_window::set_grabbing_cursor(true);
                 publish(Interaction::Panned { dx: 0.0, dy: 0.0 });
                 shell.capture_event();
             }
@@ -1876,12 +1959,14 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 if self.viewer.presenting =>
             {
                 state.drag = Drag::None;
+                crate::app::native_window::set_grabbing_cursor(false);
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle))
                 if matches!(state.drag, Drag::Pan { .. }) =>
             {
                 state.drag = Drag::None;
+                crate::app::native_window::set_grabbing_cursor(false);
                 shell.request_redraw();
                 shell.capture_event();
             }
@@ -3584,7 +3669,7 @@ pub(crate) mod tests {
                 Interaction::Released,
                 Interaction::Scrolled {
                     dx: 0.0,
-                    dy: WHEEL_LINE,
+                    dy: crate::ui::content_wheel_step(600.0),
                 },
             ]
         );
@@ -3819,5 +3904,84 @@ pub(crate) mod tests {
             [Interaction::ScrolledTo { fraction }] => assert!(fraction >= 1.0, "{fraction}"),
             _ => panic!("expected one scroll, got {messages:?}"),
         }
+    }
+
+    #[test]
+    fn presentation_prefetches_previous_and_next_slides_at_exact_fit_scales() {
+        let mut viewer = Viewer::default();
+        viewer.set_scale_factor(1.5);
+        viewer.set_viewport(Size::new(1920.0, 1080.0));
+        viewer.set_document(Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                },
+                PageSize {
+                    width: 960.0,
+                    height: 540.0,
+                },
+                PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                },
+                PageSize {
+                    width: 960.0,
+                    height: 540.0,
+                },
+            ],
+            outline: Vec::new(),
+        }));
+
+        viewer.set_presenting(true);
+        viewer.present_page(1);
+        let wanted = viewer.wanted(0..0);
+
+        // Current slide (1) comes first, then next slide (2), then previous slide (0).
+        let mut seen_pages = Vec::new();
+        for key in &wanted.tiles {
+            if seen_pages.last() != Some(&key.page) {
+                seen_pages.push(key.page);
+            }
+        }
+        assert_eq!(seen_pages, [1, 2, 0]);
+
+        // Deliver every requested tile (current + both adjacent slides).
+        for key in wanted.tiles {
+            viewer.insert_tile(
+                key,
+                Bitmap {
+                    width: TILE,
+                    height: TILE,
+                    rgba: vec![255; (TILE * TILE * 4) as usize],
+                },
+            );
+        }
+
+        // Stepping forward to slide 2 (different aspect ratio!) is immediately sharp with 0 missing tiles.
+        viewer.present_page(2);
+        let after_forward = viewer.wanted(0..0);
+        assert!(viewer.is_complete(), "next slide should already be sharp");
+        assert!(
+            !after_forward.tiles.iter().any(|k| k.page == 2),
+            "no visible tiles of slide 2 should need re-rendering"
+        );
+        assert!(
+            after_forward.tiles.iter().any(|k| k.page == 3),
+            "new next slide (3) should now be queued for prefetch"
+        );
+
+        // Stepping back to slide 1 (and back to slide 0) is also immediately sharp.
+        viewer.present_page(1);
+        let _ = viewer.wanted(0..0);
+        assert!(viewer.is_complete());
+
+        viewer.present_page(0);
+        let after_back = viewer.wanted(0..0);
+        assert!(viewer.is_complete(), "previous slide should still be sharp");
+        assert!(!after_back.tiles.iter().any(|k| k.page == 0));
     }
 }

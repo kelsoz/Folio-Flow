@@ -9,12 +9,19 @@ use std::ops::Range;
 use std::time::Duration;
 use std::time::Instant;
 
+use iced::advanced::Renderer as _;
 use iced::advanced::image;
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer;
 use iced::advanced::text::{Alignment, LineHeight, Shaping};
-use iced::mouse;
+use iced::advanced::widget::{self, Tree, Widget};
+use iced::advanced::{Clipboard, Shell};
 use iced::widget::canvas::{self, Action, Frame, Geometry};
 use iced::widget::{button, column, container, row, scrollable, space, text};
-use iced::{Center, Element, Fill, Padding, Point, Rectangle, Size, Task, border};
+use iced::{
+    Center, Color, Element, Event, Fill, Length, Padding, Point, Rectangle, Size, Task, border,
+    keyboard, mouse, window,
+};
 
 use crate::app::{App, EditAnimation, EditKind, Message, ViewMode};
 use crate::engine::{DocInfo, PageSize};
@@ -25,6 +32,9 @@ use crate::ui::theme::{self, Palette};
 use crate::ui::{file_drop, font, viewer::Viewer};
 
 pub const HEADER: f32 = 56.0;
+pub const RESIZE_INSET: f32 = 2.0;
+pub const RESIZE_OUTSET: f32 = 8.0;
+pub const RESIZE_HANDLE_WIDTH: f32 = RESIZE_INSET + RESIZE_OUTSET;
 const TAB_GROUP_WIDTH: f32 = 192.0;
 const TAB_GROUP_HEIGHT: f32 = 42.0;
 const TAB_INSET: f32 = 4.0;
@@ -94,6 +104,15 @@ impl PageLayout {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Resize {
+    Begin,
+    Preview(f32),
+    Commit(f32),
+    Cancel,
+    Reset,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
@@ -112,6 +131,7 @@ impl Tab {
 
 pub struct State {
     pub open: bool,
+    pub width: Option<f32>,
     pub drop_bounds: Rectangle,
     pub tab: Tab,
     pub offset: f32,
@@ -130,6 +150,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             open: false,
+            width: None,
             drop_bounds: Rectangle::default(),
             tab: Tab::Pages,
             offset: 0.0,
@@ -507,6 +528,267 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
         .height(Fill)
         .style(move |_| theme::floating_panel(palette))
         .into()
+}
+
+pub fn resize_handle(palette: Palette, width: f32, resizing: bool) -> Element<'static, Message> {
+    Element::new(ResizeHandle {
+        palette,
+        width,
+        resizing,
+    })
+}
+
+struct ResizeHandle {
+    palette: Palette,
+    width: f32,
+    resizing: bool,
+}
+
+struct ResizeDrag {
+    start_x: f32,
+    start_width: f32,
+    last_width: f32,
+    moved: bool,
+}
+
+impl ResizeDrag {
+    fn width_at(&self, x: f32) -> f32 {
+        self.start_width + (x - self.start_x)
+    }
+}
+
+#[derive(Default)]
+struct ResizeHandleState {
+    drag: Option<ResizeDrag>,
+    previous_click: Option<iced::advanced::mouse::click::Click>,
+    last_cursor: Option<Point>,
+    hovered: bool,
+    was_resizing: bool,
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for ResizeHandle {
+    fn tag(&self) -> widget::tree::Tag {
+        widget::tree::Tag::of::<ResizeHandleState>()
+    }
+
+    fn state(&self) -> widget::tree::State {
+        widget::tree::State::new(ResizeHandleState::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fixed(RESIZE_HANDLE_WIDTH), Fill)
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::atomic(limits, Length::Fixed(RESIZE_HANDLE_WIDTH), Fill)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<ResizeHandleState>();
+        let bounds = layout.bounds();
+
+        if state.was_resizing && !self.resizing && state.drag.take().is_some() {
+            state.previous_click = None;
+            shell.request_redraw();
+        }
+        state.was_resizing = self.resizing;
+
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                state.last_cursor = Some(*position);
+                if let Some(drag) = state.drag.as_mut() {
+                    let target = drag.width_at(position.x);
+                    if (position.x - drag.start_x).abs() >= 1.0 {
+                        drag.moved = true;
+                        state.previous_click = None;
+                    }
+                    if (target - drag.last_width).abs() >= 0.5 {
+                        drag.last_width = target;
+                        shell.publish(Message::SidebarResize(Resize::Preview(target)));
+                    }
+                    shell.capture_event();
+                }
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                state.last_cursor = None;
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if shell.is_event_captured() || cursor == mouse::Cursor::Unavailable {
+                    return;
+                }
+                let Some(position) = state.last_cursor.or_else(|| cursor.position()) else {
+                    return;
+                };
+                if !bounds.contains(position) {
+                    return;
+                }
+
+                let click = iced::advanced::mouse::click::Click::new(
+                    position,
+                    mouse::Button::Left,
+                    state.previous_click,
+                );
+                state.previous_click = Some(click);
+                if click.kind() == iced::advanced::mouse::click::Kind::Double {
+                    state.drag = None;
+                    state.previous_click = None;
+                    shell.publish(Message::SidebarResize(Resize::Reset));
+                } else {
+                    state.drag = Some(ResizeDrag {
+                        start_x: position.x,
+                        start_width: self.width,
+                        last_width: self.width,
+                        moved: false,
+                    });
+                    shell.publish(Message::SidebarResize(Resize::Begin));
+                }
+                shell.capture_event();
+                shell.request_redraw();
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(_)) => {
+                if state.drag.take().is_some() {
+                    state.previous_click = None;
+                    shell.publish(Message::SidebarResize(Resize::Cancel));
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if let Some(drag) = state.drag.take() {
+                    if drag.moved {
+                        let target = state
+                            .last_cursor
+                            .or_else(|| cursor.position())
+                            .map_or(drag.last_width, |position| drag.width_at(position.x));
+                        shell.publish(Message::SidebarResize(Resize::Commit(target)));
+                    } else {
+                        shell.publish(Message::SidebarResize(Resize::Cancel));
+                    }
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { .. }) => {
+                if state.drag.is_some() {
+                    shell.capture_event();
+                }
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                ..
+            }) => {
+                if state.drag.take().is_some() {
+                    state.previous_click = None;
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Window(window::Event::Unfocused) => {
+                if let Some(drag) = state.drag.take() {
+                    state.previous_click = None;
+                    if drag.moved {
+                        shell.publish(Message::SidebarResize(Resize::Commit(drag.last_width)));
+                    } else {
+                        shell.publish(Message::SidebarResize(Resize::Cancel));
+                    }
+                    shell.request_redraw();
+                }
+            }
+            _ => {}
+        }
+
+        let hovered =
+            state.drag.is_some() || (!shell.is_event_captured() && cursor.is_over(bounds));
+        if hovered != state.hovered {
+            state.hovered = hovered;
+            shell.request_redraw();
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_ref::<ResizeHandleState>();
+        let bounds = layout.bounds();
+        let active = state.drag.is_some() || self.resizing;
+        let hovered = active || cursor.is_over(bounds);
+        if !hovered {
+            return;
+        }
+
+        let max_height = (bounds.height - 32.0).max(0.0);
+        if max_height <= 0.0 {
+            return;
+        }
+        let (pill_width, pill_height, color) = if active {
+            (
+                3.5,
+                60.0_f32.min(max_height),
+                Color {
+                    a: 0.85,
+                    ..self.palette.accent
+                },
+            )
+        } else {
+            (
+                3.0,
+                44.0_f32.min(max_height),
+                Color {
+                    a: 0.45,
+                    ..self.palette.muted
+                },
+            )
+        };
+        let x = bounds.x + RESIZE_INSET + 2.0;
+        let y = bounds.y + (bounds.height - pill_height) / 2.0;
+
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: Rectangle::new(Point::new(x, y), Size::new(pill_width, pill_height)),
+                border: border::rounded(pill_width / 2.0),
+                ..renderer::Quad::default()
+            },
+            color,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let state = tree.state.downcast_ref::<ResizeHandleState>();
+        if state.drag.is_some() || self.resizing || cursor.is_over(layout.bounds()) {
+            mouse::Interaction::ResizingHorizontally
+        } else {
+            mouse::Interaction::None
+        }
+    }
 }
 
 fn empty<'a>(palette: Palette, message: &'a str) -> Element<'a, Message> {

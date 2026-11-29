@@ -71,6 +71,8 @@ impl App {
         });
         #[cfg(windows)]
         super::native_window::set_frame_resize_enabled(false);
+        super::native_window::set_grabbing_cursor(false);
+        self.cancel_sidebar_resize();
         self.immersive = true;
         self.view_mode = ViewMode::Reader;
         self.view_transition = None;
@@ -112,7 +114,11 @@ impl App {
         self.viewer.set_viewport(if self.immersive {
             self.window_size
         } else {
-            ui::page_view_size(self.window_size, self.motion.sidebar.value)
+            ui::page_view_size(
+                self.window_size,
+                self.motion.sidebar.value,
+                self.sidebar.width,
+            )
         });
         self.viewer.restore_reading_position(&reading);
         if session.restore.view_mode == ViewMode::Organizer {

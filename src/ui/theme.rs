@@ -10,6 +10,7 @@ pub const EDGE: f32 = 20.0;
 pub const SIDEBAR_BOTTOM: f32 = 22.0;
 pub const CHROME_HEIGHT: f32 = 54.0;
 pub const SIDEBAR_WIDTH: f32 = 222.0;
+pub const SIDEBAR_MAX_RATIO: f32 = 0.45;
 pub const CONTROL: f32 = 30.0;
 pub const CONTROL_RADIUS: f32 = 6.0;
 pub const SCROLLBAR_RADIUS: f32 = 4.0;
@@ -49,16 +50,38 @@ pub fn sidebar_width(width: f32) -> f32 {
     compact + (SIDEBAR_WIDTH - 190.0) * smooth_range(width, 940.0, 1100.0)
 }
 
+/// Minimum (responsive default) and maximum sidebar widths for a window width.
+pub fn sidebar_width_bounds(window_width: f32) -> (f32, f32) {
+    let min = sidebar_width(window_width);
+    let max = (window_width * SIDEBAR_MAX_RATIO).max(min);
+    (min, max)
+}
+
+/// Effective sidebar width, clamping an optional user-selected width into the
+/// valid bounds for `window_width`.
+pub fn effective_sidebar_width(window_width: f32, custom_width: Option<f32>) -> f32 {
+    let (min, max) = sidebar_width_bounds(window_width);
+    custom_width
+        .filter(|width| width.is_finite())
+        .map_or(min, |width| width.clamp(min, max))
+}
+
 /// The viewer is centred inside its bounds. These insets place the paper at
 /// the V2 design coordinates and reserve space for the animated sidebar.
-pub fn reader_insets(width: f32, sidebar_progress: f32) -> Padding {
-    let (open_left, right) = if width < 850.0 {
+pub fn reader_insets(
+    width: f32,
+    sidebar_progress: f32,
+    custom_sidebar_width: Option<f32>,
+) -> Padding {
+    let (base_open_left, right) = if width < 850.0 {
         (204.0, 20.0)
     } else if width < 1020.0 {
         (238.0, 24.0)
     } else {
         (280.0, 36.0)
     };
+    let extra = effective_sidebar_width(width, custom_sidebar_width) - sidebar_width(width);
+    let open_left = base_open_left + extra;
     let progress = sidebar_progress.clamp(0.0, 1.0);
     let left = right + (open_left - right) * progress;
 
@@ -553,8 +576,8 @@ mod tests {
 
     #[test]
     fn reader_preview_grows_when_the_sidebar_collapses() {
-        let open = reader_insets(1360.0, 1.0);
-        let closed = reader_insets(1360.0, 0.0);
+        let open = reader_insets(1360.0, 1.0, None);
+        let closed = reader_insets(1360.0, 0.0, None);
 
         assert!(closed.left < open.left);
         assert_eq!(closed.right, open.right);
@@ -606,6 +629,32 @@ mod tests {
 
             assert!((after - before).abs() < 0.1, "{width}: {before} -> {after}");
         }
+    }
+
+    #[test]
+    fn sidebar_width_bounds_and_reader_insets_track_custom_width() {
+        let (min, max) = sidebar_width_bounds(1360.0);
+        assert_eq!(min, SIDEBAR_WIDTH);
+        assert!((max - 1360.0 * SIDEBAR_MAX_RATIO).abs() < 0.01);
+
+        assert_eq!(effective_sidebar_width(1360.0, None), min);
+        assert_eq!(effective_sidebar_width(1360.0, Some(100.0)), min);
+        assert_eq!(effective_sidebar_width(1360.0, Some(999.0)), max);
+        assert_eq!(effective_sidebar_width(1360.0, Some(f32::NAN)), min);
+        assert_eq!(
+            effective_sidebar_width(800.0, Some(500.0)),
+            800.0 * SIDEBAR_MAX_RATIO
+        );
+
+        let default_open = reader_insets(1360.0, 1.0, None);
+        let wider_open = reader_insets(1360.0, 1.0, Some(360.0));
+        assert!(((wider_open.left - default_open.left) - (360.0 - SIDEBAR_WIDTH)).abs() < 0.01);
+        assert_eq!(wider_open.right, default_open.right);
+
+        assert_eq!(
+            reader_insets(1360.0, 0.0, Some(360.0)),
+            reader_insets(1360.0, 0.0, None)
+        );
     }
 
     #[test]

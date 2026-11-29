@@ -5,6 +5,7 @@ mod app;
 mod bench;
 mod engine;
 mod graphics;
+mod instance;
 mod motion;
 mod preferences;
 mod reading;
@@ -88,6 +89,13 @@ fn main() -> iced::Result {
             }
             _ => options.file = Some(PathBuf::from(arg)),
         }
+    }
+
+    if options.should_reuse_existing_window()
+        && let Some(path) = options.file.as_deref()
+        && instance::try_activate_existing_document(path)
+    {
+        return Ok(());
     }
 
     options.scale_factor = display_scale_factor();

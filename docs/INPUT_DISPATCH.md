@@ -53,7 +53,8 @@
 | Command+= / Command+- | Organizer | `organizer_key_pressed` | 无独立消息 | 整理网格尺寸步进 |
 | Command+A / Command+C | Reader | `key_pressed` | 无独立消息 | 全选 / 复制当前文字选区 |
 | Command+A | Organizer | `organizer_key_pressed` | 无独立消息 | 全选页面 source |
-| 方向键 / PageUp / PageDown | Reader | `key_pressed` | 无独立消息 | 滚动 56 px / 一个视口 |
+| 上 / 下方向键 | Reader | `key_pressed` | 无独立消息 | 切换上一页 / 下一页（双页按跨页切换） |
+| 左 / 右方向键 / PageUp / PageDown | Reader | `key_pressed` | 无独立消息 | 横向滚动 56 px / 纵向滚动一个视口 |
 | 方向键 / PageUp / PageDown | Organizer | `organizer_key_pressed` | 无独立消息 | 移动焦点 / 滚动网格 |
 | Space / Shift+Space | Reader | `key_pressed` | 无独立消息 | 向后 / 向前滚动一个视口 |
 | Space / Shift+Space | Organizer | `organizer_key_pressed` | 无独立消息 | 向后 / 向前滚动 90% 视口 |

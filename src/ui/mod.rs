@@ -103,9 +103,69 @@ pub fn warm_fonts() {
     }
 }
 
+pub(crate) const DEFAULT_WHEEL_LINES: u32 = 3;
+pub(crate) const PIXELS_PER_WHEEL_LINE: f32 = 36.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WheelScrollMode {
+    Lines(u32),
+    Page,
+}
+
+/// Converts a system wheel scroll mode into logical pixels per mouse wheel notch
+/// for main content views (single-page reader, double-page reader, and organizer).
+pub(crate) fn wheel_scroll_step(mode: WheelScrollMode, viewport_extent: f32) -> f32 {
+    let default_step = DEFAULT_WHEEL_LINES as f32 * PIXELS_PER_WHEEL_LINE;
+    match mode {
+        WheelScrollMode::Lines(lines) => lines.clamp(1, 20) as f32 * PIXELS_PER_WHEEL_LINE,
+        WheelScrollMode::Page => (viewport_extent - 40.0).max(default_step),
+    }
+}
+
+pub(crate) fn system_wheel_scroll_mode() -> WheelScrollMode {
+    #[cfg(all(windows, not(test)))]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+        };
+
+        const WHEEL_PAGESCROLL: u32 = u32::MAX;
+
+        let mut lines: u32 = DEFAULT_WHEEL_LINES;
+        // SAFETY: `lines` is a valid stack `u32` for `SPI_GETWHEELSCROLLLINES`.
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWHEELSCROLLLINES,
+                0,
+                Some((&mut lines as *mut u32).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+        };
+        if ok {
+            return if lines == WHEEL_PAGESCROLL {
+                WheelScrollMode::Page
+            } else {
+                WheelScrollMode::Lines(lines.clamp(1, 20))
+            };
+        }
+    }
+
+    WheelScrollMode::Lines(DEFAULT_WHEEL_LINES)
+}
+
+/// Logical pixels scrolled per mouse wheel notch in main content views.
+pub(crate) fn content_wheel_step(viewport_extent: f32) -> f32 {
+    wheel_scroll_step(system_wheel_scroll_mode(), viewport_extent)
+}
+
 /// The size the Reader gets in a window of the given size.
-pub fn page_view_size(window: Size, sidebar_progress: f32) -> Size {
-    let insets = theme::reader_insets(window.width, sidebar_progress);
+pub fn page_view_size(
+    window: Size,
+    sidebar_progress: f32,
+    custom_sidebar_width: Option<f32>,
+) -> Size {
+    let insets = theme::reader_insets(window.width, sidebar_progress, custom_sidebar_width);
 
     Size::new(
         (window.width - insets.left - insets.right).max(1.0),
@@ -148,7 +208,9 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
             Padding::ZERO
         } else {
             match app.view_mode {
-                ViewMode::Reader => theme::reader_insets(size.width, app.motion.sidebar.value),
+                ViewMode::Reader => {
+                    theme::reader_insets(size.width, app.motion.sidebar.value, app.sidebar.width)
+                }
                 ViewMode::Organizer => Padding {
                     top: theme::content_top(size.width),
                     ..Padding::ZERO
@@ -185,7 +247,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
 
     let sidebar_progress = app.motion.sidebar.value.clamp(0.0, 1.0);
     if !app.immersive && (app.sidebar.open || sidebar_progress > 0.001) {
-        let width = theme::sidebar_width(size.width);
+        let width = theme::effective_sidebar_width(size.width, app.sidebar.width);
         let edge = theme::edge(size.width);
         layers = layers.push(
             container(sidebar::view(app, width))
@@ -199,6 +261,23 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                     ..Padding::ZERO
                 }),
         );
+        if app.sidebar.open && sidebar_progress >= 0.99 {
+            layers = layers.push(
+                container(sidebar::resize_handle(
+                    palette,
+                    width,
+                    app.sidebar_resizing(),
+                ))
+                .width(edge + width + sidebar::RESIZE_OUTSET)
+                .height(Fill)
+                .align_x(iced::Right)
+                .padding(Padding {
+                    top: theme::content_top(size.width),
+                    bottom: theme::SIDEBAR_BOTTOM,
+                    ..Padding::ZERO
+                }),
+            );
+        }
     }
 
     if !app.immersive {
@@ -750,8 +829,232 @@ mod tests {
                 })
                 .collect();
 
-            assert_eq!(sizes, [page_view_size(window, app.motion.sidebar.value)]);
+            assert_eq!(
+                sizes,
+                [page_view_size(
+                    window,
+                    app.motion.sidebar.value,
+                    app.sidebar.width
+                )]
+            );
         }
+    }
+
+    #[test]
+    fn custom_sidebar_width_matches_page_view_size_and_drag_handle() {
+        let window = Size::new(1360.0, 870.0);
+        let (mut app, _) = App::boot(Options::default());
+        app.sidebar.open = true;
+        app.motion.sidebar.value = 1.0;
+        app.motion.sidebar.target = 1.0;
+        app.viewer.set_document(Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                };
+                20
+            ],
+            outline: Vec::new(),
+        }));
+
+        // 1. Custom width shifts the laid-out viewer to match page_view_size.
+        app.sidebar.width = Some(360.0);
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.simulate([iced::Event::Window(window::Event::RedrawRequested(
+            Instant::now(),
+        ))]);
+        let sizes: Vec<Size> = ui
+            .into_messages()
+            .filter_map(|message| match message {
+                Message::Viewer(Interaction::Resized(size)) => Some(size),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sizes, [page_view_size(window, 1.0, app.sidebar.width)]);
+
+        // 2. Dragging the right edge emits Begin, Preview, and Commit without touching Viewer.
+        app.sidebar.width = None;
+        let edge_x = theme::edge(window.width) + theme::sidebar_width(window.width) + 2.0;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(edge_x, 400.0));
+        ui.simulate([
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(edge_x + 100.0, 400.0),
+            }),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::SidebarResize(sidebar::Resize::Begin))),
+            "{messages:?}"
+        );
+        assert!(
+            messages.iter().any(|m| matches!(
+                m,
+                Message::SidebarResize(sidebar::Resize::Preview(w))
+                    if (*w - (theme::SIDEBAR_WIDTH + 100.0)).abs() < 1.0
+            )),
+            "{messages:?}"
+        );
+        assert!(
+            messages.iter().any(|m| matches!(
+                m,
+                Message::SidebarResize(sidebar::Resize::Commit(w))
+                    if (*w - (theme::SIDEBAR_WIDTH + 100.0)).abs() < 1.0
+            )),
+            "{messages:?}"
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|m| matches!(m, Message::SidebarPageDrag { .. })),
+            "{messages:?}"
+        );
+
+        // 3. Double-clicking the resize edge resets to default width.
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(edge_x, 400.0));
+        ui.simulate([
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::SidebarResize(sidebar::Resize::Reset))),
+            "{messages:?}"
+        );
+
+        // 4. Pressing inside the sidebar scrollbar area does not steal clicks for resize.
+        let scrollbar_x = theme::edge(window.width) + theme::sidebar_width(window.width) - 6.0;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(scrollbar_x, 400.0));
+        ui.simulate([
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            !messages
+                .iter()
+                .any(|m| matches!(m, Message::SidebarResize(_))),
+            "{messages:?}"
+        );
+
+        // 5. Open menu backdrop blocks the resize handle underneath.
+        app.more_open = true;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(edge_x, 400.0));
+        ui.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        ))]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            !messages
+                .iter()
+                .any(|m| matches!(m, Message::SidebarResize(_))),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn main_views_share_system_wheel_step_while_sidebar_stays_compact() {
+        assert_eq!(wheel_scroll_step(WheelScrollMode::Lines(0), 800.0), 36.0);
+        assert_eq!(wheel_scroll_step(WheelScrollMode::Lines(3), 800.0), 108.0);
+        assert_eq!(wheel_scroll_step(WheelScrollMode::Lines(6), 800.0), 216.0);
+        assert_eq!(wheel_scroll_step(WheelScrollMode::Lines(50), 800.0), 720.0);
+        assert_eq!(wheel_scroll_step(WheelScrollMode::Page, 800.0), 760.0);
+        assert_eq!(wheel_scroll_step(WheelScrollMode::Page, 100.0), 108.0);
+
+        let window = Size::new(1360.0, 870.0);
+        let (mut app, _) = App::boot(Options::default());
+        app.sidebar.open = true;
+        app.motion.sidebar.value = 1.0;
+        app.motion.sidebar.target = 1.0;
+        let doc = Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                };
+                20
+            ],
+            outline: Vec::new(),
+        });
+        app.order.reset(20);
+        app.viewer_order.reset(20);
+        app.sidebar.set_document(&doc);
+        app.viewer.set_document(doc);
+
+        let wheel = iced::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+        });
+        let expected_main = DEFAULT_WHEEL_LINES as f32 * PIXELS_PER_WHEEL_LINE;
+
+        // Single-page and double-page Reader emit the same step.
+        for double_page in [false, true] {
+            app.view_mode = ViewMode::Reader;
+            app.viewer.set_double_page(double_page);
+            let mut ui =
+                iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+            ui.point_at(Point::new(700.0, 400.0));
+            ui.simulate([wheel.clone()]);
+            let dy: Vec<f32> = ui
+                .into_messages()
+                .filter_map(|m| match m {
+                    Message::Viewer(Interaction::Scrolled { dy, .. }) => Some(dy),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(dy, [expected_main]);
+        }
+
+        // Organizer emits the exact same step.
+        app.view_mode = ViewMode::Organizer;
+        app.sidebar.open = false;
+        app.motion.sidebar.value = 0.0;
+        app.motion.sidebar.target = 0.0;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(700.0, 400.0));
+        ui.simulate([wheel.clone()]);
+        let organizer_dy: Vec<f32> = ui
+            .into_messages()
+            .filter_map(|m| match m {
+                Message::OrganizerScrolled(dy) => Some(dy),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(organizer_dy, [expected_main]);
+
+        // Sidebar stays at its compact 56px step.
+        app.view_mode = ViewMode::Reader;
+        app.sidebar.open = true;
+        app.motion.sidebar.value = 1.0;
+        app.motion.sidebar.target = 1.0;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(100.0, 400.0));
+        ui.simulate([wheel]);
+        let sidebar_dy: Vec<f32> = ui
+            .into_messages()
+            .filter_map(|m| match m {
+                Message::SidebarWheel(dy) => Some(dy),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sidebar_dy, [56.0]);
     }
 }
 

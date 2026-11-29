@@ -1,7 +1,7 @@
 //! Application state and the message loop.
 
 mod file_dialog;
-mod native_window;
+pub(crate) mod native_window;
 mod navigation;
 mod presentation;
 
@@ -56,6 +56,17 @@ pub struct Options {
     pub organizer: bool,
     /// Development aid: open at a specific logical window size.
     pub window_size: Option<Size>,
+}
+
+impl Options {
+    /// Interactive file launches reuse an existing window holding the same PDF;
+    /// automated print/benchmark/screenshot CLI modes stay isolated.
+    pub fn should_reuse_existing_window(&self) -> bool {
+        self.file.is_some()
+            && !self.print
+            && self.screenshot.is_none()
+            && self.scroll_test.is_none()
+    }
 }
 
 /// Carries a value that cannot be cloned through a message, which must be.
@@ -161,6 +172,8 @@ pub enum ToolbarControl {
 pub enum Message {
     /// The engine has events waiting.
     Engine,
+    /// Another launch asked this window to focus an already-open document.
+    ExternalActivate(crate::instance::ActivationCommand),
     Viewer(Interaction),
     SetView(ViewMode),
     SetReadingLayout(bool),
@@ -201,6 +214,7 @@ pub enum Message {
     SidebarPagesScrolled(f32),
     SidebarWheel(f32),
     SidebarStopWheel,
+    SidebarResize(sidebar::Resize),
     GridSize(f32),
     DragWindow,
     WindowSize(Size),
@@ -521,6 +535,7 @@ pub struct App {
     pub(crate) viewer_order: PageOrder,
     pub organizer: organizer::State,
     pub sidebar: sidebar::State,
+    sidebar_resize_origin: Option<Option<f32>>,
     reader_sidebar_open: bool,
     pub palette: Palette,
     pub motion: Motion,
@@ -620,6 +635,7 @@ impl App {
             viewer_order: PageOrder::default(),
             organizer: organizer::State::default(),
             sidebar: sidebar::State::default(),
+            sidebar_resize_origin: None,
             reader_sidebar_open: true,
             palette: if options.light || crate::preferences::load_light() {
                 Palette::LIGHT
@@ -685,11 +701,14 @@ impl App {
         }
 
         app.sidebar.open = !matches!(app.options.sidebar.as_deref(), Some("hidden"));
+        if !cfg!(test) && app.options.screenshot.is_none() && app.options.scroll_test.is_none() {
+            app.sidebar.width = crate::preferences::load_sidebar_width();
+        }
         app.reader_sidebar_open = app.sidebar.open;
         app.motion.sidebar = crate::motion::Spring::new(if app.sidebar.open { 1.0 } else { 0.0 });
 
         let window_size = app.options.window_size.unwrap_or(WINDOW);
-        let view = ui::page_view_size(window_size, app.motion.sidebar.value);
+        let view = ui::page_view_size(window_size, app.motion.sidebar.value, app.sidebar.width);
 
         app.viewer.set_viewport(view);
         app.sidebar.height =
@@ -713,12 +732,19 @@ impl App {
         }
 
         let events = Task::stream(woken.map(|()| Message::Engine));
+        let (activate_tx, activate_rx) = mpsc::unbounded();
+        if !cfg!(test) {
+            crate::instance::install_activation_sink(Box::new(move |command| {
+                let _ = activate_tx.unbounded_send(command);
+            }));
+        }
+        let activations = Task::stream(activate_rx.map(Message::ExternalActivate));
         let scale = window::oldest()
             .and_then(window::scale_factor)
             .map(Message::ScaleFactor);
         let maximized = maximized_state_task(app.window_state_revision);
 
-        (app, Task::batch([events, scale, maximized]))
+        (app, Task::batch([events, activations, scale, maximized]))
     }
 
     pub fn title(&self) -> String {
@@ -738,6 +764,47 @@ impl App {
 
     pub fn presenting(&self) -> bool {
         self.presentation.is_some()
+    }
+
+    pub(crate) fn sidebar_resizing(&self) -> bool {
+        self.sidebar_resize_origin.is_some()
+    }
+
+    fn normalize_sidebar_width(&self, requested: f32) -> Option<f32> {
+        if !requested.is_finite() {
+            return None;
+        }
+        let (min, max) = theme::sidebar_width_bounds(self.window_size.width);
+        let clamped = requested.clamp(min, max);
+        (clamped > min + 1.0).then_some(clamped.round())
+    }
+
+    fn sync_reader_viewport(&mut self) {
+        if !self.immersive && !self.presenting() && self.view_mode == ViewMode::Reader {
+            let view = ui::page_view_size(
+                self.window_size,
+                self.motion.sidebar.value,
+                self.sidebar.width,
+            );
+            self.viewer.set_viewport(view);
+        }
+    }
+
+    pub(super) fn cancel_sidebar_resize(&mut self) -> bool {
+        let Some(origin) = self.sidebar_resize_origin.take() else {
+            return false;
+        };
+        self.sidebar.width = origin;
+        self.sync_reader_viewport();
+        true
+    }
+
+    fn persist_sidebar_width(&self) {
+        if !cfg!(test)
+            && let Err(error) = crate::preferences::save_sidebar_width(self.sidebar.width)
+        {
+            log::warn!("could not save sidebar width: {error}");
+        }
     }
 
     fn next_window_state_revision(&mut self) -> u64 {
@@ -871,6 +938,30 @@ impl App {
         self.more_open = false;
         let request = self.engine.open(path.clone(), Some(self.plan()));
         self.opening = Some(Opening { request, path });
+        self.sync_instance_documents();
+    }
+
+    fn sync_instance_documents(&self) {
+        let mut paths = Vec::new();
+        if let Some(doc) = self.document() {
+            paths.push(doc.path.as_path());
+        }
+        if let Some(opening) = self.opening_path() {
+            paths.push(opening.as_path());
+        }
+        crate::instance::set_open_documents(paths);
+    }
+
+    /// Focuses an already-open document matching `document_key`.
+    /// Single-document windows confirm ownership (window restore/foreground is
+    /// handled natively on receipt); future multi-tab builds switch to the
+    /// matching tab here without changing the cross-process IPC protocol.
+    fn focus_open_document(&mut self, document_key: &str) -> bool {
+        self.document()
+            .is_some_and(|doc| crate::instance::normalize_document_key(&doc.path) == document_key)
+            || self
+                .opening_path()
+                .is_some_and(|path| crate::instance::normalize_document_key(path) == document_key)
     }
 
     /// Works out what a document about to be opened will be asked for
@@ -879,7 +970,7 @@ impl App {
         let mut options = self.options.clone();
         let viewport = self.viewer.viewport();
         let scale_factor = self.viewer.scale_factor();
-        let (open, height) = (self.sidebar.open, self.sidebar.height);
+        let (open, height, width) = (self.sidebar.open, self.sidebar.height, self.sidebar.width);
         let organizer = self.view_mode == ViewMode::Organizer;
         let double_page = self.viewer.is_double_page();
         let remember = self.remember_reading;
@@ -894,6 +985,7 @@ impl App {
             viewer.set_viewport(viewport);
             sidebar.open = open;
             sidebar.height = height;
+            sidebar.width = width;
 
             let position = if remember
                 && options.page.is_none()
@@ -1040,6 +1132,13 @@ impl App {
         }
     }
 
+    fn request_open(&mut self, path: PathBuf) -> Task<Message> {
+        if !cfg!(test) && crate::instance::try_activate_existing_document(&path) {
+            return Task::none();
+        }
+        self.request_leave(LeaveAction::Open(path))
+    }
+
     fn request_leave(&mut self, action: LeaveAction) -> Task<Message> {
         if self.document_busy() || self.opening.is_some() {
             self.notify("请等待当前操作完成后再关闭或切换文档", Tone::Info);
@@ -1063,6 +1162,7 @@ impl App {
             }
             LeaveAction::Close => {
                 self.save_reading();
+                crate::instance::unregister_current_window();
                 window::oldest()
                     .and_then(window::close::<Message>)
                     .discard()
@@ -1270,6 +1370,8 @@ impl App {
         self.organizer.clamp(self.viewer.page_count());
 
         if mode != self.view_mode && mode == ViewMode::Organizer {
+            self.cancel_sidebar_resize();
+            native_window::set_grabbing_cursor(false);
             self.reader_sidebar_open = self.sidebar.open;
             self.sidebar.open = false;
             self.sidebar_animating = false;
@@ -1291,7 +1393,7 @@ impl App {
             ViewMode::Reader => self.viewer.set_viewport(if self.immersive {
                 size
             } else {
-                ui::page_view_size(size, self.motion.sidebar.value)
+                ui::page_view_size(size, self.motion.sidebar.value, self.sidebar.width)
             }),
             ViewMode::Organizer => self.organizer.set_size(
                 Size::new(
@@ -1628,6 +1730,9 @@ impl App {
                         .retarget(0.0, TOOLBAR_HOVER_DURATION);
                 }
             }
+            Message::ExternalActivate(command) => {
+                let _ = self.focus_open_document(&command.document);
+            }
             Message::Viewer(interaction) => match interaction {
                 Interaction::Resized(size) => {
                     // Published while the first frame was being drawn.
@@ -1638,7 +1743,12 @@ impl App {
                     let _ = self.presentation_step(direction);
                 }
                 Interaction::Scrolled { dx, dy } => self.viewer.wheel_by(dx, dy),
-                Interaction::Panned { dx, dy } => self.viewer.scroll_by(dx, dy),
+                Interaction::Panned { dx, dy } => {
+                    self.viewer.scroll_by(dx, dy);
+                    if dx == 0.0 && dy == 0.0 {
+                        return native_window::apply_grabbing_cursor_task();
+                    }
+                }
                 Interaction::Zoomed { factor, at } => self.viewer.zoom_by(factor, Some(at)),
                 Interaction::Pressed {
                     at,
@@ -1656,6 +1766,7 @@ impl App {
             },
             Message::ToggleImmersive => {
                 if self.dialog.is_none() {
+                    self.cancel_sidebar_resize();
                     self.view_transition = None;
                     self.immersive = !self.immersive;
                     self.toolbar_hover_control = None;
@@ -1782,6 +1893,44 @@ impl App {
                 }
             }
             Message::SidebarStopWheel => self.sidebar.stop_scroll(),
+            Message::SidebarResize(resize) => match resize {
+                sidebar::Resize::Begin => {
+                    if !self.immersive && self.sidebar.open {
+                        self.view_transition = None;
+                        self.sidebar_resize_origin = Some(self.sidebar.width);
+                    }
+                }
+                sidebar::Resize::Preview(requested) => {
+                    if !self.immersive && self.sidebar.open {
+                        if self.sidebar_resize_origin.is_none() {
+                            self.sidebar_resize_origin = Some(self.sidebar.width);
+                        }
+                        self.view_transition = None;
+                        self.sidebar.width = self.normalize_sidebar_width(requested);
+                        self.sync_reader_viewport();
+                    }
+                }
+                sidebar::Resize::Commit(requested) => {
+                    self.sidebar_resize_origin = None;
+                    if !self.immersive && self.sidebar.open {
+                        self.view_transition = None;
+                        self.sidebar.width = self.normalize_sidebar_width(requested);
+                        self.sync_reader_viewport();
+                        self.persist_sidebar_width();
+                    }
+                }
+                sidebar::Resize::Cancel => {
+                    self.cancel_sidebar_resize();
+                }
+                sidebar::Resize::Reset => {
+                    self.sidebar_resize_origin = None;
+                    if self.sidebar.width.take().is_some() {
+                        self.view_transition = None;
+                        self.sync_reader_viewport();
+                        self.persist_sidebar_width();
+                    }
+                }
+            },
             Message::SidebarWheel(delta) => {
                 self.sidebar
                     .wheel_by(delta, &self.order, &self.viewer_order);
@@ -1855,10 +2004,11 @@ impl App {
             }
             Message::Open(path) => {
                 if let Some(path) = path {
-                    return self.request_leave(LeaveAction::Open(path));
+                    return self.request_open(path);
                 }
             }
             Message::ToggleSidebar => {
+                self.cancel_sidebar_resize();
                 self.sidebar.open = !self.sidebar.open;
                 self.motion.set_sidebar(self.sidebar.open);
             }
@@ -2299,6 +2449,9 @@ impl App {
                 if self.dialog.is_some() {
                     return self.handle(Message::DialogClose);
                 }
+                if self.cancel_sidebar_resize() {
+                    return Task::none();
+                }
                 if self.more_open {
                     self.more_open = false;
                     return Task::none();
@@ -2399,7 +2552,7 @@ impl App {
                 } else {
                     self.external_drop = file_drop::State::default();
                     if file_drop::is_pdf(&path) {
-                        return self.request_leave(LeaveAction::Open(path));
+                        return self.request_open(path);
                     } else {
                         self.notify("请将图片拖入页面导航栏或页面编排视图", Tone::Info);
                     }
@@ -2501,6 +2654,7 @@ impl App {
                     None
                 };
                 present(&mut self.viewer, &mut self.sidebar, &mut self.options, doc);
+                self.sync_instance_documents();
                 if let Some(position) = restore {
                     self.viewer.restore_reading_position(&position);
                     trace::note(|| {
@@ -2615,6 +2769,7 @@ impl App {
                     return Task::none();
                 }
                 self.opening = None;
+                self.sync_instance_documents();
 
                 let name = path
                     .file_name()
@@ -2956,6 +3111,7 @@ impl App {
             .focused()
             .and_then(|source| self.edit_slot(source));
         self.viewer.update_document_info(info.clone());
+        self.sync_instance_documents();
         self.sidebar.update_document(&info);
         self.order.reset(self.viewer.page_count());
         self.edits.reset(self.viewer.page_count());
@@ -3094,8 +3250,8 @@ impl App {
             Key::Character("0") if command => return self.handle(Message::ZoomReset),
             Key::Character("1") if command => self.viewer.set_fit(Fit::Width),
             Key::Character("2") if command => self.viewer.set_fit(Fit::Page),
-            Key::Named(Named::ArrowDown) => self.viewer.scroll_by(0.0, 56.0),
-            Key::Named(Named::ArrowUp) => self.viewer.scroll_by(0.0, -56.0),
+            Key::Named(Named::ArrowDown) => self.viewer.step_page(1),
+            Key::Named(Named::ArrowUp) => self.viewer.step_page(-1),
             Key::Named(Named::ArrowRight) => self.viewer.scroll_by(56.0, 0.0),
             Key::Named(Named::ArrowLeft) => self.viewer.scroll_by(-56.0, 0.0),
             Key::Named(Named::PageDown) => self.viewer.scroll_by_viewport(1.0),
@@ -4375,7 +4531,7 @@ mod tests {
             app.viewer.set_viewport(if immersive {
                 Size::new(1360.0, 870.0)
             } else {
-                ui::page_view_size(Size::new(1360.0, 870.0), 0.0)
+                ui::page_view_size(Size::new(1360.0, 870.0), 0.0, None)
             });
             app.organizer.set_size(
                 Size::new(1360.0, 768.0),
@@ -5619,7 +5775,7 @@ mod tests {
         // There is no window, so no layout: the view is the size assumed.
         assert_eq!(
             app.viewer.viewport(),
-            ui::page_view_size(WINDOW, app.motion.sidebar.value)
+            ui::page_view_size(WINDOW, app.motion.sidebar.value, app.sidebar.width)
         );
         assert!(app.opening.is_some());
 
@@ -6055,5 +6211,137 @@ mod tests {
 
         assert_eq!(app.viewer.match_count(), 2);
         assert_eq!(app.viewer.current_match(), Some(1));
+    }
+
+    #[test]
+    fn sidebar_resize_clamps_cancels_on_escape_and_resets() {
+        let (mut app, _) = App::boot(Options::default());
+        app.sidebar.open = true;
+        app.motion.sidebar.value = 1.0;
+        app.motion.sidebar.target = 1.0;
+        app.find.open = true;
+        let initial_viewport = ui::page_view_size(WINDOW, 1.0, None);
+        app.viewer.set_viewport(initial_viewport);
+
+        // Preview widens sidebar and narrows reader viewport.
+        let _ = app.update(Message::SidebarResize(sidebar::Resize::Begin));
+        assert!(app.sidebar_resizing());
+        let _ = app.update(Message::SidebarResize(sidebar::Resize::Preview(400.0)));
+        assert_eq!(app.sidebar.width, Some(400.0));
+        assert_eq!(
+            app.viewer.viewport(),
+            ui::page_view_size(WINDOW, 1.0, Some(400.0))
+        );
+        assert!(app.viewer.viewport().width < initial_viewport.width);
+
+        // Escape cancels the resize and restores width without closing find bar.
+        let _ = app.update(Message::Escape);
+        assert!(!app.sidebar_resizing());
+        assert_eq!(app.sidebar.width, None);
+        assert_eq!(app.viewer.viewport(), initial_viewport);
+        assert!(app.find.open);
+
+        // Commit clamps to 45% of window width.
+        let _ = app.update(Message::SidebarResize(sidebar::Resize::Begin));
+        let _ = app.update(Message::SidebarResize(sidebar::Resize::Commit(9999.0)));
+        assert!(!app.sidebar_resizing());
+        assert_eq!(
+            app.sidebar.width,
+            Some((WINDOW.width * theme::SIDEBAR_MAX_RATIO).round())
+        );
+
+        // Shrinking window clamps effective width without erasing user preference.
+        let _ = app.update(Message::WindowSize(Size::new(800.0, 700.0)));
+        assert_eq!(
+            theme::effective_sidebar_width(app.window_size.width, app.sidebar.width),
+            800.0 * theme::SIDEBAR_MAX_RATIO
+        );
+        let _ = app.update(Message::WindowSize(WINDOW));
+        assert_eq!(
+            theme::effective_sidebar_width(app.window_size.width, app.sidebar.width),
+            (WINDOW.width * theme::SIDEBAR_MAX_RATIO).round()
+        );
+
+        // Dragging back near minimum snaps back to responsive default (None).
+        let _ = app.update(Message::SidebarResize(sidebar::Resize::Commit(
+            theme::SIDEBAR_WIDTH + 0.5,
+        )));
+        assert_eq!(app.sidebar.width, None);
+        assert_eq!(app.viewer.viewport(), initial_viewport);
+
+        // Reset restores default width from a widened state.
+        let _ = app.update(Message::SidebarResize(sidebar::Resize::Commit(380.0)));
+        assert_eq!(app.sidebar.width, Some(380.0));
+        let _ = app.update(Message::SidebarResize(sidebar::Resize::Reset));
+        assert_eq!(app.sidebar.width, None);
+        assert_eq!(app.viewer.viewport(), initial_viewport);
+    }
+
+    #[test]
+    fn reader_up_and_down_arrows_step_whole_pages_in_single_and_double_layout() {
+        let (mut app, _) = App::boot(Options::default());
+        let doc = Arc::new(engine::DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                engine::PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                };
+                5
+            ],
+            outline: Vec::new(),
+        });
+        app.order.reset(5);
+        app.viewer_order.reset(5);
+        app.viewer.set_viewport(Size::new(1000.0, 800.0));
+        app.viewer.set_document(doc);
+
+        let press = |app: &mut App, key: Named| {
+            let _ = app.update(Message::Key(keyboard::Event::KeyPressed {
+                key: Key::Named(key),
+                modified_key: Key::Named(key),
+                physical_key: keyboard::key::Physical::Unidentified(
+                    keyboard::key::NativeCode::Unidentified,
+                ),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::default(),
+                text: None,
+                repeat: false,
+            }));
+        };
+
+        // Single-page layout steps page by page.
+        assert_eq!(app.current_page(), 0);
+        press(&mut app, Named::ArrowDown);
+        assert_eq!(app.current_page(), 1);
+        assert_eq!(app.page_input, "2");
+        press(&mut app, Named::ArrowDown);
+        assert_eq!(app.current_page(), 2);
+        press(&mut app, Named::ArrowUp);
+        assert_eq!(app.current_page(), 1);
+        assert_eq!(app.page_input, "2");
+
+        // Pressing Down on the last page scrolled partway down does not jump backward.
+        app.viewer.go_to_page(4);
+        app.viewer.scroll_by(0.0, 120.0);
+        let bottom_y = app.viewer.page_rect(4).y;
+        press(&mut app, Named::ArrowDown);
+        assert_eq!(app.current_page(), 4);
+        assert_eq!(app.viewer.page_rect(4).y, bottom_y);
+
+        // Double-page layout steps spread by spread: [0,1] -> [2,3] -> [4].
+        app.viewer.set_double_page(true);
+        app.viewer.go_to_page(1);
+        assert_eq!(app.current_page(), 1);
+        press(&mut app, Named::ArrowDown);
+        assert_eq!(app.current_page(), 2);
+        press(&mut app, Named::ArrowDown);
+        assert_eq!(app.current_page(), 4);
+        press(&mut app, Named::ArrowUp);
+        assert_eq!(app.current_page(), 2);
+        press(&mut app, Named::ArrowUp);
+        assert_eq!(app.current_page(), 0);
     }
 }

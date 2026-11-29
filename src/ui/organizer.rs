@@ -715,14 +715,14 @@ impl canvas::Program<Message> for Canvas<'_> {
                 }
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                let lines = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => *y,
-                    mouse::ScrollDelta::Pixels { y, .. } => *y / 56.0,
+                let dy = match *delta {
+                    mouse::ScrollDelta::Lines { y, .. } => {
+                        -y * crate::ui::content_wheel_step(bounds.height)
+                    }
+                    mouse::ScrollDelta::Pixels { y, .. } => -y,
                 };
 
-                return Some(
-                    Action::publish(Message::OrganizerScrolled(-lines * 56.0)).and_capture(),
-                );
+                return Some(Action::publish(Message::OrganizerScrolled(dy)).and_capture());
             }
             iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 state.modifiers = *modifiers;

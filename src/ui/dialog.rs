@@ -819,6 +819,10 @@ fn format_card<'a>(
     .into()
 }
 
+const DIALOG_PADDING: f32 = 26.0;
+const SCROLLBAR_WIDTH: f32 = 8.0;
+const SCROLLBAR_MARGIN: f32 = 8.0;
+
 fn shell<'a>(
     app: &'a App,
     size: iced::Size,
@@ -827,15 +831,25 @@ fn shell<'a>(
     let palette = app.palette;
     let progress = app.dialog_motion.value.clamp(0.0, 1.0);
     let panel = container(
-        scrollable(
-            container(content)
-                .width(Fill)
-                .padding(Padding::ZERO.right(16)),
-        )
+        scrollable(container(content).width(Fill).padding(Padding {
+            left: DIALOG_PADDING,
+            right: DIALOG_PADDING,
+            ..Padding::ZERO
+        }))
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(SCROLLBAR_WIDTH)
+                .scroller_width(SCROLLBAR_WIDTH)
+                .margin(SCROLLBAR_MARGIN),
+        ))
         .height(Length::Shrink)
         .style(move |_, status| theme::scroller(palette, status)),
     )
-    .padding(26)
+    .padding(Padding {
+        top: DIALOG_PADDING,
+        bottom: DIALOG_PADDING,
+        ..Padding::ZERO
+    })
     .width(480)
     .max_height((size.height - 64.0).max(1.0))
     .style(move |_| theme::dialog(palette, progress));
@@ -1077,5 +1091,60 @@ mod tests {
         assert!(ui.find("外观").is_ok());
         assert!(ui.find("语言").is_ok());
         assert!(ui.find("完成").is_ok());
+    }
+
+    #[test]
+    fn dialog_horizontal_padding_is_symmetric() {
+        assert!(SCROLLBAR_WIDTH + 2.0 * SCROLLBAR_MARGIN <= DIALOG_PADDING);
+
+        let (mut app, _) = App::boot(Options {
+            file: Some(crate::engine::tests::fixture_path()),
+            ..Options::default()
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.viewer.document().is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+            let _ = app.update(Message::Engine);
+        }
+
+        let cases = [
+            (Kind::Export, "文件格式"),
+            (Kind::Compress, "压缩方式"),
+            (Kind::Settings, "偏好"),
+            (Kind::Leave, "文档有未保存的页面编辑。"),
+        ];
+
+        for (width, height) in [(560.0, 380.0), (1360.0, 870.0)] {
+            let panel_left = (width - 480.0) / 2.0;
+            let panel_right = panel_left + 480.0;
+
+            for (kind, probe) in cases {
+                app.dialog = Some(State::new(kind));
+                app.dialog_motion = Tween::new(1.0);
+                let size = iced::Size::new(width, height);
+                let mut ui = iced_test::Simulator::with_size(
+                    iced::Settings {
+                        default_font: super::super::font(),
+                        ..iced::Settings::default()
+                    },
+                    size,
+                    super::super::view_at(&app, size),
+                );
+
+                let bounds = ui.find(probe).unwrap().bounds();
+                let left_inset = bounds.x - panel_left;
+                let right_inset = panel_right - (bounds.x + bounds.width);
+
+                assert!(
+                    (left_inset - right_inset).abs() < 0.5,
+                    "{kind:?} at {width}x{height}: left_inset={left_inset}, right_inset={right_inset}"
+                );
+                assert!(
+                    (left_inset - DIALOG_PADDING).abs() < 0.5,
+                    "{kind:?} at {width}x{height}: left_inset={left_inset}, expected={DIALOG_PADDING}"
+                );
+            }
+        }
     }
 }

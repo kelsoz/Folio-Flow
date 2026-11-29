@@ -1532,6 +1532,14 @@ impl App {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
+        if self.presenting()
+            && matches!(
+                &message,
+                Message::ToggleImmersive | Message::SetReadingLayout(_) | Message::SetView(_)
+            )
+        {
+            return Task::none();
+        }
         if matches!(
             message,
             Message::Save | Message::SaveAs | Message::WindowAction(WindowAction::Close)
@@ -4010,52 +4018,81 @@ mod tests {
     }
 
     #[test]
-    fn baseline_tab_subscription_still_toggles_chrome_during_presentation() {
-        let (mut app, _) = App::boot(Options {
-            sidebar: Some("hidden".into()),
-            ..Options::default()
-        });
-        app.viewer.set_document(Arc::new(engine::DocInfo {
-            id: 1,
-            path: PathBuf::new(),
-            title: String::new(),
-            pages: vec![engine::PageSize {
-                width: 612.0,
-                height: 792.0,
-            }],
-            outline: Vec::new(),
-        }));
-        app.order.reset(1);
-        app.viewer_order.reset(1);
-        let _ = app.key_pressed(Key::Named(Named::F5), keyboard::Modifiers::default());
-        assert!(app.presenting());
-        assert!(app.immersive);
+    fn presentation_ignores_tab_and_queued_layout_changes_then_restores_reading() {
+        for immersive in [false, true] {
+            let (mut app, _) = App::boot(Options {
+                sidebar: Some("hidden".into()),
+                ..Options::default()
+            });
+            app.viewer.set_document(Arc::new(engine::DocInfo {
+                id: 1,
+                path: PathBuf::new(),
+                title: String::new(),
+                pages: vec![
+                    engine::PageSize {
+                        width: 612.0,
+                        height: 792.0,
+                    };
+                    3
+                ],
+                outline: Vec::new(),
+            }));
+            app.order.reset(3);
+            app.viewer_order.reset(3);
+            app.viewer.set_double_page(true);
+            app.viewer.zoom_to(1.75, None);
+            app.viewer.go_to_page(1);
+            app.immersive = immersive;
 
-        for status in [iced::event::Status::Ignored, iced::event::Status::Captured] {
+            let _ = app.key_pressed(Key::Named(Named::F5), keyboard::Modifiers::default());
+            assert!(app.presenting());
+            assert!(app.immersive);
+            assert!(app.viewer.is_presenting());
+            assert!(!app.viewer.is_double_page());
+            let page = app.viewer.current_page();
+
+            for status in [iced::event::Status::Ignored, iced::event::Status::Captured] {
+                for _ in 0..2 {
+                    let message = escape(
+                        iced_test::simulator::press_key(Key::Named(Named::Tab), None),
+                        status,
+                        window::Id::unique(),
+                    )
+                    .unwrap();
+                    assert!(matches!(message, Message::ToggleImmersive));
+                    let _ = app.update(message);
+                }
+            }
+            let _ = app.update(Message::ToggleImmersive);
+            let _ = app.update(Message::SetReadingLayout(true));
+            let _ = app.update(Message::SetView(ViewMode::Organizer));
+
+            assert!(app.presentation.is_some());
+            assert!(app.viewer.is_presenting());
+            assert!(app.immersive);
+            assert_eq!(app.view_mode, ViewMode::Reader);
+            assert!(!app.viewer.is_double_page());
+            assert_eq!(app.viewer.current_page(), page);
+
+            let _ = app.update(Message::Viewer(Interaction::PresentationStep(1)));
+            let end_page = app.viewer.current_page();
+            assert_ne!(end_page, page);
             let message = escape(
-                iced_test::simulator::press_key(Key::Named(Named::Tab), None),
-                status,
+                iced_test::simulator::press_key(Key::Named(Named::Escape), None),
+                iced::event::Status::Captured,
                 window::Id::unique(),
             )
             .unwrap();
-            assert!(matches!(message, Message::ToggleImmersive));
             let _ = app.update(message);
-            assert!(app.presenting());
-            assert!(app.viewer.is_presenting());
-            assert!(!app.immersive);
-            let _ = app.update(Message::ToggleImmersive);
-            assert!(app.immersive);
-        }
 
-        let message = escape(
-            iced_test::simulator::press_key(Key::Named(Named::Escape), None),
-            iced::event::Status::Captured,
-            window::Id::unique(),
-        )
-        .unwrap();
-        let _ = app.update(message);
-        assert!(!app.presenting());
-        assert!(!app.immersive);
+            assert!(!app.presenting());
+            assert!(!app.viewer.is_presenting());
+            assert_eq!(app.view_mode, ViewMode::Reader);
+            assert_eq!(app.immersive, immersive);
+            assert!(app.viewer.is_double_page());
+            assert_eq!(app.viewer.zoom(), 1.75);
+            assert_eq!(app.viewer.current_page(), end_page);
+        }
     }
 
     #[test]

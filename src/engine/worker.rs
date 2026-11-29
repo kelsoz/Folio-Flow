@@ -1616,7 +1616,7 @@ fn remap_outline(outline: &[OutlineItem], sources: &[u32]) -> Vec<OutlineItem> {
         .collect()
 }
 
-fn temporary_path(dest: &Path) -> PathBuf {
+fn temporary_path(dest: &Path, sequence: &AtomicU64) -> PathBuf {
     let parent = dest
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -1628,7 +1628,25 @@ fn temporary_path(dest: &Path) -> PathBuf {
     parent.join(format!(
         ".{name}.folio-{}-{}.tmp",
         std::process::id(),
-        TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        sequence.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+fn create_temporary(
+    dest: &Path,
+    sequence: &AtomicU64,
+) -> std::io::Result<(std::fs::File, PathBuf)> {
+    for _ in 0..32 {
+        let path = temporary_path(dest, sequence);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((file, path)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "临时文件路径持续被占用",
     ))
 }
 
@@ -1641,14 +1659,10 @@ fn same_file(left: &Path, right: &Path) -> bool {
 }
 
 fn stage_save(document: &PdfDocument, dest: &Path) -> Result<PathBuf, String> {
-    let temp = temporary_path(dest);
+    let (mut file, temp) = create_temporary(dest, &TEMP_SEQUENCE)
+        .map_err(|error| format!("无法创建临时 PDF：{error}"))?;
 
     let saved = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|error| format!("无法创建临时 PDF：{error}"))?;
         document
             .save_to_writer(&mut file)
             .map_err(|error| format!("无法写入 PDF：{error}"))?;
@@ -1659,6 +1673,7 @@ fn stage_save(document: &PdfDocument, dest: &Path) -> Result<PathBuf, String> {
     })();
 
     if saved.is_err() {
+        drop(file);
         let _ = fs::remove_file(&temp);
     }
 
@@ -1677,15 +1692,12 @@ fn atomic_save(document: &PdfDocument, dest: &Path) -> Result<(), String> {
 }
 
 fn atomic_write(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let temp = temporary_path(dest);
+    let (mut file, temp) = create_temporary(dest, &TEMP_SEQUENCE)?;
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
         file.write_all(bytes)?;
         file.flush()?;
         file.sync_all()?;
+        drop(file);
         fs::rename(&temp, dest)
     })();
     if result.is_err() {
@@ -2281,11 +2293,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn temporary_creation_retries_without_deleting_a_collision() {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+        let root = std::env::temp_dir().join(format!(
+            "folio-temporary-collision-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let dest = root.join("output.md");
+        let collision = temporary_path(&dest, &SEQUENCE);
+        std::fs::write(&collision, b"keep").unwrap();
+
+        let (mut owned, path) = create_temporary(&dest, &SEQUENCE).unwrap();
+        assert_ne!(path, collision);
+        owned.write_all(b"owned").unwrap();
+        drop(owned);
+
+        assert_eq!(std::fs::read(&collision).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&path).unwrap(), b"owned");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn atomic_write_replaces_output_and_cleans_up_failed_staging() {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(1);
         let root = std::env::temp_dir().join(format!(
             "folio-atomic-write-{}-{}",
             std::process::id(),
-            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&root).unwrap();
         let dest = root.join("output.md");

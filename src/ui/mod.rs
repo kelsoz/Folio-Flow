@@ -7,6 +7,7 @@ pub mod icon;
 pub mod order;
 pub mod organizer;
 pub mod sidebar;
+pub(crate) mod sidebar_resize;
 pub mod theme;
 pub mod transition;
 pub mod viewer;
@@ -103,9 +104,13 @@ pub fn warm_fonts() {
     }
 }
 
+fn reader_insets(app: &App, width: f32) -> Padding {
+    theme::reader_insets(width, app.motion.sidebar.value, app.sidebar_width(width))
+}
+
 /// The size the Reader gets in a window of the given size.
-pub fn page_view_size(window: Size, sidebar_progress: f32) -> Size {
-    let insets = theme::reader_insets(window.width, sidebar_progress);
+pub fn page_view_size(app: &App, window: Size) -> Size {
+    let insets = reader_insets(app, window.width);
 
     Size::new(
         (window.width - insets.left - insets.right).max(1.0),
@@ -148,7 +153,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
             Padding::ZERO
         } else {
             match app.view_mode {
-                ViewMode::Reader => theme::reader_insets(size.width, app.motion.sidebar.value),
+                ViewMode::Reader => reader_insets(app, size.width),
                 ViewMode::Organizer => Padding {
                     top: theme::content_top(size.width),
                     ..Padding::ZERO
@@ -184,9 +189,9 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     }
 
     let sidebar_progress = app.motion.sidebar.value.clamp(0.0, 1.0);
+    let width = app.sidebar_width(size.width);
+    let edge = theme::edge(size.width);
     if !app.immersive && (app.sidebar.open || sidebar_progress > 0.001) {
-        let width = theme::sidebar_width(size.width);
-        let edge = theme::edge(size.width);
         layers = layers.push(
             container(sidebar::view(app, width))
                 .width(width + edge)
@@ -200,6 +205,20 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                 }),
         );
     }
+
+    // Keep the handle's widget state in a stable slot: a page transition or
+    // veil can disappear underneath it between the press and the release.
+    let handle = app.can_resize_sidebar().then(|| {
+        container(sidebar_resize::handle(palette, width))
+            .height(Fill)
+            .padding(Padding {
+                left: edge + width,
+                top: theme::content_top(size.width),
+                bottom: theme::SIDEBAR_BOTTOM,
+                ..Padding::ZERO
+            })
+    });
+    let mut layers = stack![layers, handle];
 
     if !app.immersive {
         layers = layers.push(chrome::view(app, size.width));
@@ -615,6 +634,55 @@ mod tests {
     }
 
     #[test]
+    fn dragging_the_panel_edge_resizes_without_pressing_the_reader() {
+        use sidebar_resize::Resize;
+        let window = Size::new(1360.0, 870.0);
+        let (mut app, _) = App::boot(Options::default());
+        app.viewer.set_document(Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![PageSize {
+                width: 612.0,
+                height: 792.0,
+            }],
+            outline: Vec::new(),
+        }));
+        let width = app.sidebar_width(window.width);
+        let x = theme::edge(window.width) + width + sidebar_resize::HIT_WIDTH / 2.0;
+        let start = Point::new(x, 400.0);
+        let end = Point::new(x + 120.0, 400.0);
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(start);
+        ui.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        ))]);
+        ui.point_at(end);
+        ui.simulate([
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: end }),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ]);
+        let mut events = Vec::new();
+        for message in ui.into_messages() {
+            match message {
+                Message::SidebarResize(event) => events.push(event),
+                Message::Viewer(Interaction::Pressed { .. } | Interaction::Dragged { .. }) => {
+                    panic!("resize leaked into the document: {message:?}");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            events,
+            [
+                Resize::Begin,
+                Resize::Preview(width + 120.0),
+                Resize::Finish(width + 120.0)
+            ]
+        );
+    }
+
+    #[test]
     fn outline_sidebar_captures_wheel_for_smooth_scrolling() {
         let (mut app, _) = App::boot(Options::default());
         app.sidebar.open = true;
@@ -713,9 +781,18 @@ mod tests {
     fn page_view_size_is_where_the_layout_puts_it() {
         let window = Size::new(1360.0, 870.0);
 
-        for sidebar in [true, false] {
+        for (sidebar, requested) in [(true, None), (true, Some(480.0)), (false, Some(480.0))] {
             let (mut app, _) = App::boot(Options::default());
-
+            app.sidebar.open = true;
+            app.motion.sidebar.value = 1.0;
+            app.motion.sidebar.target = 1.0;
+            if let Some(requested) = requested {
+                let _ = app.update(Message::SidebarResize(sidebar_resize::Resize::Begin));
+                let _ = app.update(Message::SidebarResize(sidebar_resize::Resize::Finish(
+                    requested,
+                )));
+                assert_eq!(app.sidebar_width(window.width), requested);
+            }
             app.sidebar.open = sidebar;
             app.motion.sidebar.value = if sidebar { 1.0 } else { 0.0 };
             app.motion.sidebar.target = app.motion.sidebar.value;
@@ -748,7 +825,7 @@ mod tests {
                 })
                 .collect();
 
-            assert_eq!(sizes, [page_view_size(window, app.motion.sidebar.value)]);
+            assert_eq!(sizes, [page_view_size(&app, window)]);
         }
     }
 }

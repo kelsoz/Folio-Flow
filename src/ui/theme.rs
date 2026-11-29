@@ -49,9 +49,18 @@ pub fn sidebar_width(width: f32) -> f32 {
     compact + (SIDEBAR_WIDTH - 190.0) * smooth_range(width, 940.0, 1100.0)
 }
 
+pub fn effective_sidebar_width(width: f32, preferred: Option<f32>) -> f32 {
+    let default = sidebar_width(width);
+    // In a window too narrow for the default, the 45% cap takes precedence.
+    preferred
+        .unwrap_or(default)
+        .max(default)
+        .min(width.max(0.0) * 0.45)
+}
+
 /// The viewer is centred inside its bounds. These insets place the paper at
 /// the V2 design coordinates and reserve space for the animated sidebar.
-pub fn reader_insets(width: f32, sidebar_progress: f32) -> Padding {
+pub fn reader_insets(width: f32, sidebar_progress: f32, actual_sidebar_width: f32) -> Padding {
     let (open_left, right) = if width < 850.0 {
         (204.0, 20.0)
     } else if width < 1020.0 {
@@ -61,9 +70,10 @@ pub fn reader_insets(width: f32, sidebar_progress: f32) -> Padding {
     };
     let progress = sidebar_progress.clamp(0.0, 1.0);
     let left = right + (open_left - right) * progress;
+    let extra = (actual_sidebar_width - sidebar_width(width)).max(0.0);
 
     Padding {
-        left: (left - 24.0_f32).max(0.0),
+        left: (left - 24.0_f32).max(0.0) + extra * progress,
         right: (right - 24.0_f32).max(0.0),
         top: (content_top(width) + 6.0 - 20.0).max(0.0),
         bottom: 0.0,
@@ -552,12 +562,36 @@ mod tests {
     }
 
     #[test]
-    fn reader_preview_grows_when_the_sidebar_collapses() {
-        let open = reader_insets(1360.0, 1.0);
-        let closed = reader_insets(1360.0, 0.0);
+    fn default_reader_insets_keep_the_original_layout_at_each_breakpoint() {
+        for (width, closed_left, open_left, right) in [
+            (800.0, 0.0, 180.0, 0.0),
+            (900.0, 0.0, 214.0, 0.0),
+            (1360.0, 12.0, 256.0, 12.0),
+        ] {
+            let default = effective_sidebar_width(width, None);
+            for (progress, left) in [(0.0, closed_left), (1.0, open_left)] {
+                let padding = reader_insets(width, progress, default);
+                assert_eq!((padding.left, padding.right), (left, right));
+            }
+        }
+    }
 
-        assert!(closed.left < open.left);
-        assert_eq!(closed.right, open.right);
+    #[test]
+    fn extra_sidebar_width_only_affects_the_animated_left_inset() {
+        let width = 720.0;
+        let default = sidebar_width(width);
+        // At 1/64 the original left inset still floors to zero on this window.
+        for progress in [0.0, 1.0 / 64.0, 0.5, 1.0] {
+            let original = reader_insets(width, progress, default);
+            let wider = reader_insets(width, progress, default + 64.0);
+            assert_eq!(
+                wider,
+                Padding {
+                    left: original.left + 64.0 * progress,
+                    ..original
+                }
+            );
+        }
     }
 
     #[test]
@@ -605,6 +639,25 @@ mod tests {
             let after = sidebar_width(width + 0.1);
 
             assert!((after - before).abs() < 0.1, "{width}: {before} -> {after}");
+        }
+    }
+
+    #[test]
+    fn preferred_sidebar_width_is_clamped_for_the_current_window() {
+        for width in [640.0, 900.0, 1360.0] {
+            let default = sidebar_width(width);
+            assert_eq!(effective_sidebar_width(width, None), default);
+            assert_eq!(effective_sidebar_width(width, Some(10.0)), default);
+            assert_eq!(effective_sidebar_width(width, Some(250.0)), 250.0);
+            assert_eq!(effective_sidebar_width(width, Some(700.0)), width * 0.45);
+        }
+    }
+
+    #[test]
+    fn tiny_windows_limit_even_the_default_sidebar_width() {
+        for preferred in [None, Some(300.0)] {
+            assert_eq!(effective_sidebar_width(200.0, preferred), 90.0);
+            assert_eq!(effective_sidebar_width(0.0, preferred), 0.0);
         }
     }
 

@@ -18,6 +18,7 @@ use crate::engine::{self, DocInfo, Engine, JobKind, Target, print};
 use crate::motion::{Motion, Tween};
 use crate::trace;
 use crate::ui::order::{EditHistory, EditState, PageOrder};
+use crate::ui::sidebar_resize::Resize;
 use crate::ui::theme::{self, Palette};
 use crate::ui::viewer::{Fit, Interaction, PageSnapshot, Viewer};
 use crate::ui::{self, dialog, file_drop, icon, organizer, sidebar};
@@ -173,6 +174,7 @@ pub enum Message {
     SidebarPagesScrolled(f32),
     SidebarWheel(f32),
     SidebarStopWheel,
+    SidebarResize(Resize),
     GridSize(f32),
     DragWindow,
     WindowSize(Size),
@@ -477,6 +479,10 @@ pub struct App {
     pub organizer: organizer::State,
     pub sidebar: sidebar::State,
     reader_sidebar_open: bool,
+    /// Session preference in logical pixels; a smaller window only limits its display.
+    preferred_sidebar_width: Option<f32>,
+    /// Uncommitted width while the pointer is down. Escape discards only this value.
+    sidebar_width_preview: Option<f32>,
     pub palette: Palette,
     pub motion: Motion,
     pub immersive: bool,
@@ -576,6 +582,8 @@ impl App {
             organizer: organizer::State::default(),
             sidebar: sidebar::State::default(),
             reader_sidebar_open: true,
+            preferred_sidebar_width: None,
+            sidebar_width_preview: None,
             palette: if options.light || crate::preferences::load_light() {
                 Palette::LIGHT
             } else {
@@ -644,7 +652,7 @@ impl App {
         app.motion.sidebar = crate::motion::Spring::new(if app.sidebar.open { 1.0 } else { 0.0 });
 
         let window_size = app.options.window_size.unwrap_or(WINDOW);
-        let view = ui::page_view_size(window_size, app.motion.sidebar.value);
+        let view = ui::page_view_size(&app, window_size);
 
         app.viewer.set_viewport(view);
         app.sidebar.height =
@@ -1251,7 +1259,7 @@ impl App {
             ViewMode::Reader => self.viewer.set_viewport(if self.immersive {
                 size
             } else {
-                ui::page_view_size(size, self.motion.sidebar.value)
+                ui::page_view_size(self, size)
             }),
             ViewMode::Organizer => self.organizer.set_size(
                 Size::new(
@@ -1474,14 +1482,59 @@ impl App {
         };
     }
 
+    pub(crate) fn sidebar_width(&self, window_width: f32) -> f32 {
+        theme::effective_sidebar_width(
+            window_width,
+            self.sidebar_width_preview.or(self.preferred_sidebar_width),
+        )
+    }
+
+    pub(crate) fn can_resize_sidebar(&self) -> bool {
+        self.sidebar.open
+            && !self.motion.sidebar.is_active()
+            && !self.immersive
+            && !self.more_open
+            && self.dialog.is_none()
+            && self.opening.is_none()
+    }
+
+    fn resize_sidebar(&mut self, resize: Resize) {
+        let window = self.window_size.width;
+        match resize {
+            Resize::Begin if self.can_resize_sidebar() => {
+                self.view_transition = None;
+                self.sidebar_width_preview = Some(self.sidebar_width(window));
+            }
+            Resize::Preview(width) if self.sidebar_width_preview.is_some() => {
+                self.sidebar_width_preview =
+                    Some(theme::effective_sidebar_width(window, Some(width)));
+            }
+            Resize::Finish(width) if self.sidebar_width_preview.take().is_some() => {
+                let width = theme::effective_sidebar_width(window, Some(width));
+                // A click without a resize must not replace a preference temporarily
+                // clamped by a smaller window, nor freeze the responsive default.
+                if width != self.sidebar_width(window) {
+                    self.preferred_sidebar_width = Some(width);
+                }
+            }
+            Resize::Cancel => self.sidebar_width_preview = None,
+            _ => {}
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        if matches!(message, Message::Animate(_)) {
+        // Pointer samples change only layout. The viewer reports its new viewport
+        // on redraw, which is when rendering work needs to be synchronized.
+        if matches!(message, Message::Animate(_) | Message::SidebarResize(_)) {
             return self.handle(message);
         }
 
         let page_before = self.viewer.current_page();
         let produced = self.drain();
         let task = self.handle(message);
+        if self.sidebar_width_preview.is_some() && !self.can_resize_sidebar() {
+            self.sidebar_width_preview = None;
+        }
 
         self.sync();
 
@@ -1723,6 +1776,7 @@ impl App {
                     self.commit_edit(next);
                 }
             }
+            Message::SidebarResize(resize) => self.resize_sidebar(resize),
             Message::SidebarStopWheel => self.sidebar.stop_scroll(),
             Message::SidebarWheel(delta) => {
                 self.sidebar
@@ -2324,6 +2378,9 @@ impl App {
             }
             Message::FindStep(direction) => self.viewer.step_match(direction),
             Message::Escape => {
+                if self.sidebar_width_preview.take().is_some() {
+                    return Task::none();
+                }
                 if self.dialog.is_some() {
                     return self.handle(Message::DialogClose);
                 }
@@ -3922,7 +3979,7 @@ mod tests {
             app.viewer.set_viewport(if immersive {
                 Size::new(1360.0, 870.0)
             } else {
-                ui::page_view_size(Size::new(1360.0, 870.0), 0.0)
+                ui::page_view_size(&app, Size::new(1360.0, 870.0))
             });
             app.organizer.set_size(
                 Size::new(1360.0, 768.0),
@@ -4401,10 +4458,7 @@ mod tests {
         });
 
         // There is no window, so no layout: the view is the size assumed.
-        assert_eq!(
-            app.viewer.viewport(),
-            ui::page_view_size(WINDOW, app.motion.sidebar.value)
-        );
+        assert_eq!(app.viewer.viewport(), ui::page_view_size(&app, WINDOW));
         assert!(app.opening.is_some());
 
         settle(&mut app, |app| {
@@ -4416,6 +4470,48 @@ mod tests {
         assert_eq!(app.viewer.current_page(), 1);
         assert_eq!(app.page_input, "2");
         assert_eq!(app.sidebar.tab, sidebar::Tab::Pages);
+    }
+
+    #[test]
+    fn sidebar_preference_survives_window_clamps_tabs_and_reopening() {
+        let (mut app, _) = App::boot(Options::default());
+        let wide = Size::new(1360.0, 870.0);
+        let narrow = Size::new(560.0, 500.0);
+        let _ = app.update(Message::WindowSize(wide));
+        let _ = app.update(Message::SidebarResize(Resize::Begin));
+        let _ = app.update(Message::SidebarResize(Resize::Finish(480.0)));
+        let _ = app.update(Message::WindowSize(narrow));
+        assert_eq!(app.sidebar_width(narrow.width), 252.0);
+        // A click at the temporary limit is not a new preference.
+        let _ = app.update(Message::SidebarResize(Resize::Begin));
+        let _ = app.update(Message::SidebarResize(Resize::Finish(252.0)));
+        let _ = app.update(Message::ShowTab(sidebar::Tab::Outline));
+        let _ = app.update(Message::ToggleSidebar);
+        let _ = app.update(Message::WindowSize(wide));
+        let _ = app.update(Message::ToggleSidebar);
+        assert_eq!(app.sidebar_width(wide.width), 480.0);
+    }
+
+    #[test]
+    fn cancelling_a_sidebar_drag_restores_width_and_ignores_late_releases() {
+        let (mut app, _) = App::boot(Options::default());
+        let width = app.window_size.width;
+        let original = app.sidebar_width(width);
+        app.find.open = true;
+        for cancel in [
+            Message::Escape,
+            Message::SidebarResize(Resize::Cancel),
+            Message::ShowSettings,
+        ] {
+            let _ = app.update(Message::SidebarResize(Resize::Begin));
+            let _ = app.update(Message::SidebarResize(Resize::Preview(original + 60.0)));
+            assert_eq!(app.sidebar_width(width), original + 60.0);
+            let _ = app.update(cancel);
+            let _ = app.update(Message::SidebarResize(Resize::Finish(original + 60.0)));
+            assert_eq!(app.sidebar_width(width), original);
+            assert!(app.find.open);
+        }
+        assert!(!app.can_resize_sidebar());
     }
 
     #[test]

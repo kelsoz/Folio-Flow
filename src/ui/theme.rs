@@ -35,8 +35,12 @@ pub fn chrome_height(_width: f32) -> f32 {
     CHROME_HEIGHT
 }
 
-pub fn content_top(_width: f32) -> f32 {
-    EDGE + CHROME_HEIGHT + 28.0
+pub fn title_bottom(width: f32) -> f32 {
+    edge(width) + chrome_height(width)
+}
+
+pub fn content_top(width: f32) -> f32 {
+    title_bottom(width) + 28.0
 }
 
 fn smooth_range(width: f32, start: f32, end: f32) -> f32 {

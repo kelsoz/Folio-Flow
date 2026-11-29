@@ -356,24 +356,28 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                 );
         }
         Kind::Leave => {
-            content = content
-                .push(note("文档有未保存的页面编辑。", p))
-                .push(rule(p))
-                .push(
-                    row![
-                        secondary("取消", Message::DialogClose),
-                        space().width(Fill),
-                        secondary(
-                            "不保存",
-                            Message::LeaveChoice(crate::app::LeaveChoice::Discard)
-                        ),
-                        primary(
-                            "保存并继续",
-                            Message::LeaveChoice(crate::app::LeaveChoice::Save)
-                        )
-                    ]
-                    .spacing(8),
+            let message = app
+                .leave_document_path()
+                .and_then(|path| path.file_name())
+                .map_or_else(
+                    || "这份文档有未保存的页面编辑。".to_owned(),
+                    |name| format!("“{}”有未保存的页面编辑。", name.to_string_lossy()),
                 );
+            content = content.push(note(message, p)).push(rule(p)).push(
+                row![
+                    secondary("取消", Message::DialogClose),
+                    space().width(Fill),
+                    secondary(
+                        "不保存",
+                        Message::LeaveChoice(crate::app::LeaveChoice::Discard)
+                    ),
+                    primary(
+                        "保存并继续",
+                        Message::LeaveChoice(crate::app::LeaveChoice::Save)
+                    )
+                ]
+                .spacing(8),
+            );
         }
         Kind::Export | Kind::Compress => {
             if state.kind == Kind::Export {
@@ -761,6 +765,24 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
             let _ = app.update(Message::Engine);
         }
+        // Exercise a real close prompt before checking the shared dialog layouts.
+        let id = app.active_tab_id().unwrap();
+        let clean = app.edits.clone();
+        let mut edited = clean.current().clone();
+        edited.rotate_slots(&[0], 1);
+        assert!(app.edits.commit(edited));
+        let _ = app.update(Message::CloseDocumentTab(id));
+        let size = iced::Size::new(560.0, 380.0);
+        let mut dialog =
+            iced_test::Simulator::with_size(iced::Settings::default(), size, view(&app, size));
+        let path = crate::engine::tests::fixture_path();
+        let filename = path.file_name().unwrap().to_string_lossy();
+        dialog
+            .find(format!("“{filename}”有未保存的页面编辑。"))
+            .unwrap();
+        drop(dialog);
+        let _ = app.update(Message::DialogClose);
+        app.edits = clean;
         let snapshots = std::env::var_os("FOLIO_DIALOG_SNAPSHOTS").is_some();
         for palette in [theme::Palette::DARK, theme::Palette::LIGHT] {
             app.palette = palette;
@@ -811,7 +833,16 @@ mod tests {
                         _ => "取消",
                     })
                     .unwrap();
-                    let messages: Vec<_> = ui.into_messages().collect();
+                    let messages: Vec<_> = ui
+                        .into_messages()
+                        .map(|message| match message {
+                            Message::TabInput(tab, inner) => {
+                                assert_eq!(tab, id);
+                                *inner
+                            }
+                            other => other,
+                        })
+                        .collect();
                     assert!(messages.iter().any(|message| if variant == 7 {
                         matches!(message, Message::OpenProject(true))
                     } else {

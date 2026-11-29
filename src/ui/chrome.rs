@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use iced::widget::{
-    button, container, mouse_area, row, scrollable, slider, space, text, text_input, tooltip,
+    button, container, mouse_area, responsive, row, scrollable, slider, space, text, text_input,
+    tooltip,
 };
 use iced::{Border, Center, Color, Element, Fill, Length, Padding, mouse};
 
@@ -28,10 +29,26 @@ const TOOL_GAP: f32 = 2.0;
 const DIVIDER_WIDTH: f32 = 1.0;
 const CAPSULE_PADDING_X: f32 = 10.0;
 const CAPSULE_PADDING_Y: f32 = 6.0;
-const COMPACT_GAP: f32 = 10.0;
+const MIN_DRAG_GAP: f32 = 18.0;
+const NARROW_WIDTH: f32 = 850.0;
+
+/// Left edge of the filename trigger, shared with its anchored document menu.
+pub(super) fn documents_left(width: f32) -> f32 {
+    theme::edge(width) + CAPSULE_PADDING_X + TOOL_SIZE + TOOL_GAP
+}
+
+fn file_width(width: f32) -> f32 {
+    if width < NARROW_WIDTH {
+        // Keep the page field outside the scroller; put history after the reading tools.
+        (width * 0.38).clamp(206.0, 270.0)
+    } else {
+        FILE_WIDTH
+    }
+}
 
 fn compact_read_width(width: f32) -> f32 {
-    (width - theme::edge(width) * 2.0 - WINDOW_WIDTH - COMPACT_GAP).clamp(1.0, READ_WIDTH)
+    (width - 2.0 * (theme::edge(width) + MIN_DRAG_GAP) - file_width(width) - WINDOW_WIDTH)
+        .clamp(1.0, READ_WIDTH)
 }
 
 fn read_tools_content_width(app: &App) -> f32 {
@@ -53,9 +70,13 @@ fn read_tools_content_width(app: &App) -> f32 {
 }
 
 fn compact_capsule_width(app: &App, width: f32) -> f32 {
-    let content_width =
-        read_tools_content_width(app) + TOOL_SIZE + TOOL_GAP + CAPSULE_PADDING_X * 2.0;
-    content_width.min(compact_read_width(width)).max(1.0)
+    let history = if width < NARROW_WIDTH {
+        2.0 * TOOL_SIZE + DIVIDER_WIDTH + 3.0 * TOOL_GAP
+    } else {
+        0.0
+    };
+    (read_tools_content_width(app) + history + CAPSULE_PADDING_X * 2.0)
+        .min(compact_read_width(width))
 }
 
 pub fn view(app: &App, width: f32) -> Element<'_, Message> {
@@ -63,23 +84,38 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
     let height = theme::chrome_height(width);
     let palette = app.palette;
 
+    let active = app.active_tab_id();
+    let file = capsule(file_capsule(app, width), file_width(width), height, palette);
+    let reading = read_tools(app);
     let content: Element<'_, Message> = if width < FULL_WIDTH {
         let read_width = compact_capsule_width(app, width);
-        let inner_height = (height - CAPSULE_PADDING_Y * 2.0).max(1.0);
-        let tools = container(read_tools(app, true))
-            .width((read_width - CAPSULE_PADDING_X * 2.0).max(1.0))
-            .height(inner_height)
-            .align_y(Center);
-        let scroll = scrollable(tools)
+        let inner_height = height - CAPSULE_PADDING_Y * 2.0;
+        let reading = if width < NARROW_WIDTH {
+            row![reading, divider(palette), history_tools(app)]
+                .spacing(TOOL_GAP)
+                .align_y(Center)
+                .into()
+        } else {
+            reading
+        };
+        // Give the content its intrinsic width so the rail can reach the final tool.
+        let scroll = scrollable(container(reading).height(inner_height).align_y(Center))
             .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::hidden(),
+                scrollable::Scrollbar::new().width(3).scroller_width(3),
             ))
             .width(Fill)
             .height(inner_height)
-            .style(move |_, status| capsule_scroller(palette, status));
+            .style(move |_, status| theme::scroller(palette, status));
 
         row![
-            capsule(scroll, read_width, height, palette),
+            file,
+            drag_space(Fill, height),
+            capsule(
+                super::document_tabs::scope(active, scroll.into()),
+                read_width,
+                height,
+                palette
+            ),
             drag_space(Fill, height),
             capsule(window_controls(app), WINDOW_WIDTH, height, palette),
         ]
@@ -92,9 +128,14 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
             ACTION_WIDTH
         };
         row![
-            capsule(file_capsule(app), FILE_WIDTH, height, palette),
+            file,
             drag_space(Fill, height),
-            capsule(read_tools(app, false), Length::Shrink, height, palette),
+            capsule(
+                super::document_tabs::scope(active, reading),
+                Length::Shrink,
+                height,
+                palette
+            ),
             drag_space(Fill, height),
             capsule(
                 action_capsule(app, width >= 1560.0),
@@ -145,54 +186,13 @@ fn drag_space(width: impl Into<Length>, height: f32) -> Element<'static, Message
         .into()
 }
 
-fn capsule_scroller(palette: Palette, status: scrollable::Status) -> scrollable::Style {
-    let base = theme::scroller(palette, status);
-    let mut rail = base.horizontal_rail;
-    rail.background = None;
-    rail.scroller.background = Color::TRANSPARENT.into();
-
-    scrollable::Style {
-        container: container::Style::default(),
-        vertical_rail: rail,
-        horizontal_rail: rail,
-        gap: None,
-        auto_scroll: base.auto_scroll,
-    }
-}
-
-fn file_capsule(app: &App) -> Element<'_, Message> {
+fn file_capsule(app: &App, width: f32) -> Element<'_, Message> {
     let palette = app.palette;
     let doc = app.viewer.document();
-    let title: Element<'_, Message> = match (doc, &app.opening) {
-        (_, Some(path)) => text(format!(
-            "正在打开 {}…",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        ))
-        .size(theme::TEXT)
-        .color(palette.muted)
-        .wrapping(text::Wrapping::None)
-        .into(),
-        (Some(doc), None) => text(format!(
-            "{}{}",
-            if app.edits.dirty() { "● " } else { "" },
-            doc.path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| doc.title.clone()),
-        ))
-        .size(theme::TEXT)
-        .font(super::strong())
-        .color(palette.text)
-        .wrapping(text::Wrapping::None)
-        .into(),
-        (None, None) => text("打开 PDF")
-            .size(theme::TEXT)
-            .font(super::strong())
-            .color(palette.muted)
-            .into(),
-    };
-
-    let editable = doc.is_some() && app.opening.is_none() && !app.document_busy();
+    // Preserve the original elastic filename slot even as the page count gains digits.
+    let title = responsive(move |size| super::document_tabs::trigger(app, size.width))
+        .width(Fill)
+        .height(TOOL_SIZE);
     let pages = row![
         text_input("", &app.page_input)
             .on_input_maybe(doc.is_some().then_some(Message::PageInput))
@@ -209,7 +209,7 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
     .spacing(4)
     .align_y(Center);
 
-    row![
+    let mut file = row![
         tool(
             app,
             ToolbarControl::Open,
@@ -218,9 +218,26 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
             Some(Message::ToggleMore),
             app.more_open,
         ),
-        container(title).width(Fill).clip(true),
-        container(pages).padding([0, 6]),
-        divider(palette),
+        title,
+        super::document_tabs::scope(app.active_tab_id(), container(pages).padding([0, 6]).into()),
+    ]
+    .spacing(TOOL_GAP)
+    .align_y(Center)
+    .width(Fill);
+    if width >= NARROW_WIDTH {
+        file = file
+            .push(divider(palette))
+            .push(super::document_tabs::scope(
+                app.active_tab_id(),
+                history_tools(app),
+            ));
+    }
+    file.into()
+}
+
+fn history_tools(app: &App) -> Element<'_, Message> {
+    let editable = app.viewer.document().is_some() && app.opening.is_none() && !app.document_busy();
+    row![
         tool(
             app,
             ToolbarControl::Undo,
@@ -238,13 +255,12 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
             false,
         ),
     ]
-    .spacing(2)
+    .spacing(TOOL_GAP)
     .align_y(Center)
-    .width(Fill)
     .into()
 }
 
-fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
+fn read_tools(app: &App) -> Element<'_, Message> {
     let palette = app.palette;
     let doc = app.viewer.document();
     let when_open = |message: Message| doc.is_some().then_some(message);
@@ -398,21 +414,6 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
             false,
         ));
 
-    if compact {
-        tools = row![
-            tool(
-                app,
-                ToolbarControl::Open,
-                Icon::Open,
-                "文件菜单",
-                Some(Message::ToggleMore),
-                app.more_open
-            ),
-            tools
-        ]
-        .spacing(2)
-        .align_y(Center);
-    }
     tools.width(Length::Shrink).into()
 }
 
@@ -421,7 +422,7 @@ fn action_capsule(app: &App, wide: bool) -> Element<'_, Message> {
     let doc = app.viewer.document();
     let when_open = |message: Message| doc.is_some().then_some(message);
 
-    row![
+    let actions = row![
         operation(
             app,
             ToolbarControl::Search,
@@ -455,6 +456,11 @@ fn action_capsule(app: &App, wide: bool) -> Element<'_, Message> {
             when_open(Message::Export),
             wide,
         ),
+    ]
+    .spacing(TOOL_GAP)
+    .align_y(Center);
+    row![
+        super::document_tabs::scope(app.active_tab_id(), actions.into()),
         space().width(Fill),
         tool(
             app,
@@ -845,20 +851,94 @@ mod tests {
 
         for width in [560.0, 850.0, 1100.0, 1279.0] {
             let read_width = compact_capsule_width(&app, width);
-            let total = theme::edge(width) * 2.0 + read_width + COMPACT_GAP + WINDOW_WIDTH;
+            let total = theme::edge(width) * 2.0
+                + file_width(width)
+                + read_width
+                + MIN_DRAG_GAP * 2.0
+                + WINDOW_WIDTH;
 
             assert!(read_width > 0.0);
             assert!(read_width <= READ_WIDTH);
             assert!(total <= width, "{total} > {width}");
         }
 
-        let content_width =
-            read_tools_content_width(&app) + TOOL_SIZE + TOOL_GAP + CAPSULE_PADDING_X * 2.0;
+        let content_width = read_tools_content_width(&app) + CAPSULE_PADDING_X * 2.0;
         assert_eq!(compact_capsule_width(&app, 1279.0), content_width);
         assert_eq!(
             compact_capsule_width(&app, 560.0),
             compact_read_width(560.0)
         );
+    }
+
+    #[test]
+    fn filename_file_menu_page_field_and_blank_drag_fit_one_row_at_every_width() {
+        use crate::engine::{DocInfo, PageSize};
+        let (mut app, _) = App::boot(crate::app::Options::default());
+        app.viewer.set_document(std::sync::Arc::new(DocInfo {
+            id: 1,
+            path: "report.pdf".into(),
+            title: "Report".into(),
+            outline: vec![],
+            pages: vec![
+                PageSize {
+                    width: 612.0,
+                    height: 792.0
+                };
+                10
+            ],
+        }));
+        for width in [560.0, 720.0, 850.0, 1000.0, 1279.0, 1280.0, 1360.0, 1560.0] {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                Size::new(width, theme::title_bottom(width)),
+                view(&app, width),
+            );
+            let y = theme::edge(width) + theme::chrome_height(width) / 2.0;
+            assert_eq!(documents_left(width), 62.0);
+            let page = ui.find("/ 10").unwrap().visible_bounds().unwrap();
+            for x in [
+                documents_left(width) - TOOL_GAP - TOOL_SIZE / 2.0,
+                documents_left(width) + 8.0,
+                page.x - 17.0,
+            ] {
+                ui.point_at(Point::new(x, y));
+                ui.simulate(iced_test::simulator::click());
+            }
+            ui.typewrite("2");
+            ui.tap_key(iced::keyboard::key::Named::Enter);
+            ui.point_at(Point::new(
+                theme::edge(width) + file_width(width) + MIN_DRAG_GAP / 2.0,
+                y,
+            ));
+            ui.simulate(iced_test::simulator::click());
+            let messages = ui.into_messages().collect::<Vec<_>>();
+            assert!(
+                messages.iter().any(|m| matches!(m, Message::ToggleMore)),
+                "{width}: {messages:?}"
+            );
+            assert!(
+                messages
+                    .iter()
+                    .any(|m| matches!(m, Message::ToggleDocuments)),
+                "{width}: {messages:?}"
+            );
+            assert!(
+                messages.iter().any(|m| matches!(m, Message::PageInput(_))),
+                "{width}: {messages:?}"
+            );
+            assert!(
+                messages.iter().any(|m| matches!(m, Message::PageSubmit)),
+                "{width}: {messages:?}"
+            );
+            assert_eq!(
+                messages
+                    .iter()
+                    .filter(|m| matches!(m, Message::DragWindow))
+                    .count(),
+                1,
+                "{width}: {messages:?}"
+            );
+        }
     }
 
     #[test]

@@ -20,7 +20,7 @@ use engine::{Engine, Event};
 const USAGE: &str = r#"Folio Flow — 快速 PDF 阅读与页面编辑工具
 
 用法：
-  "Folio Flow.exe" [文件]                              打开阅读器
+  "Folio Flow.exe" [文件.pdf ...]                      在同一窗口的标签中打开
   "Folio Flow.exe" --export-markdown <输入.pdf> <输出.md> 无窗口导出 Markdown
 
 选项：
@@ -86,7 +86,8 @@ fn main() -> iced::Result {
             "--scroll-test" => {
                 options.scroll_test = args.next().and_then(|value| value.parse().ok());
             }
-            _ => options.file = Some(PathBuf::from(arg)),
+            _ if options.file.is_none() => options.file = Some(PathBuf::from(arg)),
+            _ => options.additional_files.push(PathBuf::from(arg)),
         }
     }
 

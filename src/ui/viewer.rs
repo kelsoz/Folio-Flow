@@ -133,6 +133,8 @@ pub struct Viewer {
     page_scroll: Option<PageScroll>,
     viewport: Size,
     scale_factor: f32,
+    /// Ignore in-flight cache fills while this tab is in the background.
+    parked: bool,
     tiles: LruCache<TileKey, Tile>,
     tile_bytes: usize,
     /// Rendered scales kept stretched until tiles at the current scale arrive.
@@ -176,6 +178,7 @@ impl Default for Viewer {
             page_scroll: None,
             viewport: Size::ZERO,
             scale_factor: 1.0,
+            parked: false,
             tiles: LruCache::unbounded(),
             tile_bytes: 0,
             stale_scales: Vec::new(),
@@ -199,19 +202,33 @@ impl Viewer {
         self.doc.as_ref()
     }
 
+    /// Release rebuildable data without losing the reader's place, selection or search.
+    /// The next foreground `wanted` or `wanted_thumbnails` request resumes cache fills.
+    pub fn park(&mut self) {
+        self.parked = true;
+        self.stop_scroll();
+        self.clear_render_caches();
+    }
+
+    fn clear_render_caches(&mut self) {
+        self.tiles.clear();
+        self.tile_bytes = 0;
+        self.stale_scales.clear();
+        self.fallback_bytes = 0;
+        self.thumbnails.clear();
+        self.texts.clear();
+        self.missing = 0;
+        self.needed = 0;
+    }
+
     pub fn set_document(&mut self, doc: Arc<DocInfo>) {
         self.page_scroll = None;
         self.wheel = None;
         self.doc = Some(doc);
         self.rebuild_layout();
         self.reading_page = None;
-        self.tiles.clear();
-        self.tile_bytes = 0;
+        self.clear_render_caches();
         self.received = 0;
-        self.stale_scales.clear();
-        self.fallback_bytes = 0;
-        self.thumbnails.clear();
-        self.texts.clear();
         self.selection = None;
         self.clear_matches();
         self.scroll_x = 0.0;
@@ -960,6 +977,7 @@ impl Viewer {
     /// tiles nearest the centre, then text, then a screenful of prefetch in
     /// the direction of travel.
     pub fn wanted(&mut self, sidebar_thumbnails: Range<u32>) -> Wanted {
+        self.parked = false;
         let mut wanted = Wanted {
             received: self.received,
             ..Wanted::default()
@@ -1101,6 +1119,7 @@ impl Viewer {
 
     /// Thumbnails missing for a view that does not lay out Reader pages.
     pub fn wanted_thumbnails(&mut self, pages: &[u32]) -> Wanted {
+        self.parked = false;
         let mut wanted = Wanted {
             received: self.received,
             ..Wanted::default()
@@ -1137,7 +1156,12 @@ impl Viewer {
     }
 
     pub fn insert_tile(&mut self, key: TileKey, bitmap: Bitmap) {
+        // Even a discarded in-flight tile is no longer on its way. Acknowledge
+        // it so the worker will render it again when the tab is shown.
         self.received += 1;
+        if self.parked {
+            return;
+        }
 
         let bytes = bitmap.rgba.len();
         let handle = image::Handle::from_rgba(bitmap.width, bitmap.height, bitmap.rgba);
@@ -1178,6 +1202,9 @@ impl Viewer {
     }
 
     pub fn insert_thumbnail(&mut self, page: u32, bitmap: Bitmap) {
+        if self.parked {
+            return;
+        }
         self.thumbnails.put(
             page,
             image::Handle::from_rgba(bitmap.width, bitmap.height, bitmap.rgba),
@@ -1243,7 +1270,9 @@ impl Viewer {
     }
 
     pub fn insert_text(&mut self, page: u32, text: Arc<PageText>) {
-        self.texts.put(page, text);
+        if !self.parked {
+            self.texts.put(page, text);
+        }
     }
 
     // --- Selection --------------------------------------------------------
@@ -2564,6 +2593,79 @@ pub(crate) mod tests {
             assert_eq!(pixels[0], source as u8 * 40);
         }
         assert_eq!(viewer.wanted_thumbnails(&[0, 1, 2]).thumbnails, [0]);
+    }
+
+    fn pixel() -> Bitmap {
+        Bitmap {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+        }
+    }
+
+    #[test]
+    fn parked_reader_retains_state_and_requests_dropped_content_again() {
+        let mut viewer = viewer(12);
+        viewer.set_double_page(true);
+        viewer.zoom_to(1.8, None);
+        viewer.go_to(6, Some(100.0));
+        viewer.begin_search();
+        viewer.add_matches(vec![found(6, 0, 200.0)]);
+        viewer.select_all();
+        let doc = Arc::clone(viewer.document().unwrap());
+        let position = viewer.reading_position();
+        let selection = viewer.selection().unwrap();
+        let key = viewer.wanted(0..1).tiles[0];
+        viewer.insert_tile(key, pixel());
+        viewer.insert_thumbnail(0, pixel());
+        viewer.insert_text(key.page, hello());
+        let before = viewer.wanted(0..1);
+        assert!(!before.tiles.contains(&key));
+        assert!(!before.texts.contains(&key.page));
+        assert!(!before.thumbnails.contains(&0));
+
+        viewer.wheel_by(0.0, 100.0);
+        assert!(viewer.scrolling());
+        viewer.park();
+        // These completions were already in flight at the time of the switch.
+        viewer.insert_tile(key, pixel());
+        viewer.insert_thumbnail(0, pixel());
+        viewer.insert_text(key.page, hello());
+        assert!(viewer.tiles.is_empty() && viewer.texts.is_empty() && viewer.thumbnails.is_empty());
+        assert_eq!(viewer.tile_bytes, 0);
+        assert!(!viewer.scrolling());
+        assert!(Arc::ptr_eq(viewer.document().unwrap(), &doc));
+        assert_eq!(viewer.reading_position(), position);
+        assert_eq!(viewer.selection().unwrap(), selection);
+        assert_eq!((viewer.match_count(), viewer.current_match()), (1, Some(1)));
+
+        let resumed = viewer.wanted(0..1);
+        assert_eq!(resumed.received, 2);
+        assert!(resumed.tiles.contains(&key));
+        assert!(resumed.texts.contains(&key.page));
+        assert!(resumed.thumbnails.contains(&0));
+        viewer.insert_tile(key, pixel());
+        viewer.insert_text(key.page, hello());
+        viewer.insert_thumbnail(0, pixel());
+        let filled = viewer.wanted(0..1);
+        assert_eq!(filled.received, 3);
+        assert!(!filled.tiles.contains(&key));
+        assert!(!filled.texts.contains(&key.page));
+        assert!(!filled.thumbnails.contains(&0));
+    }
+
+    #[test]
+    fn parked_organizer_can_resume_with_only_a_thumbnail_request() {
+        let mut viewer = viewer(12);
+        viewer.animate_to_page(9);
+        assert!(viewer.scrolling());
+        let position = viewer.reading_position();
+        viewer.park();
+        assert!(!viewer.scrolling());
+        assert_eq!(viewer.reading_position(), position);
+        assert_eq!(viewer.wanted_thumbnails(&[9]).thumbnails, [9]);
+        viewer.insert_thumbnail(9, pixel());
+        assert!(viewer.wanted_thumbnails(&[9]).thumbnails.is_empty());
     }
 
     #[test]

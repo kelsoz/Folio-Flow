@@ -2,6 +2,7 @@
 
 pub mod chrome;
 pub mod dialog;
+pub(crate) mod document_tabs;
 pub mod file_drop;
 pub mod icon;
 pub mod order;
@@ -18,8 +19,8 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Tree, Widget};
 use iced::widget::{
-    button, column, container, mouse_area, progress_bar, responsive, row, space, stack, text,
-    text_input, tooltip,
+    button, column, container, mouse_area, opaque, progress_bar, responsive, row, scrollable,
+    space, stack, text, text_input, tooltip,
 };
 use iced::{
     Center, Color, Element, Fill, Font, Length, Padding, Rectangle, Size, border, font, mouse,
@@ -191,7 +192,8 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     let sidebar_progress = app.motion.sidebar.value.clamp(0.0, 1.0);
     let width = app.sidebar_width(size.width);
     let edge = theme::edge(size.width);
-    if !app.immersive && (app.sidebar.open || sidebar_progress > 0.001) {
+    let has_document = app.viewer.document().is_some();
+    if has_document && !app.immersive && (app.sidebar.open || sidebar_progress > 0.001) {
         layers = layers.push(
             container(sidebar::view(app, width))
                 .width(width + edge)
@@ -208,7 +210,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
 
     // Keep the handle's widget state in a stable slot: a page transition or
     // veil can disappear underneath it between the press and the release.
-    let handle = app.can_resize_sidebar().then(|| {
+    let handle = (has_document && app.can_resize_sidebar()).then(|| {
         container(sidebar_resize::handle(palette, width))
             .height(Fill)
             .padding(Padding {
@@ -218,33 +220,19 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                 ..Padding::ZERO
             })
     });
-    let mut layers = stack![layers, handle];
+    let active = app.active_tab_id();
+    let document = document_tabs::scope(active, stack![layers, handle].into());
+    let mut layers = stack![document];
 
     if !app.immersive {
         layers = layers.push(chrome::view(app, size.width));
-    }
-
-    if app.more_open && !app.immersive {
-        layers =
-            layers.push(mouse_area(space().width(Fill).height(Fill)).on_press(Message::Escape));
-        layers = layers.push(
-            container(more_menu(app))
-                .width(Fill)
-                .height(Fill)
-                .align_x(iced::Left)
-                .padding(Padding {
-                    left: theme::EDGE,
-                    top: theme::EDGE + theme::CHROME_HEIGHT + 8.0,
-                    ..Padding::ZERO
-                }),
-        );
     }
 
     let find_progress = app.motion.find.value.clamp(0.0, 1.0);
     if !app.immersive && (app.find.open || find_progress > 0.001) && app.viewer.document().is_some()
     {
         layers = layers.push(
-            container(find_bar(app))
+            container(document_tabs::scope(active, find_bar(app)))
                 .width(Fill)
                 .height(Fill)
                 .align_right(Fill)
@@ -256,9 +244,44 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         );
     }
 
+    if app.external_drop.hovering
+        && app.external_drop.target.is_none()
+        && app
+            .external_drop
+            .path
+            .as_deref()
+            .is_some_and(file_drop::is_pdf)
+    {
+        let top = if app.immersive {
+            edge
+        } else if has_document || app.opening.is_some() {
+            theme::content_top(size.width)
+        } else {
+            theme::title_bottom(size.width) + 8.0
+        };
+        let cue = container(
+            row![
+                Icon::Open.view(15.0, palette.accent),
+                text("打开为独立文档")
+                    .size(theme::TEXT_SMALL)
+                    .color(palette.text)
+            ]
+            .spacing(8)
+            .align_y(Center),
+        )
+        .padding([8, 12])
+        .style(move |_| theme::popover(palette));
+        layers = layers.push(
+            container(cue)
+                .width(Fill)
+                .align_x(Center)
+                .padding(Padding::ZERO.top(top)),
+        );
+    }
+
     if let Some(toast) = &app.toast {
         layers = layers.push(
-            container(toast_view(palette, toast))
+            container(document_tabs::scope(active, toast_view(palette, toast)))
                 .width(Fill)
                 .height(Fill)
                 .align_x(Center)
@@ -267,8 +290,34 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         );
     }
 
+    if (app.more_open || app.documents_open) && !app.immersive {
+        let top = theme::title_bottom(size.width) + 4.0;
+        let (menu, left) = if app.documents_open {
+            (
+                document_tabs::menu(app, (size.height - top - edge).max(1.0)),
+                chrome::documents_left(size.width),
+            )
+        } else {
+            (more_menu(app, size.width), edge)
+        };
+        layers = layers.push(opaque(
+            mouse_area(space().width(Fill).height(Fill)).on_press(Message::DismissMenus),
+        ));
+        layers = layers.push(
+            container(document_tabs::scope(active, opaque(menu)))
+                .width(Fill)
+                .height(Fill)
+                .align_x(iced::Left)
+                .padding(Padding {
+                    left,
+                    top,
+                    right: edge,
+                    bottom: edge,
+                }),
+        );
+    }
     if app.dialog.is_some() {
-        layers = layers.push(dialog::view(app, size));
+        layers = layers.push(document_tabs::scope(active, dialog::view(app, size)));
     }
 
     layers.into()
@@ -306,7 +355,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for FrameMark {
     }
 }
 
-pub(crate) fn hint<'a>(palette: Palette, label: &'a str) -> Element<'a, Message> {
+pub(crate) fn hint<'a>(
+    palette: Palette,
+    label: impl iced::advanced::text::IntoFragment<'a>,
+) -> Element<'a, Message> {
     container(text(label).size(theme::TEXT_SMALL))
         .padding([5, 9])
         .style(move |_| theme::popover(palette))
@@ -341,7 +393,7 @@ pub(crate) fn tool<'a>(
     .into()
 }
 
-fn more_menu(app: &App) -> Element<'_, Message> {
+fn more_menu(app: &App, width: f32) -> Element<'_, Message> {
     let palette = app.palette;
     let ready = app.viewer.document().is_some() && !app.document_busy() && app.opening.is_none();
     let rule = || {
@@ -349,48 +401,55 @@ fn more_menu(app: &App) -> Element<'_, Message> {
             .width(Fill)
             .style(move |_| theme::rule(palette))
     };
-    container(
-        column![
-            menu_item(
-                "打开…",
-                "Ctrl+O",
-                (!app.document_busy()).then_some(Message::OpenDialog),
-                palette
-            ),
-            menu_item(
-                "保存",
-                "Ctrl+S",
-                (ready && app.edits.dirty()).then_some(Message::Save),
-                palette
-            ),
-            menu_item(
-                "另存为…",
-                "Ctrl+Shift+S",
-                ready.then_some(Message::SaveAs),
-                palette
-            ),
-            rule(),
-            menu_item("导出…", "Ctrl+E", ready.then_some(Message::Export), palette),
-            if app.window_size.width < 1280.0 {
-                menu_item("压缩 PDF…", "", ready.then_some(Message::Compact), palette)
-            } else {
-                space().height(0).into()
-            },
-            rule(),
-            menu_item("设置…", "", Some(Message::ShowSettings), palette),
-            menu_item(
-                "退出",
-                "",
-                Some(Message::WindowAction(crate::app::WindowAction::Close)),
-                palette
-            ),
-        ]
-        .spacing(3)
-        .width(220),
+    let items = column![
+        menu_item("打开…", "Ctrl+O", Some(Message::OpenDialog), palette),
+        menu_item(
+            "关闭当前文档",
+            "Ctrl+W",
+            app.active_tab_id().map(Message::CloseDocumentTab),
+            palette
+        ),
+        menu_item(
+            "保存",
+            "Ctrl+S",
+            (ready && app.edits.dirty()).then_some(Message::Save),
+            palette
+        ),
+        menu_item(
+            "另存为…",
+            "Ctrl+Shift+S",
+            ready.then_some(Message::SaveAs),
+            palette
+        ),
+        rule(),
+        menu_item("导出…", "Ctrl+E", ready.then_some(Message::Export), palette),
+        if width < 1280.0 {
+            menu_item("压缩 PDF…", "", ready.then_some(Message::Compact), palette)
+        } else {
+            space().height(0).into()
+        },
+        rule(),
+        menu_item("设置…", "", Some(Message::ShowSettings), palette),
+        menu_item(
+            "退出",
+            "",
+            Some(Message::WindowAction(crate::app::WindowAction::Close)),
+            palette
+        ),
+    ]
+    .spacing(3)
+    .width(Fill);
+    // Shrink to the items; the overlay's top and bottom padding cap taller menus.
+    opaque(
+        container(
+            scrollable(items)
+                .width(220)
+                .height(Length::Shrink)
+                .style(move |_, status| theme::scroller(palette, status)),
+        )
+        .padding(6)
+        .style(move |_| theme::popover(palette)),
     )
-    .padding(6)
-    .style(move |_| theme::popover(palette))
-    .into()
 }
 
 fn menu_item<'a>(
@@ -578,6 +637,76 @@ mod tests {
                 .any(|face| face.families.iter().any(|(name, _)| name == "PingFang SC"))
         );
         assert_eq!(font().family, font::Family::Name("PingFang SC"));
+    }
+
+    #[test]
+    fn minimum_window_file_menu_targets_only_the_active_tab() {
+        let (mut app, _) = App::boot(Options::default());
+        let size = Size::new(560.0, 380.0);
+        for has_tab in [false, true] {
+            if has_tab {
+                let _ = app.update(Message::OpenFiles(vec![
+                    crate::engine::tests::fixture_path(),
+                ]));
+            }
+            let active = app.active_tab_id();
+            assert_eq!(active.is_some(), has_tab);
+            app.more_open = false;
+            let mut ui =
+                iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+            ui.point_at(Point::new(theme::edge(size.width) + 25.0, 47.0));
+            ui.simulate(iced_test::simulator::click());
+            assert!(ui.into_messages().any(|m| match m {
+                Message::ToggleMore => true,
+                Message::TabInput(_, input) => matches!(*input, Message::ToggleMore),
+                _ => false,
+            }));
+            app.more_open = true;
+            let mut ui =
+                iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+            let exit = ui
+                .find("退出")
+                .unwrap()
+                .visible_bounds()
+                .expect("last item visible at minimum height");
+            assert!(exit.y + exit.height <= size.height - theme::edge(size.width));
+            ui.click("关闭当前文档").unwrap();
+            let targets: Vec<_> = ui.into_messages().filter_map(|m| match m {
+                Message::CloseDocumentTab(id) => Some(id),
+                Message::TabInput(id, input) if matches!(*input, Message::CloseDocumentTab(target) if target == id) => Some(id),
+                _ => None,
+            }).collect();
+            assert_eq!(targets, active.into_iter().collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn welcome_offers_open_and_a_contextual_pdf_drop_hint() {
+        let (mut app, _) = App::boot(Options::default());
+        let size = Size::new(560.0, 620.0);
+        app.external_drop.hovering = true;
+        for (path, target, show_hint) in [
+            ("guide.PDF", None, true),
+            (
+                "guide.pdf",
+                Some(file_drop::Target {
+                    zone: file_drop::Zone::Sidebar,
+                    slot: 1,
+                }),
+                false,
+            ),
+            ("diagram.png", None, false),
+        ] {
+            app.external_drop.path = Some(path.into());
+            app.external_drop.target = target;
+            let mut ui =
+                iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+            assert_eq!(ui.find("打开为独立文档").is_ok(), show_hint);
+            assert!(ui.find("尚未打开文档").is_ok());
+            assert!(ui.find("+").is_err(), "no separate tab strip");
+            ui.click("打开 PDF").expect("open is reachable");
+            assert!(ui.into_messages().any(|m| matches!(m, Message::OpenDialog)));
+        }
     }
 
     #[test]

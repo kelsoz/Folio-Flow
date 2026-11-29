@@ -28,6 +28,8 @@ use crate::web;
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     pub file: Option<PathBuf>,
+    /// Further positional PDFs join the same window in argument order.
+    pub additional_files: Vec<PathBuf>,
     pub light: bool,
     /// Development aid: once the first view has rendered, save it as a PNG
     /// and quit.
@@ -94,8 +96,8 @@ pub enum WindowAction {
 
 #[derive(Debug, Clone)]
 enum LeaveAction {
-    Open(PathBuf),
-    Close,
+    Tab(u64),
+    WindowTab(u64),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -181,7 +183,13 @@ pub enum Message {
     WindowAction(WindowAction),
     WindowMaximized(bool),
     OpenDialog,
-    Open(Option<PathBuf>),
+    OpenFiles(Vec<PathBuf>),
+    SelectDocumentTab(u64),
+    CloseDocumentTab(u64),
+    CycleTabs(bool),
+    TabInput(u64, Box<Message>),
+    /// An asynchronous picker result belongs to the tab and document generation that launched it.
+    TabResult(u64, u64, Box<Message>),
     ToggleSidebar,
     ShowTab(sidebar::Tab),
     ToggleOutline(usize),
@@ -221,6 +229,8 @@ pub enum Message {
         path: Option<PathBuf>,
     },
     ToggleMore,
+    ToggleDocuments,
+    DismissMenus,
     Export,
     Print,
     PrintOwner(isize),
@@ -462,15 +472,20 @@ impl Find {
     pub const FIELD: &'static str = "find";
 }
 
-pub struct App {
+#[cfg(test)]
+mod tab_tests;
+mod tabs;
+
+/// Everything which must stay with the PDF, even when it is not visible.
+pub struct DocumentSession {
+    id: u64,
+    /// Restore the originating reader if launching this tab fails.
+    opener: Option<u64>,
+    initial: Options,
+    destination: Option<PathBuf>,
     engine: Engine,
-    events: std::sync::mpsc::Receiver<engine::Event>,
-    /// Set by the engine when it adds to `events`; while it is set, a
-    /// [`Message::Engine`] is on its way.
-    pending: Arc<AtomicBool>,
     pub viewer: Viewer,
     pub view_mode: ViewMode,
-    pub(crate) window_size: Size,
     pub(crate) view_transition: Option<ui::transition::Transition>,
     pub order: PageOrder,
     pub edits: EditHistory,
@@ -479,24 +494,11 @@ pub struct App {
     pub organizer: organizer::State,
     pub sidebar: sidebar::State,
     reader_sidebar_open: bool,
-    /// Session preference in logical pixels; a smaller window only limits its display.
-    preferred_sidebar_width: Option<f32>,
-    /// Uncommitted width while the pointer is down. Escape discards only this value.
-    sidebar_width_preview: Option<f32>,
-    pub palette: Palette,
     pub motion: Motion,
-    pub immersive: bool,
-    pub toolbar_hover_control: Option<ToolbarControl>,
-    pub toolbar_hover_amount: Tween,
-    pub window_maximized: bool,
     pub page_input: String,
     pub find: Find,
     pub toast: Option<Toast>,
     pub opening: Option<PathBuf>,
-    pub more_open: bool,
-    pub remember_reading: bool,
-    reading_store: crate::reading::Store,
-    reading_path: Option<PathBuf>,
     reading_suppressed: bool,
     pub external_drop: file_drop::State,
     pub dialog: Option<dialog::State>,
@@ -504,8 +506,6 @@ pub struct App {
     dialog_serial: u64,
     estimate_revision: u64,
     document_busy: bool,
-    leave_action: Option<LeaveAction>,
-    leave_after_save: bool,
     pending_edit_previous: Option<EditHistory>,
     pending_edit_animation: Option<EditAnimation>,
     pending_edit_focus: Option<u32>,
@@ -514,6 +514,86 @@ pub struct App {
     sidebar_animating: bool,
     organizer_animating: bool,
     last_wanted: Option<(u64, engine::Wanted)>,
+}
+
+impl DocumentSession {
+    fn new(id: u64, engine: Engine) -> Self {
+        Self {
+            id,
+            opener: None,
+            initial: Options::default(),
+            destination: None,
+            engine,
+            viewer: Viewer::default(),
+            view_mode: ViewMode::Reader,
+            view_transition: None,
+            order: PageOrder::default(),
+            edits: EditHistory::default(),
+            viewer_order: PageOrder::default(),
+            organizer: organizer::State::default(),
+            sidebar: sidebar::State::default(),
+            reader_sidebar_open: true,
+            motion: Motion::default(),
+            page_input: String::new(),
+            find: Find::default(),
+            toast: None,
+            opening: None,
+            reading_suppressed: false,
+            external_drop: file_drop::State::default(),
+            dialog: None,
+            dialog_motion: Tween::new(0.0),
+            dialog_serial: 0,
+            estimate_revision: 0,
+            document_busy: false,
+            pending_edit_previous: None,
+            pending_edit_animation: None,
+            pending_edit_focus: None,
+            pending_edit_selection: Vec::new(),
+            edit_animation: None,
+            sidebar_animating: false,
+            organizer_animating: false,
+            last_wanted: None,
+        }
+    }
+}
+
+pub struct TabItem {
+    pub id: u64,
+    pub path: PathBuf,
+    pub dirty: bool,
+    pub loading: bool,
+    pub active: bool,
+}
+
+pub struct App {
+    workspace: Engine,
+    current: DocumentSession,
+    parked: std::collections::HashMap<u64, DocumentSession>,
+    tab_order: Vec<u64>,
+    next_tab: u64,
+    // Window exit is transactional: a later Cancel keeps all tabs open.
+    exit_approved: Option<Vec<u64>>,
+    events: std::sync::mpsc::Receiver<(u64, engine::Event)>,
+    /// Set by the engine when it adds to `events`; while it is set, a
+    /// [`Message::Engine`] is on its way.
+    pending: Arc<AtomicBool>,
+    pub(crate) window_size: Size,
+    /// Session preference in logical pixels; a smaller window only limits its display.
+    preferred_sidebar_width: Option<f32>,
+    /// Uncommitted width while the pointer is down. Escape discards only this value.
+    sidebar_width_preview: Option<f32>,
+    pub palette: Palette,
+    pub immersive: bool,
+    pub toolbar_hover_control: Option<ToolbarControl>,
+    pub toolbar_hover_amount: Tween,
+    pub window_maximized: bool,
+    pub more_open: bool,
+    pub documents_open: bool,
+    pub remember_reading: bool,
+    reading_store: crate::reading::Store,
+    reading_path: Option<PathBuf>,
+    leave_action: Option<LeaveAction>,
+    leave_after_save: bool,
     modifiers: keyboard::Modifiers,
     options: Options,
     /// Frames to wait before taking the requested screenshot.
@@ -521,6 +601,18 @@ pub struct App {
     scroll_test: Option<ScrollTest>,
     /// When the scroll test finished scrolling.
     resting_since: Option<Instant>,
+}
+
+impl std::ops::Deref for App {
+    type Target = DocumentSession;
+    fn deref(&self) -> &Self::Target {
+        &self.current
+    }
+}
+impl std::ops::DerefMut for App {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.current
+    }
 }
 
 /// The size the window opens at, in logical pixels.
@@ -556,11 +648,11 @@ impl App {
         let (waker, woken) = mpsc::unbounded();
         let pending = Arc::new(AtomicBool::new(false));
 
-        let engine = Engine::spawn({
+        let engine = Engine::workspace({
             let pending = pending.clone();
 
-            move |event| {
-                let _ = sender.send(event);
+            move |tab, event| {
+                let _ = sender.send((tab, event));
 
                 if !pending.swap(true, Ordering::AcqRel) {
                     let _ = waker.unbounded_send(());
@@ -569,19 +661,15 @@ impl App {
         });
 
         let mut app = Self {
-            engine,
+            current: DocumentSession::new(0, engine.for_tab(0)),
+            workspace: engine,
+            parked: Default::default(),
+            tab_order: vec![],
+            next_tab: 1,
+            exit_approved: None,
             events,
             pending,
-            viewer: Viewer::default(),
-            view_mode: ViewMode::Reader,
             window_size: options.window_size.unwrap_or(WINDOW),
-            view_transition: None,
-            order: PageOrder::default(),
-            edits: EditHistory::default(),
-            viewer_order: PageOrder::default(),
-            organizer: organizer::State::default(),
-            sidebar: sidebar::State::default(),
-            reader_sidebar_open: true,
             preferred_sidebar_width: None,
             sidebar_width_preview: None,
             palette: if options.light || crate::preferences::load_light() {
@@ -589,16 +677,12 @@ impl App {
             } else {
                 Palette::DARK
             },
-            motion: Motion::default(),
             immersive: false,
             toolbar_hover_control: None,
             toolbar_hover_amount: Tween::new(0.0),
             window_maximized: false,
-            page_input: String::new(),
-            find: Find::default(),
-            toast: None,
-            opening: None,
             more_open: false,
+            documents_open: false,
             remember_reading: !cfg!(test) && crate::preferences::load_remember(),
             reading_store: if cfg!(test) {
                 crate::reading::Store::default()
@@ -612,23 +696,8 @@ impl App {
             } else {
                 crate::preferences::directory().map(|p| p.join("reading.json"))
             },
-            reading_suppressed: false,
-            external_drop: file_drop::State::default(),
-            dialog: None,
-            dialog_motion: Tween::new(0.0),
-            dialog_serial: 0,
-            estimate_revision: 0,
-            document_busy: false,
             leave_action: None,
             leave_after_save: false,
-            pending_edit_previous: None,
-            pending_edit_animation: None,
-            pending_edit_focus: None,
-            pending_edit_selection: Vec::new(),
-            edit_animation: None,
-            sidebar_animating: false,
-            organizer_animating: false,
-            last_wanted: None,
             modifiers: keyboard::Modifiers::default(),
             options,
             screenshot_countdown: None,
@@ -643,34 +712,44 @@ impl App {
         // screen while the graphics device is still starting; if the guess
         // is off, the view corrects it when it is first laid out.
         if let Some(scale_factor) = app.options.scale_factor {
-            app.viewer.set_scale_factor(scale_factor);
+            app.current.viewer.set_scale_factor(scale_factor);
             icon::set_scale_factor(scale_factor);
         }
 
-        app.sidebar.open = !matches!(app.options.sidebar.as_deref(), Some("hidden"));
-        app.reader_sidebar_open = app.sidebar.open;
-        app.motion.sidebar = crate::motion::Spring::new(if app.sidebar.open { 1.0 } else { 0.0 });
+        app.current.sidebar.open = !matches!(app.options.sidebar.as_deref(), Some("hidden"));
+        app.current.reader_sidebar_open = app.current.sidebar.open;
+        app.current.motion.sidebar =
+            crate::motion::Spring::new(if app.current.sidebar.open { 1.0 } else { 0.0 });
 
         let window_size = app.options.window_size.unwrap_or(WINDOW);
         let view = ui::page_view_size(&app, window_size);
 
-        app.viewer.set_viewport(view);
-        app.sidebar.height =
+        app.current.viewer.set_viewport(view);
+        app.current.sidebar.height =
             (window_size.height - theme::content_top(window_size.width) - theme::SIDEBAR_BOTTOM)
                 .max(0.0)
                 - sidebar::HEADER;
-        app.view_mode = if app.options.organizer {
+        app.current.view_mode = if app.options.organizer {
             ViewMode::Organizer
         } else {
             ViewMode::Reader
         };
-        if app.view_mode == ViewMode::Organizer {
-            app.sidebar.open = false;
-            app.motion.sidebar = crate::motion::Spring::new(0.0);
+        if app.current.view_mode == ViewMode::Organizer {
+            app.current.sidebar.open = false;
+            app.current.motion.sidebar = crate::motion::Spring::new(0.0);
         }
 
-        if let Some(path) = app.options.file.clone() {
-            app.open(path);
+        let files: Vec<_> = app
+            .options
+            .file
+            .take()
+            .into_iter()
+            .chain(std::mem::take(&mut app.options.additional_files))
+            .collect();
+        app.current.initial = app.options.clone();
+        if !files.is_empty() {
+            // CLI page/zoom/view options refer to the first positional PDF.
+            let _ = app.open_group(files, 0);
         } else if app.options.screenshot.is_some() {
             app.screenshot_countdown = Some(3);
         }
@@ -794,35 +873,10 @@ impl App {
         }
     }
 
-    fn open(&mut self, path: PathBuf) {
-        self.save_reading();
-        self.reading_suppressed = false;
-        self.view_transition = None;
-        self.external_drop = file_drop::State::default();
-        self.dialog = None;
-        self.dialog_motion = Tween::new(0.0);
-        self.dialog_serial += 1;
-        self.opening = Some(path.clone());
-        self.document_busy = false;
-        if let Some(previous) = self.pending_edit_previous.take() {
-            self.edits.restore(previous);
-            self.order = self.edits.current().order.clone();
-        }
-        self.pending_edit_animation = None;
-        self.pending_edit_focus = None;
-        self.pending_edit_selection.clear();
-        self.edit_animation = None;
-        self.sidebar_animating = false;
-        self.organizer_animating = false;
-        self.last_wanted = None;
-        self.more_open = false;
-        self.engine.open(path, Some(self.plan()));
-    }
-
     /// Works out what a document about to be opened will be asked for
     /// first, by laying it out in a view the shape of this one.
     fn plan(&self) -> engine::Plan {
-        let mut options = self.options.clone();
+        let mut options = self.current.initial.clone();
         let viewport = self.viewer.viewport();
         let scale_factor = self.viewer.scale_factor();
         let (open, height) = (self.sidebar.open, self.sidebar.height);
@@ -879,8 +933,8 @@ impl App {
 
         let mut tasks = Vec::new();
 
-        while let Ok(event) = self.events.try_recv() {
-            tasks.push(self.engine_event(event));
+        while let Ok((id, event)) = self.events.try_recv() {
+            tasks.push(self.dispatch_event(id, event));
         }
 
         Task::batch(tasks)
@@ -916,22 +970,38 @@ impl App {
         }
     }
 
+    fn drop_zone(&self, point: Point) -> Option<file_drop::Zone> {
+        self.document()?;
+        if !self.immersive
+            && self.sidebar.open
+            && self.sidebar.tab == sidebar::Tab::Pages
+            && self.sidebar.drop_bounds.contains(point)
+        {
+            Some(file_drop::Zone::Sidebar)
+        } else if self.view_mode == ViewMode::Organizer
+            && self.organizer.drop_bounds.contains(point)
+        {
+            Some(file_drop::Zone::Organizer)
+        } else {
+            None
+        }
+    }
+
     fn update_drop_target(&mut self, point: Option<Point>, autoscroll: bool) {
-        let previous = self.external_drop.target;
-        self.external_drop.target = None;
-        if self.document().is_none() || self.document_busy || self.dialog.is_some() {
+        let previous = self.current.external_drop.target;
+        self.current.external_drop.target = None;
+        if self.document().is_none() || self.current.document_busy || self.current.dialog.is_some()
+        {
             return;
         }
         let Some(point) = point else {
             return;
         };
-        if self.sidebar.open
-            && self.sidebar.tab == sidebar::Tab::Pages
-            && self.sidebar.drop_bounds.contains(point)
-        {
-            let local = point - self.sidebar.drop_bounds.position();
+        let zone = self.drop_zone(point);
+        if zone == Some(file_drop::Zone::Sidebar) {
+            let local = point - self.current.sidebar.drop_bounds.position();
             if autoscroll {
-                let height = self.sidebar.drop_bounds.height;
+                let height = self.current.sidebar.drop_bounds.height;
                 let delta = if local.y < 26.0 {
                     -10.0
                 } else if local.y > height - 26.0 {
@@ -939,27 +1009,28 @@ impl App {
                 } else {
                     0.0
                 };
-                self.sidebar
-                    .scroll_for_insertion(delta, &self.order, &self.viewer_order);
+                self.current.sidebar.scroll_for_insertion(
+                    delta,
+                    &self.current.order,
+                    &self.current.viewer_order,
+                );
             }
-            let slot = self.sidebar.insertion_slot(
+            let slot = self.current.sidebar.insertion_slot(
                 local.y,
-                &self.order,
-                &self.viewer_order,
+                &self.current.order,
+                &self.current.viewer_order,
                 previous
                     .filter(|target| target.zone == file_drop::Zone::Sidebar)
                     .map(|target| target.slot),
             );
-            self.external_drop.target = Some(file_drop::Target {
+            self.current.external_drop.target = Some(file_drop::Target {
                 zone: file_drop::Zone::Sidebar,
                 slot,
             });
-        } else if self.view_mode == ViewMode::Organizer
-            && self.organizer.drop_bounds.contains(point)
-        {
-            let local = point - self.organizer.drop_bounds.position();
+        } else if zone == Some(file_drop::Zone::Organizer) {
+            let local = point - self.current.organizer.drop_bounds.position();
             if autoscroll {
-                let height = self.organizer.drop_bounds.height;
+                let height = self.current.organizer.drop_bounds.height;
                 let delta = if local.y < 28.0 {
                     -10.0
                 } else if local.y > height - 28.0 {
@@ -967,14 +1038,15 @@ impl App {
                 } else {
                     0.0
                 };
-                self.organizer
-                    .scroll_by(delta, self.viewer.page_count() + 1);
+                self.current
+                    .organizer
+                    .scroll_by(delta, self.current.viewer.page_count() + 1);
             }
-            self.external_drop.target = Some(file_drop::Target {
+            self.current.external_drop.target = Some(file_drop::Target {
                 zone: file_drop::Zone::Organizer,
-                slot: self.organizer.insertion_slot(
+                slot: self.current.organizer.insertion_slot(
                     Point::new(local.x, local.y),
-                    self.viewer.page_count(),
+                    self.current.viewer.page_count(),
                     previous
                         .filter(|target| target.zone == file_drop::Zone::Organizer)
                         .map(|target| target.slot),
@@ -983,34 +1055,9 @@ impl App {
         }
     }
 
-    fn request_leave(&mut self, action: LeaveAction) -> Task<Message> {
-        if self.document_busy {
-            self.notify("请等待当前操作完成后再关闭或切换文档", Tone::Info);
-            return Task::none();
-        }
-        if self.edits.dirty() {
-            self.show_dialog(dialog::Kind::Leave);
-            self.leave_action = Some(action);
-            return Task::none();
-        }
-        self.finish_leave(action)
-    }
-
-    fn finish_leave(&mut self, action: LeaveAction) -> Task<Message> {
-        self.leave_action = None;
-        self.leave_after_save = false;
-        match action {
-            LeaveAction::Open(path) => {
-                self.open(path);
-                Task::none()
-            }
-            LeaveAction::Close => {
-                self.save_reading();
-                window::oldest()
-                    .and_then(window::close::<Message>)
-                    .discard()
-            }
-        }
+    fn dismiss_menus(&mut self) {
+        self.more_open = false;
+        self.documents_open = false;
     }
 
     fn show_dialog(&mut self, kind: dialog::Kind) {
@@ -1021,7 +1068,7 @@ impl App {
         {
             return;
         }
-        self.more_open = false;
+        self.dismiss_menus();
         self.dialog_serial += 1;
         let mut state = dialog::State::new(kind);
         state.original_bytes = self
@@ -1179,7 +1226,7 @@ impl App {
         self.pending_edit_selection = selection;
         self.pending_edit_focus = focus;
         self.document_busy = true;
-        self.more_open = false;
+        self.dismiss_menus();
         self.engine.apply_edit(engine::EditRequest {
             doc: doc.id,
             sources: state.order.as_sources().to_vec(),
@@ -1221,47 +1268,50 @@ impl App {
     }
 
     fn change_view(&mut self, mode: ViewMode, double_page: Option<bool>) {
-        if mode == self.view_mode
-            && double_page.is_none_or(|double| double == self.viewer.is_double_page())
+        if mode == self.current.view_mode
+            && double_page.is_none_or(|double| double == self.current.viewer.is_double_page())
         {
             return;
         }
         let transition = ui::transition::Transition::capture(self);
-        let focus = (self.view_mode == ViewMode::Organizer && mode == ViewMode::Reader)
+        let focus = (self.current.view_mode == ViewMode::Organizer && mode == ViewMode::Reader)
             .then(|| {
-                self.organizer
+                self.current
+                    .organizer
                     .focused()
-                    .and_then(|source| self.viewer_order.slot_of(source))
+                    .and_then(|source| self.current.viewer_order.slot_of(source))
             })
             .flatten();
-        self.viewer.stop_scroll();
-        self.organizer.clamp(self.viewer.page_count());
+        self.current.viewer.stop_scroll();
+        self.current
+            .organizer
+            .clamp(self.current.viewer.page_count());
 
-        if mode != self.view_mode && mode == ViewMode::Organizer {
-            self.reader_sidebar_open = self.sidebar.open;
-            self.sidebar.open = false;
-            self.sidebar_animating = false;
-            self.motion.set_sidebar(false);
-        } else if mode != self.view_mode {
-            self.organizer_animating = false;
-            if self.reader_sidebar_open && !self.sidebar.open {
-                self.sidebar.open = true;
-                self.motion.set_sidebar(true);
+        if mode != self.current.view_mode && mode == ViewMode::Organizer {
+            self.current.reader_sidebar_open = self.current.sidebar.open;
+            self.current.sidebar.open = false;
+            self.current.sidebar_animating = false;
+            self.current.motion.set_sidebar(false);
+        } else if mode != self.current.view_mode {
+            self.current.organizer_animating = false;
+            if self.current.reader_sidebar_open && !self.current.sidebar.open {
+                self.current.sidebar.open = true;
+                self.current.motion.set_sidebar(true);
             }
         }
 
-        self.view_mode = mode;
+        self.current.view_mode = mode;
         if let Some(double_page) = double_page {
-            self.viewer.set_double_page(double_page);
+            self.current.viewer.set_double_page(double_page);
         }
         let size = self.window_size;
         match mode {
-            ViewMode::Reader => self.viewer.set_viewport(if self.immersive {
+            ViewMode::Reader => self.current.viewer.set_viewport(if self.immersive {
                 size
             } else {
                 ui::page_view_size(self, size)
             }),
-            ViewMode::Organizer => self.organizer.set_size(
+            ViewMode::Organizer => self.current.organizer.set_size(
                 Size::new(
                     size.width,
                     (size.height
@@ -1272,25 +1322,28 @@ impl App {
                         })
                     .max(0.0),
                 ),
-                self.viewer.page_count(),
-                &self.order,
+                self.current.viewer.page_count(),
+                &self.current.order,
             ),
         }
         if let Some(page) = focus {
-            self.viewer.go_to_page(page);
+            self.current.viewer.go_to_page(page);
         }
         if mode == ViewMode::Organizer
-            && let Some(source) = self.organizer.focused()
+            && let Some(source) = self.current.organizer.focused()
         {
-            self.organizer
-                .reveal_source(source, self.viewer.page_count(), &self.order);
+            self.current.organizer.reveal_source(
+                source,
+                self.current.viewer.page_count(),
+                &self.current.order,
+            );
         }
         if transition.is_some() {
-            self.motion.view = Tween::new(1.0);
+            self.current.motion.view = Tween::new(1.0);
         } else {
-            self.motion.switch_view();
+            self.current.motion.switch_view();
         }
-        self.view_transition = transition;
+        self.current.view_transition = transition;
     }
 
     /// Tells the engine what the current view is missing. Called after
@@ -1326,28 +1379,32 @@ impl App {
     }
 
     fn sync(&mut self) {
-        let mut sidebar_pages = sidebar_thumbnails(&self.sidebar, &self.order, &self.viewer_order);
-        if let Some(transition) = &self.view_transition {
+        let mut sidebar_pages = sidebar_thumbnails(
+            &self.current.sidebar,
+            &self.current.order,
+            &self.current.viewer_order,
+        );
+        if let Some(transition) = &self.current.view_transition {
             sidebar_pages.extend(
                 transition
                     .sources()
-                    .filter_map(|source| self.viewer_order.slot_of(source)),
+                    .filter_map(|source| self.current.viewer_order.slot_of(source)),
             );
             sidebar_pages.sort_unstable();
             sidebar_pages.dedup();
         }
-        let wanted = match self.view_mode {
-            ViewMode::Reader => reader_wanted(&mut self.viewer, &sidebar_pages),
+        let wanted = match self.current.view_mode {
+            ViewMode::Reader => reader_wanted(&mut self.current.viewer, &sidebar_pages),
             ViewMode::Organizer => {
-                let mut pages = self.organizer.wanted_pages(
-                    self.viewer.page_count(),
-                    &self.order,
-                    &self.viewer_order,
+                let mut pages = self.current.organizer.wanted_pages(
+                    self.current.viewer.page_count(),
+                    &self.current.order,
+                    &self.current.viewer_order,
                 );
                 pages.extend(sidebar_pages.iter().copied());
                 pages.sort_unstable();
                 pages.dedup();
-                self.viewer.wanted_thumbnails(&pages)
+                self.current.viewer.wanted_thumbnails(&pages)
             }
         };
 
@@ -1356,26 +1413,26 @@ impl App {
             wanted.tiles.is_empty() && wanted.thumbnails.is_empty(),
         );
 
-        if self.view_mode == ViewMode::Reader
+        if self.current.view_mode == ViewMode::Reader
             && self.document().is_some()
-            && self.viewer.has_viewport()
-            && self.viewer.is_complete()
+            && self.current.viewer.has_viewport()
+            && self.current.viewer.is_complete()
         {
             trace::mark("view complete");
         }
 
-        if self.view_mode == ViewMode::Reader
+        if self.current.view_mode == ViewMode::Reader
             && let Some(test) = self.scroll_test.as_mut()
         {
-            test.missing = !self.viewer.is_complete();
+            test.missing = !self.current.viewer.is_complete();
         }
 
-        let has_view = match self.view_mode {
-            ViewMode::Reader => self.viewer.has_viewport(),
-            ViewMode::Organizer => self.organizer.size != Size::ZERO,
+        let has_view = match self.current.view_mode {
+            ViewMode::Reader => self.current.viewer.has_viewport(),
+            ViewMode::Organizer => self.current.organizer.size != Size::ZERO,
         };
-        let settled = self.opening.is_none()
-            && !self.find.searching
+        let settled = self.current.opening.is_none()
+            && !self.current.find.searching
             && has_view
             && wanted.tiles.is_empty()
             && wanted.texts.is_empty()
@@ -1387,7 +1444,7 @@ impl App {
 
         if settled
             && self.document().is_some()
-            && self.view_mode == ViewMode::Reader
+            && self.current.view_mode == ViewMode::Reader
             && self.scroll_test.is_none()
             && self.options.scroll_test.is_some()
         {
@@ -1400,17 +1457,19 @@ impl App {
             });
         }
 
-        let page = match self.view_mode {
-            ViewMode::Reader => self.viewer.current_page(),
+        let page = match self.current.view_mode {
+            ViewMode::Reader => self.current.viewer.current_page(),
             ViewMode::Organizer => self
+                .current
                 .organizer
                 .focused()
                 .and_then(|source| self.viewer_slot(source))
-                .unwrap_or_else(|| self.viewer.current_page()),
+                .unwrap_or_else(|| self.current.viewer.current_page()),
         };
 
         if let Some(doc) = self.document().cloned() {
             let changed = self
+                .current
                 .last_wanted
                 .as_ref()
                 .is_none_or(|(last_doc, last)| *last_doc != doc.id || last != &wanted);
@@ -1421,12 +1480,12 @@ impl App {
                     texts: wanted.texts.clone(),
                     thumbnails: wanted.thumbnails.clone(),
                 };
-                self.engine.want(doc.id, wanted);
-                self.last_wanted = Some((doc.id, last));
+                self.current.engine.want(doc.id, wanted);
+                self.current.last_wanted = Some((doc.id, last));
             }
-            self.sidebar.follow(Some(&doc), page);
+            self.current.sidebar.follow(Some(&doc), page);
         } else {
-            self.last_wanted = None;
+            self.current.last_wanted = None;
         }
     }
 
@@ -1494,6 +1553,7 @@ impl App {
             && !self.motion.sidebar.is_active()
             && !self.immersive
             && !self.more_open
+            && !self.documents_open
             && self.dialog.is_none()
             && self.opening.is_none()
     }
@@ -1525,11 +1585,19 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         // Pointer samples change only layout. The viewer reports its new viewport
         // on redraw, which is when rendering work needs to be synchronized.
+        if let Message::TabInput(id, ref input) = message
+            && let Message::SidebarResize(gesture) = **input
+        {
+            if self.current.id == id {
+                self.resize_sidebar(gesture);
+            }
+            return Task::none();
+        }
         if matches!(message, Message::Animate(_) | Message::SidebarResize(_)) {
             return self.handle(message);
         }
 
-        let page_before = self.viewer.current_page();
+        let (tab_before, page_before) = (self.current.id, self.current.viewer.current_page());
         let produced = self.drain();
         let task = self.handle(message);
         if self.sidebar_width_preview.is_some() && !self.can_resize_sidebar() {
@@ -1538,15 +1606,25 @@ impl App {
 
         self.sync();
 
-        let page = self.viewer.current_page();
+        let page = self.current.viewer.current_page();
 
-        if page != page_before {
+        if self.current.id == tab_before && page != page_before {
             self.refresh_page_input();
-            self.sidebar
-                .reveal_source(self.viewer_source(page), &self.order, &self.viewer_order);
+            self.current.sidebar.reveal_source(
+                self.viewer_source(page),
+                &self.current.order,
+                &self.current.viewer_order,
+            );
         }
 
         Task::batch([produced, task])
+    }
+
+    /// Stamp asynchronous file and print dialogs at launch, not when their OS callback returns.
+    fn bind_result(&self) -> impl Fn(Message) -> Message + use<> {
+        let id = self.current.id;
+        let generation = self.document().map_or(0, |doc| doc.id);
+        move |message| Message::TabResult(id, generation, Box::new(message))
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -1554,7 +1632,7 @@ impl App {
             message,
             Message::Save | Message::SaveAs | Message::WindowAction(WindowAction::Close)
         ) {
-            self.more_open = false;
+            self.dismiss_menus();
         }
         if matches!(
             &message,
@@ -1573,49 +1651,51 @@ impl App {
                 | Message::Rotate(_)
                 | Message::DeletePages
         ) {
-            self.view_transition = None;
+            self.current.view_transition = None;
         }
         match message {
             // Every update takes in what the engine has produced.
             Message::Engine => {}
             Message::Animate(now) => {
-                if let Some(transition) = &mut self.view_transition
+                if let Some(transition) = &mut self.current.view_transition
                     && !transition.advance(now)
                 {
-                    self.view_transition = None;
+                    self.current.view_transition = None;
                 }
-                if self.organizer.scrolling() {
-                    self.organizer.advance_scroll(now);
+                if self.current.organizer.scrolling() {
+                    self.current.organizer.advance_scroll(now);
                     self.sync();
                 }
-                if self.sidebar.scrolling() {
-                    self.sidebar.advance_scroll(now);
+                if self.current.sidebar.scrolling() {
+                    self.current.sidebar.advance_scroll(now);
                     self.sync();
                 }
-                if self.viewer.scrolling() {
-                    self.viewer.advance_scroll(now);
+                if self.current.viewer.scrolling() {
+                    self.current.viewer.advance_scroll(now);
                     self.sync();
                     self.refresh_page_input();
                 }
-                self.motion.advance(now);
-                self.dialog_motion.advance(now);
-                if self.dialog_motion.value <= 0.001 && self.dialog_motion.to == 0.0 {
-                    self.dialog = None;
+                self.current.motion.advance(now);
+                self.current.dialog_motion.advance(now);
+                if self.current.dialog_motion.value <= 0.001 && self.current.dialog_motion.to == 0.0
+                {
+                    self.current.dialog = None;
                 }
                 self.toolbar_hover_amount.advance(now);
-                if let Some(animation) = &mut self.edit_animation {
+                if let Some(animation) = &mut self.current.edit_animation {
                     animation.advance(now);
                 }
-                if !self.motion.is_active(now)
+                if !self.current.motion.is_active(now)
                     && !self.toolbar_hover_amount.is_active(now)
                     && self
+                        .current
                         .edit_animation
                         .as_ref()
                         .is_none_or(|animation| !animation.is_active(now))
                 {
                     self.sync();
                 }
-                return self.sidebar.outline_scroll_task();
+                return self.current.sidebar.outline_scroll_task();
             }
             Message::ToolbarHover { control, hovered } => {
                 if hovered {
@@ -1634,32 +1714,39 @@ impl App {
                 Interaction::Resized(size) => {
                     // Published while the first frame was being drawn.
                     trace::mark("first frame drawn");
-                    self.viewer.set_viewport(size);
+                    self.current.viewer.set_viewport(size);
                 }
-                Interaction::Scrolled { dx, dy } => self.viewer.wheel_by(dx, dy),
-                Interaction::Panned { dx, dy } => self.viewer.scroll_by(dx, dy),
-                Interaction::Zoomed { factor, at } => self.viewer.zoom_by(factor, Some(at)),
+                Interaction::Scrolled { dx, dy } => self.current.viewer.wheel_by(dx, dy),
+                Interaction::Panned { dx, dy } => self.current.viewer.scroll_by(dx, dy),
+                Interaction::Zoomed { factor, at } => self.current.viewer.zoom_by(factor, Some(at)),
                 Interaction::Pressed {
                     at,
                     granularity,
                     extend,
-                } => self.viewer.press(at, granularity, extend),
-                Interaction::Dragged { at } => self.viewer.drag(at),
+                } => self.current.viewer.press(at, granularity, extend),
+                Interaction::Dragged { at } => self.current.viewer.drag(at),
                 Interaction::Released => {}
                 Interaction::Clicked { at } => {
-                    if let Some(target) = self.viewer.link_at(at).map(|link| link.target.clone()) {
+                    if let Some(target) = self
+                        .current
+                        .viewer
+                        .link_at(at)
+                        .map(|link| link.target.clone())
+                    {
                         self.follow(target);
                     }
                 }
-                Interaction::ScrolledTo { fraction } => self.viewer.scroll_to_fraction(fraction),
+                Interaction::ScrolledTo { fraction } => {
+                    self.current.viewer.scroll_to_fraction(fraction)
+                }
             },
             Message::ToggleImmersive => {
-                if self.dialog.is_none() {
-                    self.view_transition = None;
+                if self.current.dialog.is_none() {
+                    self.current.view_transition = None;
                     self.immersive = !self.immersive;
                     self.toolbar_hover_control = None;
                     self.toolbar_hover_amount = Tween::new(0.0);
-                    self.more_open = false;
+                    self.dismiss_menus();
                     self.notify(
                         if self.immersive {
                             "已进入沉浸模式 · 按 Tab 恢复工具栏"
@@ -1675,11 +1762,17 @@ impl App {
             }
             Message::SetView(mode) => {
                 if mode == ViewMode::Organizer {
-                    let source = self.viewer_source(self.viewer.current_page());
-                    self.organizer
-                        .select(source, keyboard::Modifiers::default(), &self.order);
-                    self.organizer
-                        .reveal_source(source, self.viewer.page_count(), &self.order);
+                    let source = self.viewer_source(self.current.viewer.current_page());
+                    self.current.organizer.select(
+                        source,
+                        keyboard::Modifiers::default(),
+                        &self.current.order,
+                    );
+                    self.current.organizer.reveal_source(
+                        source,
+                        self.current.viewer.page_count(),
+                        &self.current.order,
+                    );
                 }
                 self.set_view(mode);
             }
@@ -1688,32 +1781,44 @@ impl App {
                 bounds,
                 animating,
             } => {
-                self.organizer.drop_bounds = bounds;
-                self.organizer_animating = animating;
-                self.organizer
-                    .set_size(size, self.viewer.page_count(), &self.order);
+                self.current.organizer.drop_bounds = bounds;
+                self.current.organizer_animating = animating;
+                self.current.organizer.set_size(
+                    size,
+                    self.current.viewer.page_count(),
+                    &self.current.order,
+                );
             }
             Message::OrganizerScrolled(delta) => {
-                self.organizer.wheel_by(delta, self.viewer.page_count());
+                self.current
+                    .organizer
+                    .wheel_by(delta, self.current.viewer.page_count());
             }
             Message::OrganizerScrolledTo(offset) => {
-                self.organizer.scroll_to(offset, self.viewer.page_count());
+                self.current
+                    .organizer
+                    .scroll_to(offset, self.current.viewer.page_count());
             }
             Message::OrganizerClicked {
                 slot,
                 modifiers,
                 double_click,
             } => {
-                let source = self.order.source_at(slot);
+                let source = self.current.order.source_at(slot);
                 if double_click {
                     self.set_view(ViewMode::Reader);
                     if let Some(page) = self.viewer_slot(source) {
-                        self.viewer.go_to_page(page);
+                        self.current.viewer.go_to_page(page);
                     }
                 } else {
-                    self.organizer.select(source, modifiers, &self.order);
-                    self.organizer
-                        .reveal_source(source, self.viewer.page_count(), &self.order);
+                    self.current
+                        .organizer
+                        .select(source, modifiers, &self.current.order);
+                    self.current.organizer.reveal_source(
+                        source,
+                        self.current.viewer.page_count(),
+                        &self.current.order,
+                    );
                 }
             }
             Message::OrganizerDrag {
@@ -1722,12 +1827,14 @@ impl App {
                 scroll,
                 commit,
             } => {
-                if !self.document_busy {
-                    self.order.move_source(source, slot);
+                if !self.current.document_busy {
+                    self.current.order.move_source(source, slot);
                 }
-                self.organizer.scroll_by(scroll, self.viewer.page_count());
+                self.current
+                    .organizer
+                    .scroll_by(scroll, self.current.viewer.page_count());
                 if commit {
-                    let mut next = self.edits.current().clone();
+                    let mut next = self.current.edits.current().clone();
                     next.order.move_source(source, slot);
                     self.commit_edit(next);
                 }
@@ -1737,25 +1844,25 @@ impl App {
                 bounds,
                 animating,
             } => {
-                self.sidebar.drop_bounds = bounds;
-                self.sidebar_animating = animating;
-                self.sidebar.set_pages_size(
+                self.current.sidebar.drop_bounds = bounds;
+                self.current.sidebar_animating = animating;
+                self.current.sidebar.set_pages_size(
                     size,
-                    self.viewer.page_count(),
-                    &self.order,
-                    &self.viewer_order,
+                    self.current.viewer.page_count(),
+                    &self.current.order,
+                    &self.current.viewer_order,
                 );
             }
             Message::SidebarPageClicked { source } => {
-                if self.view_mode == ViewMode::Reader {
-                    self.view_transition = None;
+                if self.current.view_mode == ViewMode::Reader {
+                    self.current.view_transition = None;
                     if let Some(slot) = self.viewer_slot(source) {
-                        self.viewer.animate_to_page(slot);
+                        self.current.viewer.animate_to_page(slot);
                     }
                 } else {
                     self.set_view(ViewMode::Reader);
                     if let Some(slot) = self.viewer_slot(source) {
-                        self.viewer.go_to_page(slot);
+                        self.current.viewer.go_to_page(slot);
                     }
                 }
             }
@@ -1765,34 +1872,49 @@ impl App {
                 scroll,
                 commit,
             } => {
-                if !self.document_busy {
-                    self.order.move_source(source, slot);
+                if !self.current.document_busy {
+                    self.current.order.move_source(source, slot);
                 }
-                self.sidebar
-                    .scroll_by(scroll, &self.order, &self.viewer_order);
+                self.current.sidebar.scroll_by(
+                    scroll,
+                    &self.current.order,
+                    &self.current.viewer_order,
+                );
                 if commit {
-                    let mut next = self.edits.current().clone();
+                    let mut next = self.current.edits.current().clone();
                     next.order.move_source(source, slot);
                     self.commit_edit(next);
                 }
             }
             Message::SidebarResize(resize) => self.resize_sidebar(resize),
-            Message::SidebarStopWheel => self.sidebar.stop_scroll(),
+            Message::SidebarStopWheel => self.current.sidebar.stop_scroll(),
             Message::SidebarWheel(delta) => {
-                self.sidebar
-                    .wheel_by(delta, &self.order, &self.viewer_order);
+                self.current.sidebar.wheel_by(
+                    delta,
+                    &self.current.order,
+                    &self.current.viewer_order,
+                );
             }
             Message::SidebarPagesScrolled(delta) => {
-                self.sidebar
-                    .scroll_by(delta, &self.order, &self.viewer_order);
+                self.current.sidebar.scroll_by(
+                    delta,
+                    &self.current.order,
+                    &self.current.viewer_order,
+                );
             }
             Message::GridSize(track) => {
-                self.organizer.track = track.clamp(organizer::MIN_TRACK, organizer::MAX_TRACK);
-                self.organizer.clamp(self.viewer.page_count());
+                self.current.organizer.track =
+                    track.clamp(organizer::MIN_TRACK, organizer::MAX_TRACK);
+                self.current
+                    .organizer
+                    .clamp(self.current.viewer.page_count());
 
-                if let Some(page) = self.organizer.focused() {
-                    self.organizer
-                        .reveal_source(page, self.viewer.page_count(), &self.order);
+                if let Some(page) = self.current.organizer.focused() {
+                    self.current.organizer.reveal_source(
+                        page,
+                        self.current.viewer.page_count(),
+                        &self.current.order,
+                    );
                 }
             }
             Message::DragWindow => {
@@ -1800,10 +1922,13 @@ impl App {
             }
             Message::WindowSize(size) => {
                 if size != self.window_size {
-                    self.view_transition = None;
+                    self.current.view_transition = None;
                 }
                 self.window_size = size;
-                return shape_window_task(window_border_color(self.palette));
+                return Task::batch([
+                    shape_window_task(window_border_color(self.palette)),
+                    self.reveal_tab(),
+                ]);
             }
             Message::WindowMaximized(maximized) => self.window_maximized = maximized,
             Message::WindowAction(action) => {
@@ -1817,67 +1942,94 @@ impl App {
                             .and_then(window::toggle_maximize::<Message>)
                             .discard()
                     }
-                    WindowAction::Close => self.request_leave(LeaveAction::Close),
+                    WindowAction::Close => self.request_exit(),
                 };
             }
             Message::OpenDialog => {
-                self.more_open = false;
-                if self.document_busy {
-                    return Task::none();
-                }
+                self.dismiss_menus();
                 return Task::perform(
                     async {
                         rfd::AsyncFileDialog::new()
                             .set_title("打开 PDF")
                             .add_filter("PDF 文档", &["pdf"])
                             .add_filter("所有文件", &["*"])
-                            .pick_file()
+                            .pick_files()
                             .await
+                            .unwrap_or_default()
+                            .into_iter()
                             .map(|file| file.path().to_path_buf())
+                            .collect()
                     },
-                    Message::Open,
+                    Message::OpenFiles,
                 );
             }
-            Message::Open(path) => {
-                if let Some(path) = path {
-                    return self.request_leave(LeaveAction::Open(path));
+            Message::OpenFiles(paths) => return self.open_files(paths),
+            Message::SelectDocumentTab(id) => return self.select_tab(id),
+            Message::CloseDocumentTab(id) => return self.request_close(id),
+            Message::CycleTabs(reverse) => return self.cycle_tabs(reverse),
+            Message::TabInput(id, message) => {
+                if self.current.id == id {
+                    return self.handle(*message);
                 }
+            }
+            Message::TabResult(id, doc, message) => {
+                // A destination/print picker opened before a close prompt must not
+                // start a new write after that document has been approved for closing.
+                if self.exit_approved.is_some()
+                    || self
+                        .leave_action
+                        .as_ref()
+                        .is_some_and(|action| action.tab_id() == id)
+                {
+                    return Task::none();
+                }
+                return self.with_session(id, |app| {
+                    if app.document().is_some_and(|info| info.id == doc) {
+                        app.handle(*message)
+                    } else {
+                        Task::none()
+                    }
+                });
             }
             Message::ToggleSidebar => {
-                self.sidebar.open = !self.sidebar.open;
-                self.motion.set_sidebar(self.sidebar.open);
+                self.current.sidebar.open = !self.current.sidebar.open;
+                self.current.motion.set_sidebar(self.current.sidebar.open);
             }
             Message::ShowTab(tab) => {
-                self.sidebar.show(tab);
+                self.current.sidebar.show(tab);
                 if tab != sidebar::Tab::Pages {
-                    self.sidebar_animating = false;
+                    self.current.sidebar_animating = false;
                 }
                 if let Some(source) = self.focus_source() {
-                    self.sidebar
-                        .reveal_source(source, &self.order, &self.viewer_order);
+                    self.current.sidebar.reveal_source(
+                        source,
+                        &self.current.order,
+                        &self.current.viewer_order,
+                    );
                 }
             }
             Message::ToggleOutline(index) => {
                 let doc = self.document().cloned();
-                self.sidebar.toggle(doc.as_deref(), index);
+                self.current.sidebar.toggle(doc.as_deref(), index);
             }
             Message::GoTo(page) => {
                 self.set_view(ViewMode::Reader);
-                self.viewer.go_to_page(page);
+                self.current.viewer.go_to_page(page);
             }
             Message::SidebarScrolled(viewport) => {
-                if !self.sidebar.scrolling() {
-                    self.sidebar.offset = viewport.absolute_offset().y;
+                if !self.current.sidebar.scrolling() {
+                    self.current.sidebar.offset = viewport.absolute_offset().y;
                 }
-                self.sidebar.height = viewport.bounds().height;
+                self.current.sidebar.height = viewport.bounds().height;
             }
             Message::PageInput(value) => {
-                self.page_input = value.chars().filter(char::is_ascii_digit).take(7).collect();
+                self.current.page_input =
+                    value.chars().filter(char::is_ascii_digit).take(7).collect();
             }
             Message::PageSubmit => {
-                if let Ok(page) = self.page_input.parse::<u32>() {
+                if let Ok(page) = self.current.page_input.parse::<u32>() {
                     self.set_view(ViewMode::Reader);
-                    self.viewer.go_to_page(page.saturating_sub(1));
+                    self.current.viewer.go_to_page(page.saturating_sub(1));
                 }
                 self.refresh_page_input();
 
@@ -1886,19 +2038,19 @@ impl App {
                 return iced::widget::operation::focus(iced::widget::Id::new("document"));
             }
             Message::ZoomTo(zoom) => {
-                if self.view_mode == ViewMode::Reader {
-                    self.viewer.zoom_to(zoom, None);
+                if self.current.view_mode == ViewMode::Reader {
+                    self.current.viewer.zoom_to(zoom, None);
                 }
             }
-            Message::ZoomReset => self.viewer.zoom_to(1.0, None),
+            Message::ZoomReset => self.current.viewer.zoom_to(1.0, None),
             Message::Fit(fit) => {
                 // Pressing the active mode again releases it.
-                let fit = if self.viewer.fit() == fit {
+                let fit = if self.current.viewer.fit() == fit {
                     Fit::Manual
                 } else {
                     fit
                 };
-                self.viewer.set_fit(fit);
+                self.current.viewer.set_fit(fit);
             }
             Message::Undo => self.undo_edit(),
             Message::Redo => self.redo_edit(),
@@ -1907,7 +2059,7 @@ impl App {
                 if targets.is_empty() {
                     return Task::none();
                 }
-                let mut next = self.edits.current().clone();
+                let mut next = self.current.edits.current().clone();
                 next.rotate_slots(
                     &targets,
                     if quarter_turns < 0 {
@@ -1923,17 +2075,17 @@ impl App {
                 if !self.can_delete() {
                     return Task::none();
                 }
-                let mut next = self.edits.current().clone();
+                let mut next = self.current.edits.current().clone();
                 next.delete_slots(&targets);
                 self.commit_edit(next);
             }
             Message::Extract => {
-                self.more_open = false;
+                self.dismiss_menus();
                 let Some(doc) = self.document().cloned() else {
                     return Task::none();
                 };
                 let pages = self.target_slots();
-                if pages.is_empty() || self.document_busy {
+                if pages.is_empty() || self.current.document_busy {
                     return Task::none();
                 }
                 let stem = doc
@@ -1963,55 +2115,60 @@ impl App {
                             .map(|file| file.path().to_path_buf())
                     },
                     move |path| Message::ExtractTo { path, pages },
-                );
+                )
+                .map(self.bind_result());
             }
             Message::ExtractTo { path, pages } => {
                 if let Some(path) = path {
-                    if self.document().is_none() || self.document_busy {
+                    if self.document().is_none() || self.current.document_busy {
                         return Task::none();
                     }
-                    self.document_busy = true;
-                    self.more_open = false;
-                    self.toast = Some(Toast {
+                    if !self.output_available(&path, false) {
+                        return Task::none();
+                    }
+                    self.current.destination = Some(path.clone());
+                    self.current.document_busy = true;
+                    self.dismiss_menus();
+                    self.current.toast = Some(Toast {
                         text: "正在提取页面…".into(),
                         tone: Tone::Info,
                         expires: None,
                         progress: Some(0.0),
                     });
-                    self.engine.extract(path, pages);
+                    self.current.engine.extract(path, pages);
                 }
             }
             Message::Save => {
-                self.more_open = false;
+                self.dismiss_menus();
                 let Some(doc) = self.document().cloned() else {
                     self.notify("请先打开 PDF 再保存。", Tone::Error);
                     return Task::none();
                 };
-                if self.document_busy {
+                if self.current.document_busy {
                     return Task::none();
                 }
-                if !self.edits.dirty() {
+                if !self.current.edits.dirty() {
                     self.notify("没有未保存的更改", Tone::Info);
                     return Task::none();
                 }
-                self.document_busy = true;
-                self.more_open = false;
-                self.toast = Some(Toast {
+                self.current.document_busy = true;
+                self.dismiss_menus();
+                self.current.toast = Some(Toast {
                     text: "正在保存 PDF…".into(),
                     tone: Tone::Info,
                     expires: None,
                     progress: None,
                 });
-                self.engine.save(doc.path.clone());
+                self.current.engine.save(doc.path.clone());
             }
             Message::SaveAs => {
                 let Some(doc) = self.document().cloned() else {
                     return Task::none();
                 };
-                if self.document_busy {
+                if self.current.document_busy {
                     return Task::none();
                 }
-                self.more_open = false;
+                self.dismiss_menus();
                 let name = doc
                     .path
                     .file_name()
@@ -2034,79 +2191,72 @@ impl App {
                             .map(|file| file.path().to_path_buf())
                     },
                     Message::SaveTo,
-                );
+                )
+                .map(self.bind_result());
             }
             Message::SaveTo(path) => {
                 if let Some(path) = path {
-                    if self.document().is_none() || self.document_busy {
+                    if self.document().is_none() || self.current.document_busy {
                         return Task::none();
                     }
-                    self.document_busy = true;
-                    self.more_open = false;
-                    self.toast = Some(Toast {
+                    if !self.output_available(&path, true) {
+                        return Task::none();
+                    }
+                    self.current.destination = Some(path.clone());
+                    self.current.document_busy = true;
+                    self.dismiss_menus();
+                    self.current.toast = Some(Toast {
                         text: "正在保存 PDF…".into(),
                         tone: Tone::Info,
                         expires: None,
                         progress: None,
                     });
-                    self.engine.save(path);
+                    self.current.engine.save(path);
                 }
             }
             Message::Compact => self.show_dialog(dialog::Kind::Compress),
-            Message::LeaveChoice(choice) => {
-                if self.document_busy || self.leave_action.is_none() {
-                    return Task::none();
-                }
-                self.dialog_motion.retarget(0.0, Duration::from_millis(160));
-                match choice {
-                    LeaveChoice::Discard => {
-                        let action = self.leave_action.take().unwrap();
-                        return self.finish_leave(action);
-                    }
-                    LeaveChoice::Save => {
-                        if !self.edits.dirty() {
-                            let action = self.leave_action.take().unwrap();
-                            return self.finish_leave(action);
-                        }
-                        self.leave_after_save = true;
-                        return self.handle(Message::Save);
-                    }
-                }
-            }
+            Message::LeaveChoice(choice) => return self.confirm_close(choice),
             Message::DialogIgnore => {}
             Message::DialogClose => {
+                if self.leave_after_save {
+                    return Task::none();
+                }
                 if self
+                    .current
                     .dialog
                     .as_ref()
                     .is_some_and(|dialog| dialog.kind == dialog::Kind::Leave)
                 {
                     self.leave_action = None;
                     self.leave_after_save = false;
+                    self.exit_approved = None;
                 }
-                self.dialog_serial += 1;
-                self.dialog_motion.retarget(0.0, Duration::from_millis(160));
+                self.current.dialog_serial += 1;
+                self.current
+                    .dialog_motion
+                    .retarget(0.0, Duration::from_millis(160));
             }
             Message::DialogFormat(format) => {
-                if let Some(dialog) = &mut self.dialog {
+                if let Some(dialog) = &mut self.current.dialog {
                     dialog.format = format;
                 }
             }
             Message::DialogScale(scale) => {
                 if [1.0, 1.5, 2.0, 3.0].contains(&scale)
-                    && let Some(dialog) = &mut self.dialog
+                    && let Some(dialog) = &mut self.current.dialog
                 {
                     dialog.scale = scale;
                 }
             }
             Message::DialogImagePdf(value) => {
-                if let Some(dialog) = &mut self.dialog {
+                if let Some(dialog) = &mut self.current.dialog {
                     dialog.image_pdf = value;
                 }
                 self.estimate_dialog();
             }
             Message::DialogDpi(dpi) => {
                 if [72.0, 144.0, 216.0].contains(&dpi) {
-                    if let Some(dialog) = &mut self.dialog {
+                    if let Some(dialog) = &mut self.current.dialog {
                         dialog.dpi = dpi;
                     }
                     self.estimate_dialog();
@@ -2114,14 +2264,14 @@ impl App {
             }
             Message::DialogQuality(quality) => {
                 if [60, 75, 90].contains(&quality) {
-                    if let Some(dialog) = &mut self.dialog {
+                    if let Some(dialog) = &mut self.current.dialog {
                         dialog.quality = quality;
                     }
                     self.estimate_dialog();
                 }
             }
             Message::DialogConfirm => {
-                if self.dialog.as_ref().is_some_and(|d| {
+                if self.current.dialog.as_ref().is_some_and(|d| {
                     matches!(
                         d.kind,
                         dialog::Kind::Settings | dialog::Kind::About | dialog::Kind::Leave
@@ -2132,13 +2282,13 @@ impl App {
                 let Some(doc) = self.document().cloned() else {
                     return Task::none();
                 };
-                if self.document_busy || self.opening.is_some() {
+                if self.current.document_busy || self.current.opening.is_some() {
                     return Task::none();
                 }
-                let Some(dialog) = &mut self.dialog else {
+                let Some(dialog) = &mut self.current.dialog else {
                     return Task::none();
                 };
-                if dialog.choosing || self.dialog_motion.to == 0.0 {
+                if dialog.choosing || self.current.dialog_motion.to == 0.0 {
                     return Task::none();
                 }
                 let operation = dialog.operation();
@@ -2152,7 +2302,7 @@ impl App {
                     return Task::none();
                 }
                 dialog.choosing = true;
-                let serial = self.dialog_serial;
+                let serial = self.current.dialog_serial;
                 let stem = doc
                     .path
                     .file_stem()
@@ -2220,7 +2370,8 @@ impl App {
                         }
                     },
                     |message| message,
-                );
+                )
+                .map(self.bind_result());
             }
             Message::DialogDestination {
                 doc,
@@ -2229,45 +2380,53 @@ impl App {
                 path,
             } => {
                 if self.document().is_none_or(|current| current.id != doc)
-                    || self.dialog_serial != serial
+                    || self.current.dialog_serial != serial
                 {
                     return Task::none();
                 }
-                if let Some(dialog) = &mut self.dialog {
+                if let Some(dialog) = &mut self.current.dialog {
                     dialog.choosing = false;
                 }
                 let Some(path) = path else {
                     return Task::none();
                 };
-                if self.document_busy || self.opening.is_some() {
+                if self.current.document_busy || self.current.opening.is_some() {
                     return Task::none();
                 }
-                if let Some(current) = self.document()
-                    && std::fs::canonicalize(&path)
-                        .ok()
-                        .zip(std::fs::canonicalize(&current.path).ok())
-                        .is_some_and(|(a, b)| a == b)
-                {
-                    self.notify("请选择其他路径，导出和压缩均保存为副本。", Tone::Error);
+                if !self.output_available(&path, false) {
                     return Task::none();
                 }
-                self.document_busy = true;
-                self.dialog_motion.retarget(0.0, Duration::from_millis(160));
-                self.toast = Some(Toast {
+                self.current.destination = Some(path.clone());
+                self.current.document_busy = true;
+                self.current
+                    .dialog_motion
+                    .retarget(0.0, Duration::from_millis(160));
+                self.current.toast = Some(Toast {
                     text: "正在处理文档…".into(),
                     tone: Tone::Info,
                     expires: None,
                     progress: Some(0.0),
                 });
                 match operation {
-                    dialog::Operation::Markdown => self.engine.export_markdown(path),
-                    dialog::Operation::Compact => self.engine.compact(path),
+                    dialog::Operation::Markdown => self.current.engine.export_markdown(path),
+                    dialog::Operation::Compact => self.current.engine.compact(path),
                     dialog::Operation::Raster(settings) => {
-                        self.engine.export_raster(path, settings)
+                        self.current.engine.export_raster(path, settings)
                     }
                 }
             }
-            Message::ToggleMore => self.more_open = !self.more_open,
+            Message::ToggleMore => {
+                self.documents_open = false;
+                self.more_open = !self.more_open;
+            }
+            Message::ToggleDocuments => {
+                if !self.immersive && self.dialog.is_none() && self.active_tab_id().is_some() {
+                    self.more_open = false;
+                    self.documents_open = !self.documents_open;
+                    return self.reveal_tab();
+                }
+            }
+            Message::DismissMenus => self.dismiss_menus(),
             Message::ShowSettings => self.show_dialog(dialog::Kind::Settings),
             Message::ShowAbout => self.show_dialog(dialog::Kind::About),
             Message::ToggleRemember => {
@@ -2275,7 +2434,10 @@ impl App {
                 match crate::preferences::save_remember(enabled) {
                     Ok(()) => {
                         self.remember_reading = enabled;
-                        self.reading_suppressed = false;
+                        self.current.reading_suppressed = false;
+                        for session in self.parked.values_mut() {
+                            session.reading_suppressed = false;
+                        }
                     }
                     Err(error) => self.notify(format!("无法保存阅读设置：{error}"), Tone::Error),
                 }
@@ -2286,7 +2448,10 @@ impl App {
                     match empty.save(path) {
                         Ok(()) => {
                             self.reading_store = empty;
-                            self.reading_suppressed = true;
+                            self.current.reading_suppressed = true;
+                            for session in self.parked.values_mut() {
+                                session.reading_suppressed = true;
+                            }
                             self.notify("已清除阅读记录", Tone::Info);
                         }
                         Err(error) => {
@@ -2319,15 +2484,16 @@ impl App {
             },
             Message::Export => self.show_dialog(dialog::Kind::Export),
             Message::Print => {
-                if self.document().is_some() {
+                if self.document().is_some() && !self.current.document_busy {
                     return window::oldest()
                         .and_then(|id| window::run(id, |window| window_handle(window)))
-                        .map(Message::PrintOwner);
+                        .map(Message::PrintOwner)
+                        .map(self.bind_result());
                 }
             }
             Message::PrintOwner(owner) => {
-                let pages = self.viewer.page_count();
-                let current = self.viewer.current_page();
+                let pages = self.current.viewer.page_count();
+                let current = self.current.viewer.current_page();
 
                 // The system dialog is modal and blocks its thread.
                 let (sender, receiver) = oneshot::channel();
@@ -2338,17 +2504,19 @@ impl App {
 
                 return Task::perform(receiver, |target| {
                     Message::PrintTarget(Once::new(target.unwrap_or(Ok(None))))
-                });
+                })
+                .map(self.bind_result());
             }
             Message::PrintTarget(target) => match target.take() {
-                Some(Ok(Some(target))) => {
-                    self.toast = Some(Toast {
+                Some(Ok(Some(target))) if !self.current.document_busy => {
+                    self.current.document_busy = true;
+                    self.current.toast = Some(Toast {
                         text: "正在打印…".into(),
                         tone: Tone::Info,
                         expires: None,
                         progress: Some(0.0),
                     });
-                    self.engine.print(target);
+                    self.current.engine.print(target);
                 }
                 Some(Err(error)) => self.notify(error, Tone::Error),
                 _ => {}
@@ -2369,31 +2537,32 @@ impl App {
                 return self.open_find();
             }
             Message::FindInput(query) => {
-                self.find.query = query;
+                self.current.find.query = query;
                 self.search();
             }
             Message::FindSubmit => {
-                self.viewer
+                self.current
+                    .viewer
                     .step_match(if self.modifiers.shift() { -1 } else { 1 });
             }
-            Message::FindStep(direction) => self.viewer.step_match(direction),
+            Message::FindStep(direction) => self.current.viewer.step_match(direction),
             Message::Escape => {
                 if self.sidebar_width_preview.take().is_some() {
                     return Task::none();
                 }
-                if self.dialog.is_some() {
+                if self.current.dialog.is_some() {
                     return self.handle(Message::DialogClose);
                 }
-                if self.more_open {
-                    self.more_open = false;
+                if self.more_open || self.documents_open {
+                    self.dismiss_menus();
                     return Task::none();
-                } else if self.find.open {
+                } else if self.current.find.open {
                     return self.close_find();
                 }
 
-                match self.view_mode {
-                    ViewMode::Reader => self.viewer.clear_selection(),
-                    ViewMode::Organizer => self.organizer.clear_selection(),
+                match self.current.view_mode {
+                    ViewMode::Reader => self.current.viewer.clear_selection(),
+                    ViewMode::Organizer => self.current.organizer.clear_selection(),
                 }
             }
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
@@ -2404,51 +2573,71 @@ impl App {
             }
             Message::Key(_) => {}
             Message::FileHovered(path) => {
-                if self.document_busy || self.opening.is_some() || self.dialog.is_some() {
+                if self.current.document_busy
+                    || self.current.opening.is_some()
+                    || self.current.dialog.is_some()
+                {
                     return Task::none();
                 }
-                self.more_open = false;
-                self.external_drop.path = Some(path);
-                self.external_drop.hovering = true;
+                self.dismiss_menus();
+                self.current.external_drop.path = Some(path);
+                self.current.external_drop.hovering = true;
                 return external_position_task(None);
             }
             Message::FileHoverLeft => {
-                self.organizer.clamp(self.viewer.page_count());
-                self.sidebar.clamp_pages(&self.order, &self.viewer_order);
-                if !self.external_drop.importing {
-                    self.external_drop = file_drop::State::default();
+                self.current
+                    .organizer
+                    .clamp(self.current.viewer.page_count());
+                self.current
+                    .sidebar
+                    .clamp_pages(&self.current.order, &self.current.viewer_order);
+                if !self.current.external_drop.importing {
+                    self.current.external_drop = file_drop::State::default();
                 }
             }
             Message::ExternalPoll => {
-                if self.external_drop.hovering {
+                if self.current.external_drop.hovering {
                     return external_position_task(None);
                 }
             }
             Message::ExternalPosition(point) => {
-                if self.external_drop.hovering {
+                if self.current.external_drop.hovering {
                     self.update_drop_target(point, true);
                 }
             }
-            Message::FileDropped(path) => return external_position_task(Some(path)),
+            Message::FileDropped(path) => {
+                let id = self.current.id;
+                return external_position_task(Some(path))
+                    .map(move |msg| Message::TabInput(id, Box::new(msg)));
+            }
             Message::DropAt { path, point } => {
-                if self.document_busy || self.opening.is_some() || self.dialog.is_some() {
-                    self.notify("请等待当前操作完成后再拖入文件", Tone::Info);
+                if self.current.dialog.is_some() {
+                    return Task::none();
+                }
+                if self.current.document_busy || self.current.opening.is_some() {
+                    // A busy PDF cannot accept an insertion, but never blocks opening a different tab.
+                    if file_drop::is_pdf(&path)
+                        && point.is_some_and(|p| self.drop_zone(p).is_none())
+                    {
+                        return self.open_files(vec![path]);
+                    }
+                    self.notify("请等待当前操作完成后再插入页面", Tone::Info);
                     return Task::none();
                 }
                 if point.is_none() && self.document().is_some() {
-                    self.external_drop = file_drop::State::default();
+                    self.current.external_drop = file_drop::State::default();
                     self.notify(
                         "无法确定放置位置，请重新拖入页面导航栏或页面编排视图",
                         Tone::Error,
                     );
                     return Task::none();
                 }
-                self.external_drop.path = Some(path.clone());
+                self.current.external_drop.path = Some(path.clone());
                 self.update_drop_target(point, false);
-                self.external_drop.hovering = false;
-                if let Some(target) = self.external_drop.target {
+                self.current.external_drop.hovering = false;
+                if let Some(target) = self.current.external_drop.target {
                     if !file_drop::supported(&path) {
-                        self.external_drop = file_drop::State::default();
+                        self.current.external_drop = file_drop::State::default();
                         self.notify(
                             "支持拖入 PDF、PNG、JPG、WebP、BMP、GIF 和 TIFF 文件",
                             Tone::Error,
@@ -2456,29 +2645,29 @@ impl App {
                         return Task::none();
                     }
                     let doc = self.document().unwrap().clone();
-                    self.pending_edit_previous = Some(self.edits.clone());
-                    self.pending_edit_animation = None;
-                    self.document_busy = true;
-                    self.external_drop.importing = true;
-                    self.engine.import_pages(engine::ImportRequest {
+                    self.current.pending_edit_previous = Some(self.current.edits.clone());
+                    self.current.pending_edit_animation = None;
+                    self.current.document_busy = true;
+                    self.current.external_drop.importing = true;
+                    self.current.engine.import_pages(engine::ImportRequest {
                         edit: engine::EditRequest {
                             doc: doc.id,
-                            sources: self.edits.current().order.as_sources().to_vec(),
-                            rotations: self.edits.current().rotations().collect(),
+                            sources: self.current.edits.current().order.as_sources().to_vec(),
+                            rotations: self.current.edits.current().rotations().collect(),
                         },
                         path,
                         slot: target.slot,
                     });
-                    self.toast = Some(Toast {
+                    self.current.toast = Some(Toast {
                         text: "正在插入页面…".into(),
                         tone: Tone::Info,
                         expires: None,
                         progress: None,
                     });
                 } else {
-                    self.external_drop = file_drop::State::default();
+                    self.current.external_drop = file_drop::State::default();
                     if file_drop::is_pdf(&path) {
-                        return self.request_leave(LeaveAction::Open(path));
+                        return self.open_files(vec![path]);
                     } else {
                         self.notify("请将图片拖入页面导航栏或页面编排视图", Tone::Info);
                     }
@@ -2490,12 +2679,13 @@ impl App {
             }
             Message::Tick(now) => {
                 if self
+                    .current
                     .toast
                     .as_ref()
                     .and_then(|toast| toast.expires)
                     .is_some_and(|expires| now >= expires)
                 {
-                    self.toast = None;
+                    self.current.toast = None;
                 }
 
                 if self
@@ -2510,7 +2700,7 @@ impl App {
                     Some(0) => {
                         self.screenshot_countdown = Some(u8::MAX);
                         trace::memory("settled");
-                        trace::note(|| self.viewer.cache_report());
+                        trace::note(|| self.current.viewer.cache_report());
 
                         return window::oldest()
                             .and_then(window::screenshot)
@@ -2522,7 +2712,7 @@ impl App {
                 }
             }
             Message::Frame(now) => return self.scroll_test_frame(now),
-            Message::DismissToast => self.toast = None,
+            Message::DismissToast => self.current.toast = None,
             Message::Screenshot(shot) => {
                 if let (Some(shot), Some(path)) = (shot.take(), self.options.screenshot.clone()) {
                     let saved = image::save_buffer(
@@ -2551,7 +2741,8 @@ impl App {
         match event {
             engine::Event::Opened(doc) => {
                 trace::mark("opened received");
-                self.opening = None;
+                self.current.opening = None;
+                self.current.opener = None;
 
                 if self.remember_reading
                     && let Some(path) = &self.reading_path
@@ -2559,17 +2750,22 @@ impl App {
                     self.reading_store = crate::reading::Store::load(path);
                 }
                 let restore = if self.remember_reading
-                    && self.options.page.is_none()
-                    && self.options.zoom.is_none()
-                    && self.options.screenshot.is_none()
+                    && self.current.initial.page.is_none()
+                    && self.current.initial.zoom.is_none()
+                    && self.current.initial.screenshot.is_none()
                 {
                     self.reading_store.get(&doc.path)
                 } else {
                     None
                 };
-                present(&mut self.viewer, &mut self.sidebar, &mut self.options, doc);
+                present(
+                    &mut self.current.viewer,
+                    &mut self.current.sidebar,
+                    &mut self.current.initial,
+                    doc,
+                );
                 if let Some(position) = restore {
-                    self.viewer.restore_reading_position(&position);
+                    self.current.viewer.restore_reading_position(&position);
                     trace::note(|| {
                         format!(
                             "reading restored: page={}, top={}",
@@ -2578,55 +2774,60 @@ impl App {
                         )
                     });
                 }
-                self.order.reset(self.viewer.page_count());
-                self.edits.reset(self.viewer.page_count());
-                self.viewer_order.reset(self.viewer.page_count());
-                self.document_busy = false;
-                self.pending_edit_previous = None;
-                self.pending_edit_animation = None;
-                self.pending_edit_focus = None;
-                self.pending_edit_selection.clear();
-                self.edit_animation = None;
-                self.more_open = false;
-                self.set_view(if self.options.organizer {
+                self.current.order.reset(self.current.viewer.page_count());
+                self.current.edits.reset(self.current.viewer.page_count());
+                self.current
+                    .viewer_order
+                    .reset(self.current.viewer.page_count());
+                self.current.document_busy = false;
+                self.current.pending_edit_previous = None;
+                self.current.pending_edit_animation = None;
+                self.current.pending_edit_focus = None;
+                self.current.pending_edit_selection.clear();
+                self.current.edit_animation = None;
+
+                self.set_view(if self.current.initial.organizer {
                     ViewMode::Organizer
                 } else {
                     ViewMode::Reader
                 });
-                self.organizer.set_document(self.viewer.page_count());
+                self.current
+                    .organizer
+                    .set_document(self.current.viewer.page_count());
 
                 self.refresh_page_input();
 
-                if let Some(query) = self.options.find.take() {
-                    self.find.open = true;
-                    self.find.query = query;
+                if let Some(query) = self.current.initial.find.take() {
+                    self.current.find.open = true;
+                    self.current.find.query = query;
                 }
 
                 // The find bar stays open across documents, on its query.
-                if self.find.open {
+                if self.current.find.open {
                     self.search();
                 }
 
-                let print = if std::mem::take(&mut self.options.print) {
-                    Task::done(Message::Print)
+                let print = if std::mem::take(&mut self.current.initial.print) {
+                    Task::done(self.bind_result()(Message::Print))
                 } else {
                     Task::none()
                 };
 
-                return Task::batch([sidebar::reset_scroll(), print]);
+                return print;
             }
             engine::Event::Imported {
                 info,
                 first_source,
                 count,
                 slot,
-            } if self.pending_edit_previous.is_some() => {
-                let mut next = self.edits.current().clone();
+            } if self.current.pending_edit_previous.is_some() => {
+                let mut next = self.current.edits.current().clone();
                 next.order.insert_sources(first_source, count, slot);
-                self.edits.commit(next);
-                self.pending_edit_focus = Some(first_source);
-                self.pending_edit_selection = (first_source..first_source + count).collect();
-                self.external_drop = file_drop::State {
+                self.current.edits.commit(next);
+                self.current.pending_edit_focus = Some(first_source);
+                self.current.pending_edit_selection =
+                    (first_source..first_source + count).collect();
+                self.current.external_drop = file_drop::State {
                     settling_doc: Some(info.id),
                     ..file_drop::State::default()
                 };
@@ -2638,11 +2839,11 @@ impl App {
                 return task;
             }
             engine::Event::Imported { .. } => {}
-            engine::Event::Edited(doc) if self.pending_edit_previous.is_some() => {
-                let focus = self.pending_edit_focus.take();
-                let selection = std::mem::take(&mut self.pending_edit_selection);
-                let previous = self.pending_edit_previous.take().unwrap();
-                let offset = self.organizer.offset;
+            engine::Event::Edited(doc) if self.current.pending_edit_previous.is_some() => {
+                let focus = self.current.pending_edit_focus.take();
+                let selection = std::mem::take(&mut self.current.pending_edit_selection);
+                let previous = self.current.pending_edit_previous.take().unwrap();
+                let offset = self.current.organizer.offset;
                 let invalidated: Vec<_> = previous
                     .current()
                     .order
@@ -2651,24 +2852,30 @@ impl App {
                     .copied()
                     .filter(|source| {
                         rotation(previous.current(), *source)
-                            != rotation(self.edits.current(), *source)
+                            != rotation(self.current.edits.current(), *source)
                     })
                     .collect();
 
-                self.viewer.set_document_after_edit(
+                self.current.viewer.set_document_after_edit(
                     doc.clone(),
                     &previous.current().order,
-                    &self.edits.current().order,
+                    &self.current.edits.current().order,
                     &invalidated,
                 );
-                self.sidebar.update_document(&doc);
-                self.order = self.edits.current().order.clone();
-                self.viewer_order = self.edits.current().order.clone();
-                self.sidebar.clamp_pages(&self.order, &self.viewer_order);
-                self.organizer.set_document(self.viewer.page_count());
-                self.organizer.offset = offset;
-                self.organizer.clamp(self.viewer.page_count());
-                self.document_busy = false;
+                self.current.sidebar.update_document(&doc);
+                self.current.order = self.current.edits.current().order.clone();
+                self.current.viewer_order = self.current.edits.current().order.clone();
+                self.current
+                    .sidebar
+                    .clamp_pages(&self.current.order, &self.current.viewer_order);
+                self.current
+                    .organizer
+                    .set_document(self.current.viewer.page_count());
+                self.current.organizer.offset = offset;
+                self.current
+                    .organizer
+                    .clamp(self.current.viewer.page_count());
+                self.current.document_busy = false;
 
                 let selected: Vec<_> = selection
                     .into_iter()
@@ -2676,53 +2883,56 @@ impl App {
                     .collect();
                 let focus_slot = focus.and_then(|source| self.edit_slot(source));
 
-                match self.view_mode {
+                match self.current.view_mode {
                     ViewMode::Reader => {
                         if let Some(slot) = focus_slot {
-                            self.viewer.go_to_page(slot);
+                            self.current.viewer.go_to_page(slot);
                         }
                     }
                     ViewMode::Organizer => {
-                        self.organizer.selected.clear();
-                        self.organizer.selected.extend(selected.iter().copied());
-                        self.organizer.anchor = focus
+                        self.current.organizer.selected.clear();
+                        self.current
+                            .organizer
+                            .selected
+                            .extend(selected.iter().copied());
+                        self.current.organizer.anchor = focus
                             .filter(|source| self.edit_slot(*source).is_some())
                             .or_else(|| selected.first().copied());
-                        if let Some(anchor) = self.organizer.anchor {
-                            self.organizer.reveal_source(
+                        if let Some(anchor) = self.current.organizer.anchor {
+                            self.current.organizer.reveal_source(
                                 anchor,
-                                self.viewer.page_count(),
-                                &self.order,
+                                self.current.viewer.page_count(),
+                                &self.current.order,
                             );
                         }
                     }
                 }
 
-                if let Some(mut animation) = self.pending_edit_animation.take() {
+                if let Some(mut animation) = self.current.pending_edit_animation.take() {
                     animation.restart();
-                    self.edit_animation = Some(animation);
+                    self.current.edit_animation = Some(animation);
                 }
 
                 self.refresh_page_input();
-                if self.find.open {
+                if self.current.find.open {
                     self.search();
                 }
             }
             engine::Event::EditFailed { doc, error } if Some(doc) == current => {
-                self.external_drop = file_drop::State::default();
-                self.document_busy = false;
-                if let Some(previous) = self.pending_edit_previous.take() {
-                    self.edits.restore(previous);
-                    self.order = self.edits.current().order.clone();
+                self.current.external_drop = file_drop::State::default();
+                self.current.document_busy = false;
+                if let Some(previous) = self.current.pending_edit_previous.take() {
+                    self.current.edits.restore(previous);
+                    self.current.order = self.current.edits.current().order.clone();
                 }
-                self.pending_edit_animation = None;
-                self.pending_edit_focus = None;
-                self.pending_edit_selection.clear();
+                self.current.pending_edit_animation = None;
+                self.current.pending_edit_focus = None;
+                self.current.pending_edit_selection.clear();
                 self.notify(format!("无法编辑 PDF。{error}"), Tone::Error);
             }
             engine::Event::Edited(_) | engine::Event::EditFailed { .. } => {}
             engine::Event::OpenFailed { path, error } => {
-                self.opening = None;
+                self.current.opening = None;
 
                 let name = path
                     .file_name()
@@ -2733,30 +2943,32 @@ impl App {
             }
             engine::Event::Tile { doc, key, bitmap } if Some(doc) == current => {
                 trace::mark("first tile received");
-                self.viewer.insert_tile(key, bitmap);
+                self.current.viewer.insert_tile(key, bitmap);
             }
             engine::Event::Thumbnail { doc, page, bitmap } if Some(doc) == current => {
-                self.viewer.insert_thumbnail(page, bitmap);
+                self.current.viewer.insert_thumbnail(page, bitmap);
             }
             engine::Event::Text { doc, page, text } if Some(doc) == current => {
-                self.viewer.insert_text(page, text);
+                self.current.viewer.insert_text(page, text);
             }
             engine::Event::Matches {
                 doc,
                 search,
                 matches,
-            } if Some(doc) == current && search == self.find.id => {
-                self.viewer.add_matches(matches);
+            } if Some(doc) == current && search == self.current.find.id => {
+                self.current.viewer.add_matches(matches);
             }
             engine::Event::SearchDone {
                 doc,
                 search,
                 capped,
-            } if Some(doc) == current && search == self.find.id => {
-                trace::note(|| format!("search done: {} matches", self.viewer.match_count()));
-                self.find.searching = false;
-                self.find.capped = capped;
-                self.viewer.finish_search();
+            } if Some(doc) == current && search == self.current.find.id => {
+                trace::note(|| {
+                    format!("search done: {} matches", self.current.viewer.match_count())
+                });
+                self.current.find.searching = false;
+                self.current.find.capped = capped;
+                self.current.viewer.finish_search();
             }
             engine::Event::Tile { .. }
             | engine::Event::Thumbnail { .. }
@@ -2773,7 +2985,7 @@ impl App {
                     JobKind::Raster => "正在导出页面…",
                 };
 
-                self.toast = Some(Toast {
+                self.current.toast = Some(Toast {
                     text: label.into(),
                     tone: Tone::Info,
                     expires: None,
@@ -2792,14 +3004,14 @@ impl App {
                 bytes,
             } => {
                 if Some(doc) == current
-                    && request == self.estimate_revision
-                    && let Some(dialog) = &mut self.dialog
+                    && request == self.current.estimate_revision
+                    && let Some(dialog) = &mut self.current.dialog
                 {
                     dialog.estimate = Some(bytes);
                 }
             }
             engine::Event::Exported(path) => {
-                self.document_busy = false;
+                self.current.document_busy = false;
                 let name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
@@ -2809,41 +3021,45 @@ impl App {
             }
             engine::Event::Saved { info, path } if Some(info.id) == current => {
                 let selected: Vec<_> = self
+                    .current
                     .organizer
                     .selected
                     .iter()
                     .filter_map(|source| self.edit_slot(*source))
                     .collect();
                 let anchor = self
+                    .current
                     .organizer
                     .focused()
                     .and_then(|source| self.edit_slot(source));
-                self.viewer.update_document_info(info.clone());
-                self.sidebar.update_document(&info);
-                self.order.reset(self.viewer.page_count());
-                self.edits.reset(self.viewer.page_count());
-                self.viewer_order.reset(self.viewer.page_count());
-                self.sidebar.clamp_pages(&self.order, &self.viewer_order);
-                if self.view_mode == ViewMode::Organizer {
-                    self.organizer.selected.clear();
-                    self.organizer.selected.extend(selected.iter().copied());
-                    self.organizer.anchor = anchor.or_else(|| selected.first().copied());
+                self.current.viewer.update_document_info(info.clone());
+                self.current.sidebar.update_document(&info);
+                self.current.order.reset(self.current.viewer.page_count());
+                self.current.edits.reset(self.current.viewer.page_count());
+                self.current
+                    .viewer_order
+                    .reset(self.current.viewer.page_count());
+                self.current
+                    .sidebar
+                    .clamp_pages(&self.current.order, &self.current.viewer_order);
+                if self.current.view_mode == ViewMode::Organizer {
+                    self.current.organizer.selected.clear();
+                    self.current
+                        .organizer
+                        .selected
+                        .extend(selected.iter().copied());
+                    self.current.organizer.anchor = anchor.or_else(|| selected.first().copied());
                 }
-                self.document_busy = false;
+                self.current.document_busy = false;
                 let name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 self.notify(format!("已保存 {name}"), Tone::Info);
-                if self.leave_after_save
-                    && let Some(action) = self.leave_action.take()
-                {
-                    return self.finish_leave(action);
-                }
             }
             engine::Event::Saved { .. } => {}
             engine::Event::Extracted { path, pages } => {
-                self.document_busy = false;
+                self.current.document_busy = false;
                 let name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
@@ -2856,7 +3072,7 @@ impl App {
                 after,
                 replaced,
             } => {
-                self.document_busy = false;
+                self.current.document_busy = false;
                 let name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
@@ -2883,21 +3099,21 @@ impl App {
                 };
                 self.notify(message, Tone::Info);
             }
-            engine::Event::Printed => self.notify("已发送至打印机", Tone::Info),
+            engine::Event::Printed => {
+                self.current.document_busy = false;
+                self.notify("已发送至打印机", Tone::Info);
+            }
             engine::Event::JobFailed { kind, error } => {
-                if kind == JobKind::Save {
-                    self.leave_action = None;
-                    self.leave_after_save = false;
-                }
                 if matches!(
                     kind,
                     JobKind::Save
+                        | JobKind::Print
                         | JobKind::Extract
                         | JobKind::Compact
                         | JobKind::Raster
                         | JobKind::Export
                 ) {
-                    self.document_busy = false;
+                    self.current.document_busy = false;
                 }
                 let what = match kind {
                     JobKind::Export => "导出失败",
@@ -2975,6 +3191,7 @@ impl App {
         }
 
         match key.as_ref() {
+            Key::Character("w") => self.active_tab_id().map(Message::CloseDocumentTab),
             Key::Character("s") if modifiers.shift() => Some(Message::SaveAs),
             Key::Character("s") => Some(Message::Save),
             Key::Character("z") if modifiers.shift() => Some(Message::Redo),
@@ -2987,7 +3204,7 @@ impl App {
     }
 
     fn key_pressed(&mut self, key: Key, modifiers: keyboard::Modifiers) -> Task<Message> {
-        if self.dialog.is_some() {
+        if self.current.dialog.is_some() {
             return if key == Key::Named(Named::Escape) {
                 self.handle(Message::DialogClose)
             } else {
@@ -2998,7 +3215,7 @@ impl App {
             return self.handle(message);
         }
 
-        if self.view_mode == ViewMode::Organizer {
+        if self.current.view_mode == ViewMode::Organizer {
             return self.organizer_key_pressed(key, modifiers);
         }
 
@@ -3007,38 +3224,44 @@ impl App {
 
         match key.as_ref() {
             Key::Character("f") if command => return self.open_find(),
-            Key::Character("g") if command && self.find.open => self.viewer.step_match(step),
-            Key::Named(Named::F3) if self.find.open => self.viewer.step_match(step),
+            Key::Character("g") if command && self.current.find.open => {
+                self.current.viewer.step_match(step)
+            }
+            Key::Named(Named::F3) if self.current.find.open => self.current.viewer.step_match(step),
             Key::Named(Named::F3) => return self.open_find(),
-            Key::Named(Named::Enter) if self.find.open => self.viewer.step_match(step),
+            Key::Named(Named::Enter) if self.current.find.open => {
+                self.current.viewer.step_match(step)
+            }
             Key::Character("o") if command => return self.handle(Message::OpenDialog),
             Key::Character("p") if command => return self.handle(Message::Print),
             Key::Character("e") if command => return self.handle(Message::Export),
             Key::Character("b") if command => {
-                self.sidebar.open = !self.sidebar.open;
-                self.motion.set_sidebar(self.sidebar.open);
+                self.current.sidebar.open = !self.current.sidebar.open;
+                self.current.motion.set_sidebar(self.current.sidebar.open);
             }
             Key::Character("c") if command => {
-                if let Some((from, to, granularity)) = self.viewer.selection() {
-                    self.engine.copy(from, to, granularity);
+                if let Some((from, to, granularity)) = self.current.viewer.selection() {
+                    self.current.engine.copy(from, to, granularity);
                 }
             }
-            Key::Character("a") if command => self.viewer.select_all(),
-            Key::Character("=" | "+") if command => self.viewer.zoom_step(1),
-            Key::Character("-") if command => self.viewer.zoom_step(-1),
-            Key::Character("0") if command => self.viewer.zoom_to(1.0, None),
-            Key::Character("1") if command => self.viewer.set_fit(Fit::Width),
-            Key::Character("2") if command => self.viewer.set_fit(Fit::Page),
-            Key::Named(Named::ArrowDown) => self.viewer.scroll_by(0.0, 56.0),
-            Key::Named(Named::ArrowUp) => self.viewer.scroll_by(0.0, -56.0),
-            Key::Named(Named::ArrowRight) => self.viewer.scroll_by(56.0, 0.0),
-            Key::Named(Named::ArrowLeft) => self.viewer.scroll_by(-56.0, 0.0),
-            Key::Named(Named::PageDown) => self.viewer.scroll_by_viewport(1.0),
-            Key::Named(Named::PageUp) => self.viewer.scroll_by_viewport(-1.0),
-            Key::Named(Named::Space) if modifiers.shift() => self.viewer.scroll_by_viewport(-1.0),
-            Key::Named(Named::Space) => self.viewer.scroll_by_viewport(1.0),
-            Key::Named(Named::Home) => self.viewer.go_to_start(),
-            Key::Named(Named::End) => self.viewer.go_to_end(),
+            Key::Character("a") if command => self.current.viewer.select_all(),
+            Key::Character("=" | "+") if command => self.current.viewer.zoom_step(1),
+            Key::Character("-") if command => self.current.viewer.zoom_step(-1),
+            Key::Character("0") if command => self.current.viewer.zoom_to(1.0, None),
+            Key::Character("1") if command => self.current.viewer.set_fit(Fit::Width),
+            Key::Character("2") if command => self.current.viewer.set_fit(Fit::Page),
+            Key::Named(Named::ArrowDown) => self.current.viewer.scroll_by(0.0, 56.0),
+            Key::Named(Named::ArrowUp) => self.current.viewer.scroll_by(0.0, -56.0),
+            Key::Named(Named::ArrowRight) => self.current.viewer.scroll_by(56.0, 0.0),
+            Key::Named(Named::ArrowLeft) => self.current.viewer.scroll_by(-56.0, 0.0),
+            Key::Named(Named::PageDown) => self.current.viewer.scroll_by_viewport(1.0),
+            Key::Named(Named::PageUp) => self.current.viewer.scroll_by_viewport(-1.0),
+            Key::Named(Named::Space) if modifiers.shift() => {
+                self.current.viewer.scroll_by_viewport(-1.0)
+            }
+            Key::Named(Named::Space) => self.current.viewer.scroll_by_viewport(1.0),
+            Key::Named(Named::Home) => self.current.viewer.go_to_start(),
+            Key::Named(Named::End) => self.current.viewer.go_to_end(),
             _ => {}
         }
 
@@ -3047,83 +3270,114 @@ impl App {
 
     fn organizer_key_pressed(&mut self, key: Key, modifiers: keyboard::Modifiers) -> Task<Message> {
         let command = modifiers.command();
-        let count = self.viewer.page_count();
-        let columns = self.organizer.columns().max(1) as i32;
+        let count = self.current.viewer.page_count();
+        let columns = self.current.organizer.columns().max(1) as i32;
 
         match key.as_ref() {
             Key::Character("f") if command => {
                 self.set_view(ViewMode::Reader);
                 return self.open_find();
             }
-            Key::Character("g") if command && self.find.open => {
+            Key::Character("g") if command && self.current.find.open => {
                 self.set_view(ViewMode::Reader);
-                self.viewer.step_match(step_match(&modifiers))
+                self.current.viewer.step_match(step_match(&modifiers))
             }
-            Key::Named(Named::F3) if self.find.open => {
+            Key::Named(Named::F3) if self.current.find.open => {
                 self.set_view(ViewMode::Reader);
-                self.viewer.step_match(step_match(&modifiers))
+                self.current.viewer.step_match(step_match(&modifiers))
             }
             Key::Named(Named::F3) => {
                 self.set_view(ViewMode::Reader);
                 return self.open_find();
             }
-            Key::Named(Named::Enter) if self.find.open => {
+            Key::Named(Named::Enter) if self.current.find.open => {
                 self.set_view(ViewMode::Reader);
-                self.viewer.step_match(step_match(&modifiers))
+                self.current.viewer.step_match(step_match(&modifiers))
             }
             Key::Character("o") if command => return self.handle(Message::OpenDialog),
             Key::Character("p") if command => return self.handle(Message::Print),
             Key::Character("e") if command => return self.handle(Message::Export),
             Key::Character("b") if command => {
-                self.sidebar.open = !self.sidebar.open;
-                self.motion.set_sidebar(self.sidebar.open);
+                self.current.sidebar.open = !self.current.sidebar.open;
+                self.current.motion.set_sidebar(self.current.sidebar.open);
             }
-            Key::Character("a") if command => self.organizer.select_all(count, &self.order),
+            Key::Character("a") if command => self
+                .current
+                .organizer
+                .select_all(count, &self.current.order),
             Key::Character("1") if command => self.set_view(ViewMode::Reader),
             Key::Character("2") if command => self.set_view(ViewMode::Organizer),
             Key::Character("=" | "+") if command => {
-                self.organizer.track =
-                    (self.organizer.track + 20.0).clamp(organizer::MIN_TRACK, organizer::MAX_TRACK);
-                self.organizer.clamp(count);
+                self.current.organizer.track = (self.current.organizer.track + 20.0)
+                    .clamp(organizer::MIN_TRACK, organizer::MAX_TRACK);
+                self.current.organizer.clamp(count);
             }
             Key::Character("-") if command => {
-                self.organizer.track =
-                    (self.organizer.track - 20.0).clamp(organizer::MIN_TRACK, organizer::MAX_TRACK);
-                self.organizer.clamp(count);
+                self.current.organizer.track = (self.current.organizer.track - 20.0)
+                    .clamp(organizer::MIN_TRACK, organizer::MAX_TRACK);
+                self.current.organizer.clamp(count);
             }
             Key::Character("0") if command => {
-                self.organizer.track = organizer::DEFAULT_TRACK;
-                self.organizer.clamp(count);
+                self.current.organizer.track = organizer::DEFAULT_TRACK;
+                self.current.organizer.clamp(count);
             }
             Key::Named(Named::Delete) => return self.handle(Message::DeletePages),
-            Key::Named(Named::ArrowDown) => self.organizer.move_by(columns, count, &self.order),
-            Key::Named(Named::ArrowUp) => self.organizer.move_by(-columns, count, &self.order),
-            Key::Named(Named::ArrowRight) => self.organizer.move_by(1, count, &self.order),
-            Key::Named(Named::ArrowLeft) => self.organizer.move_by(-1, count, &self.order),
+            Key::Named(Named::ArrowDown) => {
+                self.current
+                    .organizer
+                    .move_by(columns, count, &self.current.order)
+            }
+            Key::Named(Named::ArrowUp) => {
+                self.current
+                    .organizer
+                    .move_by(-columns, count, &self.current.order)
+            }
+            Key::Named(Named::ArrowRight) => {
+                self.current
+                    .organizer
+                    .move_by(1, count, &self.current.order)
+            }
+            Key::Named(Named::ArrowLeft) => {
+                self.current
+                    .organizer
+                    .move_by(-1, count, &self.current.order)
+            }
             Key::Named(Named::PageDown) => {
-                self.organizer
-                    .scroll_by(self.organizer.size.height * 0.9, count);
+                self.current
+                    .organizer
+                    .scroll_by(self.current.organizer.size.height * 0.9, count);
             }
             Key::Named(Named::PageUp) => {
-                self.organizer
-                    .scroll_by(-self.organizer.size.height * 0.9, count);
+                self.current
+                    .organizer
+                    .scroll_by(-self.current.organizer.size.height * 0.9, count);
             }
             Key::Named(Named::Space) if modifiers.shift() => {
-                self.organizer
-                    .scroll_by(-self.organizer.size.height * 0.9, count);
+                self.current
+                    .organizer
+                    .scroll_by(-self.current.organizer.size.height * 0.9, count);
             }
             Key::Named(Named::Space) => {
-                self.organizer
-                    .scroll_by(self.organizer.size.height * 0.9, count);
+                self.current
+                    .organizer
+                    .scroll_by(self.current.organizer.size.height * 0.9, count);
             }
-            Key::Named(Named::Home) => self.organizer.move_by(-(count as i32), count, &self.order),
-            Key::Named(Named::End) => self.organizer.move_by(count as i32, count, &self.order),
+            Key::Named(Named::Home) => {
+                self.current
+                    .organizer
+                    .move_by(-(count as i32), count, &self.current.order)
+            }
+            Key::Named(Named::End) => {
+                self.current
+                    .organizer
+                    .move_by(count as i32, count, &self.current.order)
+            }
             Key::Named(Named::Enter) => {
-                if let Some(source) = self.organizer.focused()
+                if let Some(source) = self.current.organizer.focused()
                     && let Some(page) = self.viewer_slot(source)
                 {
                     self.set_view(ViewMode::Reader);
-                    self.viewer.go_to_page(page);
+                    self.current.viewer.go_to_page(page);
                 }
             }
             _ => {}
@@ -3254,11 +3508,7 @@ fn reader_wanted(viewer: &mut Viewer, sidebar_pages: &[u32]) -> engine::Wanted {
 
 /// Escape, whether or not a widget took it: a focused text field does, to
 /// drop its focus, and the key should still close the find bar.
-fn escape(
-    event: iced::Event,
-    _status: iced::event::Status,
-    _window: window::Id,
-) -> Option<Message> {
+fn escape(event: iced::Event, status: iced::event::Status, _window: window::Id) -> Option<Message> {
     match event {
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(Named::Escape),
@@ -3270,6 +3520,30 @@ fn escape(
             repeat: false,
             ..
         }) if modifiers.is_empty() => Some(Message::ToggleImmersive),
+        // Text fields may capture modified character keys; keep window-level
+        // open/close available there without duplicating keyboard::listen().
+        iced::Event::Keyboard(
+            ref key @ keyboard::Event::KeyPressed {
+                key: Key::Character(ref c),
+                modifiers,
+                repeat: false,
+                ..
+            },
+        ) if status == iced::event::Status::Captured
+            && modifiers.command()
+            && !modifiers.alt()
+            && matches!(c.as_str(), "w" | "o") =>
+        {
+            Some(Message::Key(key.clone()))
+        }
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Tab),
+            modifiers,
+            repeat: false,
+            ..
+        }) if modifiers.command() && !modifiers.alt() => {
+            Some(Message::CycleTabs(modifiers.shift()))
+        }
         _ => None,
     }
 }
@@ -3286,6 +3560,7 @@ fn window_event(
         iced::Event::Window(window::Event::CloseRequested) => {
             Some(Message::WindowAction(WindowAction::Close))
         }
+        iced::Event::Window(window::Event::Unfocused) => Some(Message::DismissMenus),
         iced::Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
         iced::Event::Window(window::Event::FileHovered(path)) => Some(Message::FileHovered(path)),
         iced::Event::Window(window::Event::FilesHoveredLeft) => Some(Message::FileHoverLeft),
@@ -3635,11 +3910,11 @@ pub fn run(options: Options) -> iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::tests::fixture_path;
+    pub(super) use crate::engine::tests::fixture_path;
     use crate::ui::viewer::tests::on_screen;
 
     /// Runs updates until `done`, as the engine's wake-ups would.
-    fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
+    pub(super) fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
 
         while !done(app) {
@@ -3685,7 +3960,7 @@ mod tests {
         let (mut first, _) = App::boot(Options::default());
         first.remember_reading = true;
         first.reading_path = Some(record_path.clone());
-        first.open(fixture_path());
+        let _ = first.open_files(vec![fixture_path()]);
         settle(&mut first, |app| app.viewer.document().is_some());
         let _ = first.update(Message::GoTo(1));
         let _ = first.update(Message::Viewer(Interaction::Panned { dx: 0.0, dy: 150.0 }));
@@ -3703,7 +3978,7 @@ mod tests {
         let (mut reopened, _) = App::boot(Options::default());
         reopened.remember_reading = true;
         reopened.reading_path = Some(record_path);
-        reopened.open(fixture_path());
+        let _ = reopened.open_files(vec![fixture_path()]);
         settle(&mut reopened, |app| app.viewer.document().is_some());
         assert_eq!(reopened.viewer.reading_position().page, expected.page);
         assert!((reopened.viewer.reading_position().top - expected.top).abs() < 0.1);
@@ -3731,7 +4006,7 @@ mod tests {
             app.remember_reading = true;
             app.reading_path = Some(path.clone());
             app.reading_suppressed = true;
-            app.open(file);
+            let _ = app.open_files(vec![file]);
             app.reading_suppressed = true;
             settle(&mut app, |app| app.viewer.document().is_some());
             assert_eq!(app.viewer.reading_position().page, saved.page);
@@ -3976,15 +4251,17 @@ mod tests {
             }
             app.motion.view = Tween::new(1.0);
             app.view_transition = None;
-            app.viewer.set_viewport(if immersive {
+            let viewport = if immersive {
                 Size::new(1360.0, 870.0)
             } else {
                 ui::page_view_size(&app, Size::new(1360.0, 870.0))
-            });
-            app.organizer.set_size(
+            };
+            app.viewer.set_viewport(viewport);
+            let tab = &mut app.current;
+            tab.organizer.set_size(
                 Size::new(1360.0, 768.0),
-                app.viewer.page_count(),
-                &app.order,
+                tab.viewer.page_count(),
+                &tab.order,
             );
             app.sync();
             settle(&mut app, |app| {
@@ -4054,7 +4331,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_documents_offers_cancel_or_save_before_continuing() {
+    fn dirty_tab_survives_switch_and_saves_in_background() {
         let path = std::env::temp_dir().join(format!("folio-leave-{}.pdf", std::process::id()));
         std::fs::copy(fixture_path(), &path).unwrap();
         let (mut app, _) = App::boot(Options {
@@ -4065,18 +4342,30 @@ mod tests {
         let _ = app.update(Message::Rotate(1));
         settle(&mut app, |app| !app.document_busy);
         assert!(app.edits.dirty());
-        let _ = app.update(Message::Open(Some(fixture_path())));
-        assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Leave);
-        assert_eq!(app.document().unwrap().path, path);
-        let _ = app.update(Message::DialogClose);
-        assert!(app.leave_action.is_none());
+        let first = app.active_tab_id().unwrap();
+        let order = app.order.clone();
+        let _ = app.update(Message::OpenFiles(vec![fixture_path()]));
+        let second = app.active_tab_id().unwrap();
+        assert_ne!(first, second);
+        assert!(app.dialog.is_none());
+        settle(&mut app, |app| app.document().is_some());
+        let _ = app.update(Message::Find);
+        let _ = app.update(Message::FindInput("Folio".into()));
+        let _ = app.update(Message::ZoomTo(1.75));
+        let _ = app.update(Message::SelectDocumentTab(first));
         assert!(app.edits.dirty());
-        let _ = app.update(Message::Open(Some(fixture_path())));
-        let _ = app.update(Message::LeaveChoice(LeaveChoice::Save));
-        settle(&mut app, |app| {
-            app.opening.is_none() && app.document().is_some_and(|doc| doc.path == fixture_path())
-        });
+        assert_eq!(app.order.as_sources(), order.as_sources());
+        assert!(!app.find.open);
+        let _ = app.update(Message::Save);
+        // Switch before processing the save acknowledgement.
+        let _ = app.handle(Message::SelectDocumentTab(second));
+        settle(&mut app, |app| !app.parked[&first].document_busy);
+        assert!(!app.parked[&first].edits.dirty());
+        assert_eq!(app.document().unwrap().path, fixture_path());
+        assert_eq!(app.find.query, "Folio");
+        assert!((app.viewer.zoom() - 1.75).abs() < 0.001);
         assert!(!app.edits.dirty());
+        drop(app);
         let saved = crate::engine::tests::open_path(path.clone());
         assert_eq!(
             saved.doc.pages[0],
@@ -4525,7 +4814,7 @@ mod tests {
     }
 
     #[test]
-    fn opens_another_document_over_the_first() {
+    fn reopening_same_path_reuses_reading_position_and_sidebar() {
         let (mut app, _) = App::boot(Options {
             file: Some(fixture_path()),
             ..Options::default()
@@ -4538,16 +4827,12 @@ mod tests {
         app.viewer.go_to_page(2);
         app.sidebar.show(sidebar::Tab::Outline);
 
-        let _ = app.update(Message::Open(Some(fixture_path())));
+        let _ = app.update(Message::OpenFiles(vec![fixture_path()]));
 
-        settle(&mut app, |app| {
-            app.document().map(|doc| doc.id) != first && app.viewer.is_complete()
-        });
-
-        // From the top again, and whole.
-        assert_eq!(app.viewer.current_page(), 0);
-        assert!(app.opening.is_none());
-        assert_eq!(app.sidebar.tab, sidebar::Tab::Pages);
+        assert_eq!(app.tab_items().len(), 1);
+        assert_eq!(app.document().map(|doc| doc.id), first);
+        assert_eq!(app.viewer.current_page(), 2);
+        assert_eq!(app.sidebar.tab, sidebar::Tab::Outline);
     }
 
     #[test]

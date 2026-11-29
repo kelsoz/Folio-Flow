@@ -146,12 +146,6 @@ impl Default for State {
     }
 }
 
-pub fn reset_scroll() -> Task<Message> {
-    Task::batch([Tab::Outline, Tab::Pages].map(|tab| {
-        iced::widget::operation::snap_to(tab.scroll_id(), scrollable::RelativeOffset::START)
-    }))
-}
-
 fn has_children(doc: &DocInfo, index: usize) -> bool {
     doc.outline
         .get(index + 1)

@@ -320,8 +320,9 @@ mod tests {
             .transition_rect(3, app.viewer.document().unwrap().pages[0])
             + origin(&app);
         assert_eq!(grid, expected);
+        let order = app.order.clone();
         app.organizer
-            .select(12, iced::keyboard::Modifiers::default(), &app.order);
+            .select(12, iced::keyboard::Modifiers::default(), &order);
         switch(&mut app, 1);
         assert_eq!(app.viewer.current_page(), 12);
     }

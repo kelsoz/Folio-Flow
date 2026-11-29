@@ -1,7 +1,7 @@
 //! The document engine.
 //!
 //! PDFium is not thread safe, so a single worker thread owns the library and
-//! the open document. The UI never blocks on it: it publishes what it would
+//! all open tab sessions. The UI never blocks on it: it publishes what it would
 //! like to have (tiles, thumbnails, text) and receives [`Event`]s as the
 //! worker gets to them. Wanted lists are replaced wholesale on every viewport
 //! change, which means work for content that has scrolled away is simply
@@ -14,7 +14,7 @@ pub mod table;
 pub mod text;
 mod worker;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -280,41 +280,56 @@ pub(crate) struct Queue {
     pub copy: Option<CopyRequest>,
     pub search: Option<SearchRequest>,
     pub jobs: VecDeque<Job>,
-    pub shutdown: bool,
+    /// Release the previous foreground view's parsed page cache on the worker.
+    park: bool,
 }
 
-pub(crate) struct Shared {
-    pub queue: Mutex<Queue>,
-    pub wake: Condvar,
+#[derive(Default)]
+struct Workspace {
+    tabs: BTreeMap<u64, Queue>,
+    active: Option<u64>,
+    closing: VecDeque<u64>,
+    shutdown: bool,
 }
 
-/// Handle to the worker thread. Cheap to clone; the worker stops when the
-/// last handle is dropped.
+#[derive(Default)]
+struct Shared {
+    workspace: Mutex<Workspace>,
+    wake: Condvar,
+}
+
+/// A workspace controller or a facade addressing one tab. Clones and tab
+/// facades share one worker; dropping the last one shuts it down.
 #[derive(Clone)]
 pub struct Engine {
-    shared: Arc<Shared>,
-    _guard: Arc<Guard>,
+    tab: Option<u64>,
+    worker: Arc<Guard>,
 }
 
 struct Guard(Arc<Shared>);
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        if let Ok(mut queue) = self.0.queue.lock() {
-            queue.shutdown = true;
+        if let Ok(mut workspace) = self.0.workspace.lock() {
+            workspace.shutdown = true;
         }
-        self.0.wake.notify_all();
+        self.0.wake.notify_one();
     }
 }
 
 impl Engine {
-    /// Starts the worker. `emit` is called on the worker thread.
+    /// Starts a standalone, single-document worker.
     pub fn spawn(emit: impl Fn(Event) + Send + 'static) -> Self {
-        let shared = Arc::new(Shared {
-            queue: Mutex::new(Queue::default()),
-            wake: Condvar::new(),
-        });
+        let root = Self::workspace(move |_, event| emit(event));
+        let engine = root.for_tab(0);
+        root.activate_tab(0);
+        engine
+    }
 
+    /// Starts a workspace. All events, including failures and job progress,
+    /// are tagged with the originating tab rather than the current selection.
+    pub fn workspace(emit: impl Fn(u64, Event) + Send + 'static) -> Self {
+        let shared = Arc::new(Shared::default());
         std::thread::Builder::new()
             .name("pdf-engine".into())
             .spawn({
@@ -324,16 +339,66 @@ impl Engine {
             .expect("spawn engine thread");
 
         Self {
-            _guard: Arc::new(Guard(shared.clone())),
-            shared,
+            tab: None,
+            worker: Arc::new(Guard(shared)),
         }
     }
 
-    fn with_queue(&self, f: impl FnOnce(&mut Queue)) {
-        if let Ok(mut queue) = self.shared.queue.lock() {
-            f(&mut queue);
+    /// Returns a document facade. Use a fresh tab ID for each new tab, even
+    /// when reopening the same path, so late events cannot address a new tab.
+    pub fn for_tab(&self, tab: u64) -> Self {
+        self.with_workspace(|workspace| {
+            workspace.tabs.entry(tab).or_default();
+        });
+        Self {
+            tab: Some(tab),
+            worker: self.worker.clone(),
         }
-        self.shared.wake.notify_one();
+    }
+
+    /// Switches viewport scheduling to a registered tab. A late selection
+    /// for an already closed tab cannot park the visible document.
+    pub fn activate_tab(&self, tab: u64) {
+        self.with_workspace(|workspace| {
+            if workspace.tabs.contains_key(&tab) && workspace.active != Some(tab) {
+                if let Some(queue) = workspace.active.and_then(|id| workspace.tabs.get_mut(&id)) {
+                    queue.park = true;
+                    queue.wanted = Wanted::default();
+                }
+                workspace.active = Some(tab);
+            }
+        });
+    }
+
+    /// Stops accepting work immediately. PDFium objects are released by
+    /// their owning worker after any step already in progress.
+    pub fn close_tab(&self, tab: u64) {
+        self.with_workspace(|workspace| {
+            if workspace.active == Some(tab) {
+                workspace.active = None;
+            }
+            if workspace.tabs.remove(&tab).is_some() {
+                workspace.closing.push_back(tab);
+            }
+        });
+    }
+
+    fn with_workspace(&self, f: impl FnOnce(&mut Workspace)) {
+        let shared = &self.worker.0;
+        if let Ok(mut workspace) = shared.workspace.lock() {
+            f(&mut workspace);
+        }
+        shared.wake.notify_one();
+    }
+
+    fn with_queue(&self, f: impl FnOnce(&mut Queue)) {
+        if let Some(tab) = self.tab {
+            self.with_workspace(|workspace| {
+                if let Some(queue) = workspace.tabs.get_mut(&tab) {
+                    f(queue);
+                }
+            });
+        }
     }
 
     /// Opens a document, replacing the current one and cancelling its work.
@@ -539,6 +604,106 @@ pub(crate) mod tests {
                 _ => None,
             })
             .text(0..u32::MAX)
+    }
+
+    #[test]
+    fn one_worker_serves_background_edits_search_and_save_but_only_foreground_views() {
+        let (tx, rx) = mpsc::channel();
+        let root = Engine::workspace(move |tab, event| {
+            let _ = tx.send((std::thread::current().id(), tab, event));
+        });
+        let thread = std::cell::Cell::new(None);
+        let next = |tab| {
+            let (worker, owner, event) = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!(owner, tab, "event from wrong tab: {event:?}");
+            if let Some(previous) = thread.replace(Some(worker)) {
+                assert_eq!(previous, worker, "both documents share one PDFium thread");
+            }
+            event
+        };
+        let a = root.for_tab(1);
+        let b = root.for_tab(2);
+        root.activate_tab(1);
+        a.open(fixture_path(), None);
+        let Event::Opened(original) = next(1) else {
+            panic!("A didn't open")
+        };
+        b.open(fixture_path(), None);
+        let Event::Opened(background) = next(2) else {
+            panic!("B didn't open")
+        };
+        assert_ne!(original.id, background.id);
+
+        let view = || Wanted {
+            texts: vec![0],
+            ..Wanted::default()
+        };
+        b.want(background.id, view());
+        // The search makes progress without waking B's view. A text event
+        // prior to its completion would mean a hidden viewport was rendered.
+        b.search(17, "no-such-match".into(), 0);
+        assert!(
+            matches!(next(2), Event::SearchDone { doc, search: 17, .. } if doc == background.id)
+        );
+        b.apply_edit(EditRequest {
+            doc: background.id,
+            sources: vec![2],
+            rotations: Vec::new(),
+        });
+        let Event::Edited(edited) = next(2) else {
+            panic!("B didn't finish its edit")
+        };
+        assert_eq!(edited.pages.len(), 1);
+        let saved = disposable_fixture();
+        b.save(saved.clone());
+        assert!(
+            matches!(next(2), Event::Saved { info, path } if path == saved && info.id == edited.id)
+        );
+
+        a.want(original.id, view());
+        assert!(matches!(next(1), Event::Text { doc, .. } if doc == original.id));
+        b.want(edited.id, view());
+        root.activate_tab(2);
+        assert!(matches!(next(2), Event::Text { doc, .. } if doc == edited.id));
+        std::fs::remove_file(saved).unwrap();
+    }
+
+    #[test]
+    fn closing_one_tab_disarms_its_facades_without_stopping_siblings() {
+        let (tx, rx) = mpsc::channel();
+        let root = Engine::workspace(move |tab, event| {
+            let _ = tx.send((tab, event));
+        });
+        let a = root.for_tab(1);
+        let b = root.for_tab(2);
+        a.open(fixture_path(), None);
+        let next = || rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(next(), (1, Event::Opened(_))));
+        root.close_tab(1);
+        a.open(fixture_path(), None); // a late callback holding a stale facade
+        a.search(1, "no-such-match".into(), 0);
+        root.activate_tab(2);
+        root.activate_tab(1); // a stale selection must not park B
+        drop(a);
+        drop(root); // a live facade still owns the worker
+        b.open(fixture_path(), None);
+        let (2, Event::Opened(doc)) = next() else {
+            panic!("B didn't open")
+        };
+        b.want(
+            doc.id,
+            Wanted {
+                texts: vec![1],
+                ..Wanted::default()
+            },
+        );
+        assert!(matches!(next(), (2, Event::Text { page: 1, .. })));
+        drop(b);
+        // The worker exits and drops its emitter; no time-based quiet window.
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(20)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
     }
 
     #[test]
@@ -864,15 +1029,18 @@ pub(crate) mod tests {
         // Whether asking for the tile, of a UI that has taken in `received`
         // of them, has it rendered. The text is asked for along with it
         // because it always answers, and after any tile.
-        let ask = |received| {
+        let ask = |doc, received| {
             let mut rendered = false;
 
-            fixture.want(Wanted {
-                received,
-                tiles: vec![key],
-                texts: vec![0],
-                ..Wanted::default()
-            });
+            fixture.engine.want(
+                doc,
+                Wanted {
+                    received,
+                    tiles: vec![key],
+                    texts: vec![0],
+                    ..Wanted::default()
+                },
+            );
 
             fixture.wait(|event| match event {
                 Event::Tile { .. } => {
@@ -886,14 +1054,27 @@ pub(crate) mod tests {
             rendered
         };
 
-        assert!(ask(0), "rendered the first time");
+        let doc = fixture.doc.id;
+        assert!(ask(doc, 0), "rendered the first time");
 
         // Asked for by a UI that has not seen it yet: it is on its way.
-        assert!(!ask(0), "not rendered while in flight");
+        assert!(!ask(doc, 0), "not rendered while in flight");
 
         // The UI has had it, and wants it still: it let go of it.
-        assert!(ask(1), "rendered again once dropped");
-        assert!(!ask(1), "and is on its way again");
+        assert!(ask(doc, 1), "rendered again once dropped");
+        assert!(!ask(doc, 1), "and is on its way again");
+
+        fixture.engine.apply_edit(EditRequest {
+            doc,
+            sources: vec![2],
+            rotations: Vec::new(),
+        });
+        let edited = fixture.wait(|event| match event {
+            Event::Edited(info) => Some(info.id),
+            _ => None,
+        });
+        assert!(ask(edited, 0), "new revision has no in-flight tiles");
+        assert!(ask(edited, 1), "new revision counts receipts from zero");
     }
 
     #[test]

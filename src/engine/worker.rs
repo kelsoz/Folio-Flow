@@ -1,6 +1,7 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::ops::Bound::{Excluded, Unbounded};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -13,11 +14,11 @@ use super::table::Rule;
 use super::text::{self, Glyph, LINK_LIMIT, Rect, URI_LIMIT};
 use super::{
     Bitmap, CopyRequest, DocInfo, EditRequest, Event, ImportRequest, Job, JobKind, Link,
-    MATCH_LIMIT, Match, Open, OutlineItem, PageSize, PageText, SearchRequest, Shared,
+    MATCH_LIMIT, Match, Open, OutlineItem, PageSize, PageText, Queue, SearchRequest, Shared,
     THUMBNAIL_WIDTH, TILE, Target, TileKey, Wanted, markdown, page_pixels, print, raster,
 };
 
-type Emit = Box<dyn Fn(Event) + Send>;
+type Emit = dyn Fn(u64, Event) + Send;
 
 /// Parsed pages kept alive between tasks. Tiles of the same page arrive in
 /// bursts, and re-parsing a content stream per tile would dominate. No more
@@ -56,103 +57,66 @@ fn exclusive() -> MutexGuard<'static, ()> {
     EXCLUSIVE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
+pub(super) fn run(shared: Arc<Shared>, emit: Box<Emit>) {
     let pdfium = {
         let _exclusive = exclusive();
-
         pdfium()
     };
     trace::mark("engine: pdfium bound");
 
-    loop {
-        let Some(Open { path, plan }) = next_open(&shared) else {
-            return;
-        };
-
-        let pdfium = match pdfium {
-            Ok(pdfium) => pdfium,
-            Err(error) => {
-                emit(Event::OpenFailed {
-                    path,
-                    error: error.clone(),
-                });
-                continue;
+    let mut sessions = BTreeMap::new();
+    let mut last_tab = 0;
+    while let Some((tab, work)) = next_work(&shared, &sessions, last_tab) {
+        last_tab = tab;
+        match work {
+            Work::Close => {
+                let _exclusive = exclusive();
+                sessions.remove(&tab);
             }
-        };
-
-        let opened = {
-            let _exclusive = exclusive();
-
-            pdfium.load_pdf_from_file(&path, None).map(|document| {
-                (
-                    Arc::new(describe(&document, next_document_id(), &path)),
-                    document,
-                )
-            })
-        };
-
-        let (info, document) = match opened {
-            Ok(opened) => opened,
-            Err(error) => {
-                emit(Event::OpenFailed {
-                    path,
-                    error: describe_open_error(&error),
-                });
-                continue;
+            Work::Open(Open { path, plan }) => {
+                let opened = {
+                    let _exclusive = exclusive();
+                    sessions.remove(&tab);
+                    pdfium.as_ref().map_err(Clone::clone).and_then(|pdfium| {
+                        let doc = pdfium
+                            .load_pdf_from_file(&path, None)
+                            .map_err(|e| describe_open_error(&e))?;
+                        let info = Arc::new(describe(&doc, next_document_id(), &path));
+                        Ok(Session::new(tab, pdfium, doc, info, &*emit))
+                    })
+                };
+                match opened {
+                    Ok(session) => {
+                        trace::mark("engine: document described");
+                        let info = session.info.clone();
+                        sessions.insert(tab, session);
+                        if let Some(plan) = plan {
+                            let wanted = plan(&info);
+                            if let Ok(mut workspace) = shared.workspace.lock()
+                                && let Some(queue) = workspace.tabs.get_mut(&tab)
+                                && queue.open.is_none()
+                            {
+                                queue.doc = info.id;
+                                queue.wanted = wanted;
+                            }
+                        }
+                        emit(tab, Event::Opened(info));
+                    }
+                    Err(error) => emit(tab, Event::OpenFailed { path, error }),
+                }
             }
-        };
-
-        trace::mark("engine: document described");
-
-        // Start on what the UI is expected to ask for, unless it has moved
-        // on to another document already.
-        if let Some(plan) = plan {
-            let wanted = plan(&info);
-
-            if let Ok(mut queue) = shared.queue.lock()
-                && queue.open.is_none()
-            {
-                queue.doc = info.id;
-                queue.wanted = wanted;
+            Work::Task(task) => {
+                let _exclusive = exclusive();
+                sessions
+                    .get_mut(&tab)
+                    .expect("task has a session")
+                    .perform(task);
             }
-        }
-
-        emit(Event::Opened(info.clone()));
-
-        let mut session = Session {
-            pdfium,
-            pages: VecDeque::new(),
-            document,
-            source_baseline: None,
-            modified: false,
-            parsed: 0,
-            scratch: None,
-            haystacks: (0..info.pages.len()).map(|_| None).collect(),
-            source_outline: info.outline.clone(),
-            source_title: info.title.clone(),
-            info,
-            shared: &shared,
-            emit: &emit,
-            sent: VecDeque::new(),
-            tiles_sent: 0,
-            copy: None,
-            search: None,
-            job: None,
-        };
-
-        let exit = session.serve();
-
-        // Closing the document and its pages is a call into the library too.
-        {
-            let _exclusive = exclusive();
-
-            drop(session);
-        }
-
-        if exit == Exit::Shutdown {
-            return;
         }
     }
+    // Closing PDFium pages and documents also calls into the library.
+    let _exclusive = exclusive();
+    drop(sessions);
 }
 
 /// PDFium can be bound once per process, so every engine shares this
@@ -184,28 +148,47 @@ fn load_pdfium() -> Result<Pdfium, String> {
     Ok(Pdfium::new(bindings))
 }
 
-/// Blocks until a document should be opened. `None` means shut down.
-fn next_open(shared: &Shared) -> Option<Open> {
-    let mut queue = shared.queue.lock().ok()?;
+enum Work {
+    Close,
+    Open(Open),
+    Task(Task),
+}
 
+/// One unit of work per ready tab in round-robin order. A large export or
+/// search is sliced at page boundaries: it progresses even during scrolling,
+/// and doesn't monopolize PDFium while a different tab needs its first tile.
+fn next_work(
+    shared: &Shared,
+    sessions: &BTreeMap<u64, Session<'_, '_>>,
+    last_tab: u64,
+) -> Option<(u64, Work)> {
+    let mut workspace = shared.workspace.lock().ok()?;
     loop {
-        if queue.shutdown {
+        if workspace.shutdown {
             return None;
         }
-
-        if let Some(open) = queue.open.take() {
-            return Some(open);
+        if let Some(tab) = workspace.closing.pop_front() {
+            return Some((tab, Work::Close));
         }
-
-        // Nothing is open, so nothing else in the queue can be served.
-        queue.wanted = Wanted::default();
-        queue.copy = None;
-        queue.search = None;
-        queue.edit = None;
-        queue.import = None;
-        queue.jobs.clear();
-
-        queue = shared.wake.wait(queue).ok()?;
+        let active = workspace.active;
+        let ready = |(&tab, queue): (&u64, &mut Queue)| {
+            if let Some(open) = queue.open.take() {
+                return Some((tab, Work::Open(open)));
+            }
+            let session = sessions.get(&tab)?;
+            session
+                .next_task(queue, active == Some(tab))
+                .map(|task| (tab, Work::Task(task)))
+        };
+        if let Some(work) = workspace
+            .tabs
+            .range_mut((Excluded(last_tab), Unbounded))
+            .find_map(ready)
+            .or_else(|| workspace.tabs.range_mut(..=last_tab).find_map(ready))
+        {
+            return Some(work);
+        }
+        workspace = shared.wake.wait(workspace).ok()?;
     }
 }
 
@@ -288,14 +271,9 @@ fn collect_outline(first: PdfBookmark, depth: u16, out: &mut Vec<OutlineItem>) {
     }
 }
 
-#[derive(PartialEq)]
-enum Exit {
-    /// Another document is waiting in the queue.
-    Reopen,
-    Shutdown,
-}
-
 enum Task {
+    /// The tab is leaving the foreground. Its document and edit baseline stay open.
+    Park,
     /// Nothing is left to do: let go of what the work needed.
     Tidy,
     /// A tile, and how many the UI had taken in when it asked.
@@ -396,7 +374,7 @@ struct Session<'s, 'p> {
     source_outline: Vec<OutlineItem>,
     source_title: String,
     info: Arc<DocInfo>,
-    shared: &'s Shared,
+    tab: u64,
     emit: &'s Emit,
     /// Tiles sent that the UI is not known to have taken in yet, each with
     /// its place in the count of all sent. See [`Wanted::received`].
@@ -407,116 +385,129 @@ struct Session<'s, 'p> {
     job: Option<Active<'p>>,
 }
 
-impl<'p> Session<'_, 'p> {
-    fn serve(&mut self) -> Exit {
-        loop {
-            let task = {
-                let Ok(mut queue) = self.shared.queue.lock() else {
-                    return Exit::Shutdown;
-                };
+impl<'s, 'p> Session<'s, 'p> {
+    fn new(
+        tab: u64,
+        pdfium: &'p Pdfium,
+        document: PdfDocument<'p>,
+        info: Arc<DocInfo>,
+        emit: &'s Emit,
+    ) -> Self {
+        Self {
+            pdfium,
+            pages: VecDeque::new(),
+            document,
+            source_baseline: None,
+            modified: false,
+            parsed: 0,
+            scratch: None,
+            haystacks: (0..info.pages.len()).map(|_| None).collect(),
+            source_outline: info.outline.clone(),
+            source_title: info.title.clone(),
+            info,
+            tab,
+            emit,
+            sent: VecDeque::new(),
+            tiles_sent: 0,
+            copy: None,
+            search: None,
+            job: None,
+        }
+    }
 
-                loop {
-                    if queue.shutdown {
-                        return Exit::Shutdown;
-                    }
+    fn emit(&self, event: Event) {
+        (self.emit)(self.tab, event);
+    }
 
-                    if queue.open.is_some() {
-                        return Exit::Reopen;
-                    }
+    fn next_task(&self, queue: &mut Queue, active: bool) -> Option<Task> {
+        if std::mem::take(&mut queue.park) {
+            return Some(Task::Park);
+        }
+        // An edit/import changed the document revision while its previous
+        // view was still publishing wanted lists.
+        if queue.doc != self.info.id {
+            queue.wanted = Wanted::default();
+        }
 
-                    // Left over from a document that has since been replaced.
-                    if queue.doc != self.info.id {
-                        queue.wanted = Wanted::default();
-                    }
+        if active && !queue.wanted.tiles.is_empty() {
+            return Some(Task::Tile(
+                queue.wanted.tiles.remove(0),
+                queue.wanted.received,
+            ));
+        }
+        if active && !queue.wanted.texts.is_empty() {
+            return Some(Task::Text(queue.wanted.texts.remove(0)));
+        }
+        if let Some(request) = queue.copy.take() {
+            return Some(Task::Copy(request));
+        }
+        if self.copy.is_some() {
+            return Some(Task::CopyStep);
+        }
+        if let Some(request) = queue.search.take() {
+            return Some(Task::Search(request));
+        }
+        if self.search.is_some() {
+            return Some(Task::SearchStep);
+        }
+        if self.job.is_some() {
+            return Some(Task::Step);
+        }
+        if let Some(import) = queue.import.take() {
+            return Some(Task::Import(import));
+        }
+        if let Some(edit) = queue.edit.take() {
+            return Some(Task::Edit(edit));
+        }
+        if let Some(job) = queue.jobs.pop_front() {
+            return Some(Task::Start(job));
+        }
+        if active && !queue.wanted.thumbnails.is_empty() {
+            return Some(Task::Thumbnail(queue.wanted.thumbnails.remove(0)));
+        }
+        if self.scratch.is_some() || self.parsed >= RECYCLE_AFTER {
+            return Some(Task::Tidy);
+        }
+        None
+    }
 
-                    if !queue.wanted.tiles.is_empty() {
-                        break Task::Tile(queue.wanted.tiles.remove(0), queue.wanted.received);
-                    }
-
-                    if !queue.wanted.texts.is_empty() {
-                        break Task::Text(queue.wanted.texts.remove(0));
-                    }
-
-                    // A copy is interactive, so it runs ahead of long jobs.
-                    if let Some(request) = queue.copy.take() {
-                        break Task::Copy(request);
-                    }
-
-                    if self.copy.is_some() {
-                        break Task::CopyStep;
-                    }
-
-                    // So is a search: its results show as the query is typed.
-                    if let Some(request) = queue.search.take() {
-                        break Task::Search(request);
-                    }
-
-                    if self.search.is_some() {
-                        break Task::SearchStep;
-                    }
-
-                    if self.job.is_some() {
-                        break Task::Step;
-                    }
-
-                    if let Some(import) = queue.import.take() {
-                        break Task::Import(import);
-                    }
-                    if let Some(edit) = queue.edit.take() {
-                        break Task::Edit(edit);
-                    }
-
-                    if let Some(job) = queue.jobs.pop_front() {
-                        break Task::Start(job);
-                    }
-
-                    if !queue.wanted.thumbnails.is_empty() {
-                        break Task::Thumbnail(queue.wanted.thumbnails.remove(0));
-                    }
-
-                    if self.scratch.is_some() || self.parsed >= RECYCLE_AFTER {
-                        break Task::Tidy;
-                    }
-
-                    let Ok(guard) = self.shared.wake.wait(queue) else {
-                        return Exit::Shutdown;
-                    };
-                    queue = guard;
-                }
-            };
-
-            let _exclusive = exclusive();
-
-            match task {
-                Task::Tidy => self.tidy(),
-                Task::Tile(key, received) => self.tile(key, received),
-                Task::Text(page) => self.text(page),
-                Task::Thumbnail(page) => self.thumbnail(page),
-                Task::Copy(request) => {
-                    self.copy = Some(Copy {
-                        page: request.from.page,
-                        request,
-                        out: String::new(),
-                    });
-                }
-                Task::CopyStep => self.copy_step(),
-                Task::Search(request) => {
-                    let last = (self.info.pages.len() as u32).saturating_sub(1);
-
-                    self.search = text::Needle::new(&request.query).map(|needle| Search {
-                        id: request.id,
-                        needle,
-                        from: request.from.min(last),
-                        done: 0,
-                        found: 0,
-                    });
-                }
-                Task::SearchStep => self.search_step(),
-                Task::Edit(edit) => self.apply_edit(edit),
-                Task::Import(import) => self.import_pages(import),
-                Task::Start(job) => self.start(job),
-                Task::Step => self.step(),
+    fn perform(&mut self, task: Task) {
+        match task {
+            Task::Park => {
+                self.pages.clear();
+                self.scratch = None;
+                self.haystacks
+                    .iter_mut()
+                    .for_each(|haystack| *haystack = None);
             }
+            Task::Tidy => self.tidy(),
+            Task::Tile(key, received) => self.tile(key, received),
+            Task::Text(page) => self.text(page),
+            Task::Thumbnail(page) => self.thumbnail(page),
+            Task::Copy(request) => {
+                self.copy = Some(Copy {
+                    page: request.from.page,
+                    request,
+                    out: String::new(),
+                });
+            }
+            Task::CopyStep => self.copy_step(),
+            Task::Search(request) => {
+                let last = (self.info.pages.len() as u32).saturating_sub(1);
+
+                self.search = text::Needle::new(&request.query).map(|needle| Search {
+                    id: request.id,
+                    needle,
+                    from: request.from.min(last),
+                    done: 0,
+                    found: 0,
+                });
+            }
+            Task::SearchStep => self.search_step(),
+            Task::Edit(edit) => self.apply_edit(edit),
+            Task::Import(import) => self.import_pages(import),
+            Task::Start(job) => self.start(job),
+            Task::Step => self.step(),
         }
     }
 
@@ -637,7 +628,7 @@ impl<'p> Session<'_, 'p> {
             self.tiles_sent += 1;
             self.sent.push_back((key, self.tiles_sent));
 
-            (self.emit)(Event::Tile {
+            self.emit(Event::Tile {
                 doc: self.info.id,
                 key,
                 bitmap,
@@ -679,7 +670,7 @@ impl<'p> Session<'_, 'p> {
         };
 
         if let Some(bitmap) = bitmap {
-            (self.emit)(Event::Thumbnail {
+            self.emit(Event::Thumbnail {
                 doc: self.info.id,
                 page: index,
                 bitmap,
@@ -711,7 +702,7 @@ impl<'p> Session<'_, 'p> {
 
         let text = text.unwrap_or_default();
 
-        (self.emit)(Event::Text {
+        self.emit(Event::Text {
             doc: self.info.id,
             page: index,
             text: Arc::new(text),
@@ -803,6 +794,22 @@ impl<'p> Session<'_, 'p> {
         Ok(info)
     }
 
+    /// A structural edit starts a new document ID. The UI discards its
+    /// caches and starts counting received tiles from zero for that ID.
+    /// Saving or parking the same revision must not reset this counter.
+    fn install_revision(&mut self, document: PdfDocument<'p>, sources: &[u32]) {
+        let mut info = describe(&document, next_document_id(), &self.info.path);
+        info.title = self.source_title.clone();
+        info.outline = remap_outline(&self.source_outline, sources);
+        self.reset_document_state(info.pages.len());
+        self.tiles_sent = 0;
+        self.copy = None;
+        self.search = None;
+        self.modified = true;
+        self.document = document;
+        self.info = Arc::new(info);
+    }
+
     fn apply_edit(&mut self, request: EditRequest) {
         if request.doc != self.info.id {
             return;
@@ -810,29 +817,10 @@ impl<'p> Session<'_, 'p> {
 
         match self.rebuild(&request.sources, &request.rotations) {
             Ok(document) => {
-                let mut info = describe(&document, next_document_id(), &self.info.path);
-                info.title = self.source_title.clone();
-                info.outline = remap_outline(&self.source_outline, &request.sources);
-
-                self.pages.clear();
-                self.document = document;
-                self.modified = true;
-                self.scratch = None;
-                self.parsed = 0;
-                self.sent.clear();
-                self.copy = None;
-                self.search = None;
-                self.haystacks = (0..info.pages.len()).map(|_| None).collect();
-                self.info = Arc::new(info);
-
-                if let Ok(mut queue) = self.shared.queue.lock() {
-                    queue.doc = self.info.id;
-                    queue.wanted = Wanted::default();
-                }
-
-                (self.emit)(Event::Edited(self.info.clone()));
+                self.install_revision(document, &request.sources);
+                self.emit(Event::Edited(self.info.clone()));
             }
-            Err(error) => (self.emit)(Event::EditFailed {
+            Err(error) => self.emit(Event::EditFailed {
                 doc: request.doc,
                 error,
             }),
@@ -977,21 +965,9 @@ impl<'p> Session<'_, 'p> {
                 .load_pdf_from_byte_vec(combined.save_to_bytes().map_err(|e| e.to_string())?, None)
                 .map_err(|e| e.to_string())?;
             let document = self.rebuild_from(copy, &sources, &request.edit.rotations)?;
-            let mut info = describe(&document, next_document_id(), &self.info.path);
-            info.title = self.source_title.clone();
-            info.outline = remap_outline(&self.source_outline, &sources);
-            self.reset_document_state(info.pages.len());
-            self.document = document;
+            self.install_revision(document, &sources);
             self.source_baseline = Some(combined);
-            self.modified = true;
-            self.copy = None;
-            self.search = None;
-            self.info = Arc::new(info);
-            if let Ok(mut queue) = self.shared.queue.lock() {
-                queue.doc = self.info.id;
-                queue.wanted = Wanted::default();
-            }
-            (self.emit)(Event::Imported {
+            self.emit(Event::Imported {
                 info: self.info.clone(),
                 first_source,
                 count,
@@ -1000,7 +976,7 @@ impl<'p> Session<'_, 'p> {
             Ok(())
         })();
         if let Err(error) = result {
-            (self.emit)(Event::EditFailed {
+            self.emit(Event::EditFailed {
                 doc: request.edit.doc,
                 error,
             });
@@ -1017,7 +993,7 @@ impl<'p> Session<'_, 'p> {
                     .zip(fs::canonicalize(&self.info.path).ok())
                     .is_some_and(|(a, b)| a == b);
                 if same_path {
-                    (self.emit)(Event::JobFailed {
+                    self.emit(Event::JobFailed {
                         kind: JobKind::Raster,
                         error: "请选择新路径，纯图 PDF 不覆盖源文档".into(),
                     });
@@ -1031,7 +1007,7 @@ impl<'p> Session<'_, 'p> {
                         output,
                     },
                     Err(error) => {
-                        (self.emit)(Event::JobFailed {
+                        self.emit(Event::JobFailed {
                             kind: JobKind::Raster,
                             error,
                         });
@@ -1067,7 +1043,7 @@ impl<'p> Session<'_, 'p> {
             } {
                 Ok(session) => Active::Print(session),
                 Err(error) => {
-                    (self.emit)(Event::JobFailed {
+                    self.emit(Event::JobFailed {
                         kind: JobKind::Print,
                         error,
                     });
@@ -1078,7 +1054,7 @@ impl<'p> Session<'_, 'p> {
             Job::Compact { dest } => Active::Compact { dest },
             Job::Extract { dest, pages } => {
                 if dest == self.info.path {
-                    (self.emit)(Event::JobFailed {
+                    self.emit(Event::JobFailed {
                         kind: JobKind::Extract,
                         error: "请选择其他路径，以免替换当前 PDF。".into(),
                     });
@@ -1106,7 +1082,7 @@ impl<'p> Session<'_, 'p> {
                             .pages_mut()
                             .copy_pages_from_document(&self.document, &range, 0)
                     {
-                        (self.emit)(Event::JobFailed {
+                        self.emit(Event::JobFailed {
                             kind: JobKind::Extract,
                             error: format!("无法复制所选页面：{error}"),
                         });
@@ -1117,7 +1093,7 @@ impl<'p> Session<'_, 'p> {
                 match output {
                     Ok(output) => {
                         let total = pages.len() as u32;
-                        (self.emit)(Event::Progress {
+                        self.emit(Event::Progress {
                             kind: JobKind::Extract,
                             done: total,
                             total,
@@ -1129,7 +1105,7 @@ impl<'p> Session<'_, 'p> {
                         }
                     }
                     Err(error) => {
-                        (self.emit)(Event::JobFailed {
+                        self.emit(Event::JobFailed {
                             kind: JobKind::Extract,
                             error,
                         });
@@ -1154,7 +1130,7 @@ impl<'p> Session<'_, 'p> {
         let last = (self.info.pages.len() as u32).saturating_sub(1);
 
         if copy.page > to.page.min(last) || self.info.pages.is_empty() {
-            (self.emit)(Event::Copied(
+            self.emit(Event::Copied(
                 copy.out.trim_end_matches(['\n', ' ']).to_owned(),
             ));
             return;
@@ -1203,7 +1179,7 @@ impl<'p> Session<'_, 'p> {
         }
 
         if search.done >= pages || search.found >= MATCH_LIMIT {
-            (self.emit)(Event::SearchDone {
+            self.emit(Event::SearchDone {
                 doc: self.info.id,
                 search: search.id,
                 capped: search.found >= MATCH_LIMIT,
@@ -1244,7 +1220,7 @@ impl<'p> Session<'_, 'p> {
             if !matches.is_empty() {
                 search.found += matches.len();
 
-                (self.emit)(Event::Matches {
+                self.emit(Event::Matches {
                     doc: self.info.id,
                     search: search.id,
                     matches,
@@ -1276,7 +1252,7 @@ impl<'p> Session<'_, 'p> {
                     let size = self.info.pages[page as usize];
                     let image = raster::render(&self.document, page, size, settings)?;
                     output.add(page, size, &image, settings)?;
-                    (self.emit)(Event::Progress {
+                    self.emit(Event::Progress {
                         kind,
                         done: page + 1,
                         total: page_count,
@@ -1292,7 +1268,7 @@ impl<'p> Session<'_, 'p> {
                         raster::Output::Pdf(document) => atomic_save(document, &dest)?,
                         raster::Output::Images(_) => output.publish_images(&dest)?,
                     }
-                    (self.emit)(Event::Exported(dest));
+                    self.emit(Event::Exported(dest));
                     Ok(None)
                 }
             })(),
@@ -1328,7 +1304,7 @@ impl<'p> Session<'_, 'p> {
                         let estimated = (bytes as f64 * total_area / area.max(1.0)) as u64
                             + u64::from(page_count) * 1024
                             + 4096;
-                        (self.emit)(Event::RasterEstimated {
+                        self.emit(Event::RasterEstimated {
                             doc: self.info.id,
                             request,
                             bytes: Ok(estimated),
@@ -1339,7 +1315,7 @@ impl<'p> Session<'_, 'p> {
                 match estimate {
                     Ok(next) => Ok(next),
                     Err(error) => {
-                        (self.emit)(Event::RasterEstimated {
+                        self.emit(Event::RasterEstimated {
                             doc: self.info.id,
                             request,
                             bytes: Err(error),
@@ -1366,7 +1342,7 @@ impl<'p> Session<'_, 'p> {
 
                     pages.push(markdown::Page::new(&text, size, rules));
 
-                    (self.emit)(Event::Progress {
+                    self.emit(Event::Progress {
                         kind,
                         done: page + 1,
                         total: page_count,
@@ -1382,7 +1358,7 @@ impl<'p> Session<'_, 'p> {
 
                     std::fs::write(&dest, output)
                         .map(|()| {
-                            (self.emit)(Event::Exported(dest));
+                            self.emit(Event::Exported(dest));
                             None
                         })
                         .map_err(|error| error.to_string())
@@ -1390,18 +1366,18 @@ impl<'p> Session<'_, 'p> {
             }
             Active::Print(mut session) => match session.step() {
                 Ok(Some((done, total))) => {
-                    (self.emit)(Event::Progress { kind, done, total });
+                    self.emit(Event::Progress { kind, done, total });
                     Ok(Some(Active::Print(session)))
                 }
                 Ok(None) => {
-                    (self.emit)(Event::Printed);
+                    self.emit(Event::Printed);
                     Ok(None)
                 }
                 Err(error) => Err(error),
             },
             Active::Save { dest } => match self.save_current(dest.clone()) {
                 Ok(info) => {
-                    (self.emit)(Event::Saved { info, path: dest });
+                    self.emit(Event::Saved { info, path: dest });
                     Ok(None)
                 }
                 Err(error) => Err(error),
@@ -1425,7 +1401,7 @@ impl<'p> Session<'_, 'p> {
                     self.info = info.clone();
                     self.source_baseline = None;
                     self.modified = false;
-                    (self.emit)(Event::Saved {
+                    self.emit(Event::Saved {
                         info,
                         path: dest.clone(),
                     });
@@ -1433,7 +1409,7 @@ impl<'p> Session<'_, 'p> {
                     publish_save(&temp, &dest)?;
                 }
 
-                (self.emit)(Event::Compacted {
+                self.emit(Event::Compacted {
                     path: dest,
                     before,
                     after,
@@ -1447,7 +1423,7 @@ impl<'p> Session<'_, 'p> {
                 output,
             } => match atomic_save(&output, &dest) {
                 Ok(()) => {
-                    (self.emit)(Event::Extracted {
+                    self.emit(Event::Extracted {
                         path: dest,
                         pages: total,
                     });
@@ -1459,7 +1435,7 @@ impl<'p> Session<'_, 'p> {
 
         match outcome {
             Ok(next) => self.job = next,
-            Err(error) => (self.emit)(Event::JobFailed { kind, error }),
+            Err(error) => self.emit(Event::JobFailed { kind, error }),
         }
     }
 }
@@ -2148,31 +2124,9 @@ mod tests {
             .copy_pages_from_document(&source, "3,1,2", 0)
             .unwrap();
         let info = Arc::new(describe(&document, 1, &path));
-        let shared = Shared {
-            queue: Mutex::new(super::super::Queue::default()),
-            wake: std::sync::Condvar::new(),
-        };
-        let emit: Emit = Box::new(|_| {});
-        let mut session = Session {
-            pdfium,
-            pages: VecDeque::new(),
-            document,
-            source_baseline: None,
-            modified: true,
-            parsed: RECYCLE_AFTER,
-            scratch: None,
-            haystacks: vec![None, None, None],
-            source_outline: Vec::new(),
-            source_title: String::new(),
-            info,
-            shared: &shared,
-            emit: &emit,
-            sent: VecDeque::new(),
-            tiles_sent: 0,
-            copy: None,
-            search: None,
-            job: None,
-        };
+        let mut session = Session::new(1, pdfium, document, info, &|_, _| {});
+        session.modified = true;
+        session.parsed = RECYCLE_AFTER;
         session.tidy();
         assert_eq!(session.parsed, 0);
         assert!(session.scratch.is_none());

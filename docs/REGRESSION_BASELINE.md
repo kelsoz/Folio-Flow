@@ -15,6 +15,7 @@
 - 阶段 6 补充：工具栏共享控件的点击与布局、悬停/弹窗动画的中间和最终帧、局部动画帧需求、空闲停止以及重复 sync 的 Wanted 稳定性。
 - 阶段 7 补充：CropBox 与 0/90/180/270° 的绝对坐标、严格页命中与最近页文字选择分离、source 重排、缩放/滚动/DPI/放映 resize 对齐，以及覆盖层移动不新增瓦片。fixture 与完整边界见 `docs/ANNOTATION_READINESS.md`。
 - 阶段 8 补充：栅格导出完成会清除自己的 busy；文档打开期间关闭/切换/保存被阻止；同文件 Save As 路径别名在 Windows 上先重开文档再原子发布；32 个 dialog 快照恢复生成。最终 235 项测试与对照证据见 `docs/REFACTOR_REPORT.md`。
+- 候选复审后补充：CLI Markdown 导出拒绝覆盖源 PDF 及 canonical 别名；替换文档失败后旧文档仍可编辑、保存和退出；临时文件撞名不删除他人文件；放映忽略 Tab 与排队的布局消息；Windows 顶部背景支持单拖/双击且控件、覆盖层和放映输入隔离，最大化图标跟随系统状态。最终 243 项测试见 `docs/REFACTOR_REPORT.md`。
 
 ## 已知差异与待定行为
 
@@ -22,12 +23,13 @@
 
 | 项目 | 基线观察 | 证据 | 后续归属 |
 |---|---|---|---|
-| 放映中 Tab | 独立 `escape` 订阅忽略 `Captured` / `Ignored`，无修饰 Tab 仍产生 `ToggleImmersive`；全屏放映保持，但工具栏与留白恢复。 | `baseline_tab_subscription_still_toggles_chrome_during_presentation`；`presentation/05-tab-during-presentation.png` | 产品待定；阶段 4 已记录，未修复 |
 | 查找框内 Tab | 原生 Ctrl+F 后按 Tab 会进入沉浸并隐藏查找栏；Esc 关闭查找但不会恢复工具栏。 | `dialog_and_find_field_key_boundaries_preserve_baseline_dispatch`；`input-probe/02`–`04` | 阶段 4 已记录，未修复 |
 | 导出弹窗 Tab / Esc | Tab 不切换沉浸；Esc 关闭弹窗并恢复普通阅读界面。 | 同上；`input-probe/05`–`07` | 保留 |
 | 弹窗 Esc 双消费 | Ignored 键盘事件可同时走 `key_pressed` 弹窗分支与独立 `escape` 订阅，`dialog_serial` 增加两次；Captured 时只增加一次。 | `baseline_dialog_escape_has_one_or_two_consumers_by_capture_status` | 阶段 4 记录，未修复 |
 | 整理 / 侧栏拖出与失焦 | 拖出 bounds 后 release 仍按最后预览提交；Esc 不清拖动，窗口失焦也不取消，第二次 release 不再提交。 | `baseline_canvas_drag_release_outside_commits_the_last_preview`（两个模块） | 阶段 4 记录，未修复 |
 | 删除当前阅读页 | 从第 2 页删除当前页后，阅读位置重置到第 1 个幸存页（source 0），不是原下一页 source 2；撤销后仍停留在 source 0。 | `baseline_deleting_current_reader_page_resets_to_first_survivor_and_undo_keeps_it` | 阶段 3 页面身份与导航 |
+
+基线的“放映中 Tab 恢复 chrome”已由用户明确确认改为忽略；原观察测试 `baseline_tab_subscription_still_toggles_chrome_during_presentation` 与 `presentation/05-tab-during-presentation.png` 只保留为历史基线证据，不代表当前候选行为。当前保护测试为 `presentation_ignores_tab_and_queued_layout_changes_then_restores_reading`。
 
 ## 阶段 5 已修复的基线缺口
 
@@ -52,6 +54,18 @@
 
 生产修复提交为 `1d37ab4`。最终自动测试 235/235，快照、原生页面/窗口和性能对照见 `docs/REFACTOR_REPORT.md`。
 
+## 候选版复审后的五项修复
+
+| 问题 | 当前保护 | 提交 |
+|---|---|---|
+| CLI Markdown 导出覆盖源 PDF | `markdown_export_rejects_its_source_and_canonical_alias`；匹配 request 的 `JobFailed`、CLI 非零、源 SHA-256 不变；便携包同时检查字面路径与 `alias/../source.pdf` | `315f917` |
+| 替换文档失败后旧会话不可用 | `failed_replacement_keeps_the_previous_document_editable_and_savable`；候选载入成功才提交会话和队列所有权，失败保留 A 的编辑/历史/保存能力 | `196f961` |
+| 临时文件撞名误删 | `temporary_creation_retries_without_deleting_a_collision`；`create_new(true)` 独占创建，只有创建者清理，`AlreadyExists` 有界换名 | `1f73f72` |
+| 放映中 Tab 与排队布局消息 | `presentation_ignores_tab_and_queued_layout_changes_then_restores_reading`；Captured/Ignored、连续 Tab、双页与沉浸入口、Esc 恢复均受保护 | `d2f5ebc` |
+| Windows 顶部背景双击与最大化图标 | `background_double_click_maximizes_once_across_toolbar_layouts`、`background_double_click_keeps_controls_and_overlays_isolated`、`background_gestures_stop_at_the_toolbar_lower_edge`、`immersive_top_edge_does_not_own_window_gestures`、`native_frame_hit_testing_only_resizes_normal_windows`、`maximize_icon_changes_only_from_system_state` | `c651c13` |
+
+最终自动测试为 243/243；严格 Clippy、格式和差异空白检查通过。175% DPI 下宽/窄窗口的真实输入探针覆盖七类背景、跨区域最大化/还原、窗口按钮、Win+Up/Down、拖动、边角缩放和放映上沿，结果与指纹见 `docs/REFACTOR_REPORT.md`。
+
 ## 复现材料
 
 证据根目录：`..\TEMP\refactor-20261129\run-550a5ed-01\`。
@@ -60,6 +74,7 @@
 - `stage-8/presentation_probe_{baseline_,}final.py`、`stage-8/mixed_geometry_probe_{baseline_,}final.py`：最终基线与候选探针；桌面 `BitBlt` 不可用时使用 `PrintWindow`，输入使用窗口消息。两组各 9/9 帧逐像素一致；光标全局可见性在该环境下不可作为最终断言。
 - `input_probe.py`：原生查找框与导出弹窗 Tab / Esc 探针。
 - `input-probe/probe.json` 与 `input-probe/*.png`：本次输入探针结果。
-- `presentation/probe.json` 与 `presentation/05-tab-during-presentation.png`：放映 Tab 结果。
+- `../window-gesture-probe.py`、`final-review/window-gesture-probe/probe.json`：最终 Windows 真实输入探针；175% DPI 下检查紧凑/宽版背景双击、跨区域切换、按钮与系统快捷键、拖动、缩放和放映隔离，只终止自己启动的进程。
+- `presentation/05-tab-during-presentation.png`：基线旧行为证据；当前候选已明确忽略放映 Tab。
 
-自动化测试直接调用 `escape` 映射并分别传入 `Ignored` 与 `Captured`，用于固定消息产生规则；原生探针补充真实控件焦点和可见画面。App 单测丢弃窗口 Task，系统全屏、窗口还原、DPI 和多显示器仍须实机验收。
+自动化测试直接调用 `escape` 映射并分别传入 `Ignored` 与 `Captured`，用于固定消息产生规则；原生探针补充真实控件焦点和可见画面。窗口探针使用真实 `SetCursorPos`/`mouse_event`/`keybd_event`、`IsZoomed` 与 `PrintWindow`；多显示器、触控板和用户手工手感仍须实机验收。

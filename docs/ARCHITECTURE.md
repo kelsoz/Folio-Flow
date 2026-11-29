@@ -4,7 +4,7 @@
 - 基线：`550a5edfd05ea57031a622e7b325185a4b8f54e7`
 - 重构分支：`refactor/architecture-20261129`
 - 范围：正式 Rust + Iced 应用；不含 Rune/WebView 实验
-- 当前进度：阶段 0–8 已完成；本地候选包已生成，用户实机验收与最终指导方复审记录见 `docs/REFACTOR_REPORT.md`
+- 当前进度：阶段 0–8 已完成；候选版复审与 Windows 窗口手势修复已合并，当前运行时代码为 `c651c13`，本地候选包、243 项测试与实机证据见 `docs/REFACTOR_REPORT.md`
 
 ## 1. 模块边界
 
@@ -99,7 +99,11 @@ UI 仍可引用 `App`/`Message`；当前重构不引入新的依赖方向或消�
 
 键盘固定按“弹窗 → 放映 → 共享文档快捷键 → F5 → 当前视图”消费；Reader / Organizer 的 Ctrl+O/P/E/B/F 统一进入 `document_shortcut` 和既有业务 Message。查找打开后的 F3 / Ctrl+G / Enter 复用 `FindStep`，Organizer 仍保留先切 Reader 的前置步骤；Reader 的 Ctrl+0 复用 `ZoomReset`，Organizer 的同键仍调整网格尺寸。
 
-独立 `escape` 订阅忽略 capture status，负责 Esc 与无修饰 Tab；原生 Viewer / Organizer / Sidebar 控件自行维护坐标、capture 与拖动状态。完整物理输入、上下文、消息和业务动作映射见 `docs/INPUT_DISPATCH.md`。
+独立 `escape` 订阅忽略 capture status，负责 Esc 与无修饰 Tab；App 业务入口在放映中忽略 `ToggleImmersive`、`SetReadingLayout` 和 `SetView`，因此订阅仍可产生消息，但不会改变放映布局。原生 Viewer / Organizer / Sidebar 控件自行维护坐标、capture 与拖动状态。
+
+Windows 顶部可拖动背景由 `ui::chrome::WindowDragArea` 按 Iced 当帧布局统一处理：上方间隙、工具栏外侧、胶囊间距与胶囊内空白共享一个入口，移动达到 4 个逻辑像素才请求 `DragWindow`，同一位置的双击只请求一次系统最大化/还原。子控件先更新并 capture，模态覆盖层保留自己的输入；拖动区不延伸到工具栏下沿之外，也不覆盖沉浸或放映顶部。原生 `WM_NCHITTEST` 只返回普通、非放映窗口的 DPI 缩放边/角，不再返回 `HTCAPTION`，避免同一背景被原生和 Iced 重复处理。
+
+`App.window_maximized` 只是 `window::is_maximized` 的显示缓存。启动、窗口尺寸变化和退出放映后发起查询，结果携带单调 revision，过期结果不能覆盖新状态；最大化按钮只请求 `window::toggle_maximize`。全屏放映与系统最大化是两个独立状态。完整物理输入、上下文、消息和业务动作映射见 `docs/INPUT_DISPATCH.md`。
 
 ## 6. 后台任务与文件发布
 
@@ -115,9 +119,11 @@ Engine 为打开、编辑、导入和非估算作业生成单调递增 request I
 
 `document_busy()` 只由 pending edit/job 派生，不再维护可分离的布尔值和多个 `pending_edit_*` 字段。文档打开期间另由 `App.opening` 显式阻止关闭、切换、保存和另存，避免请求落到旧文档或留下过期离开状态。编辑失败恢复 `PendingEdit.previous`；保存失败只清当前作业，编辑历史与文档保持可重试。原路径压缩的中间 `Saved` 更新已保存基线，但保留 Compact 所有者直到 `Compacted`。
 
+替换打开是事务性交接：worker 在候选 PDF 成功载入前保留旧 `Session`；失败发送 `OpenFailed` 后继续服务旧文档，App 不清掉旧文档的编辑/作业状态。只有成功载入且没有更新的打开请求时才在 `EXCLUSIVE` 保护下丢弃旧 Session、转移队列所有权并提交新文档；`Exit::Reopen` 本身不再表示立即丢弃旧会话。
+
 `Event::Exported` 只接受当前 Markdown 或栅格导出所有者；request、目标路径和来源文档必须匹配，栅格导出完成后也会清除 `PendingJob`，不会把应用永久留在 busy。
 
-文件输出统一先在目标同目录创建隐藏临时文件，写入、flush、`sync_all` 后再 rename 发布；失败清理临时文件。Markdown、提取、压缩、纯图 PDF 和保存均沿用它，原路径/符号链接同文件检查先比较字面路径，再比较 canonical 路径。另存到不同目标使用原子副本语义并更新 `DocInfo.path`；同一文件（含 `alias/../saved.pdf` 这类路径别名）先关闭/重开 PDFium 文档，再发布临时文件，避免 Windows 文件占用。阅读记录与主题/记忆开关仍使用原 JSON 路径和格式。
+文件输出统一先在目标同目录用 `OpenOptions::create_new(true)` 独占创建隐藏临时文件，`AlreadyExists` 有界换名；只有成功创建者持有清理权，写入、flush、`sync_all` 后再 rename 发布。Markdown、提取、压缩、纯图 PDF 和保存均沿用它。Markdown worker 在创建输出前拒绝目标与源 PDF 同文件，CLI 与 GUI 都受保护。原路径/符号链接同文件检查先比较字面路径，再比较 canonical 路径；另存到不同目标使用原子副本语义并更新 `DocInfo.path`，同一文件（含 `alias/../saved.pdf` 这类路径别名）先关闭/重开 PDFium 文档，再发布临时文件，避免 Windows 文件占用。阅读记录与主题/记忆开关仍使用原 JSON 路径和格式。
 
 编辑完成后，Viewer 以新文档 ID 重键高清瓦片和文字；重排复用未变化 source 的缩略图，旋转刷新变化页，删除/导入保留幸存页缓存。阶段 5 未删除调用链代码，也没有在缺少大批量删除测量时改 `EditState::delete_slots`。
 
@@ -145,7 +151,9 @@ A/B 只临时改动公共控件半径和弹窗动画时长，用于验证共享�
 
 阶段 1–6 的测试覆盖：
 
-- 双页右页、手动缩放、Tab、F5/Shift+F5、End、Esc 与恢复。
+- 双页右页、手动缩放、Tab、F5/Shift+F5、End、Esc 与恢复；放映中 Tab 与排队的布局消息被忽略，Esc 仍恢复原布局、缩放、结束页和沉浸状态。
+- Windows 顶部背景按真实布局处理拖动/双击，按钮、滑块、输入框、滚动控件、模态和放映上沿不误触；原生只保留普通窗口缩放边角，最大化图标跟随系统状态。
+- CLI Markdown 源文件保护、替换打开失败后旧文档可编辑保存、临时文件独占创建与所有权清理。
 - 整理重排后多选但仅焦点起播；退出整理保留结束页。
 - 预览重排期间双击，source 按未提交的 Viewer 物理顺序定位。
 - 侧栏 Reader 平滑滚动与 Organizer Magic Move。
@@ -160,7 +168,6 @@ A/B 只临时改动公共控件半径和弹窗动画时长，用于验证共享�
 
 已知差异不在本阶段修复：
 
-- 放映中无修饰 Tab 仍可切换 `immersive`，等待产品判定。
 - 弹窗 Esc 在 Ignored 状态下可能被两条键盘路径消费；Organizer / Sidebar 失焦不取消拖动。
 - 删除当前阅读页后回到第一个幸存 source；undo 后仍停留该页。
 - 同文件发布成功后若从目标文件和恢复字节重载都失败，worker 可能保留空占位文档；这是基线遗留风险，现有失败测试未注入该双重失败。再次保存前应重新打开文档，后续修复需独立提交。
@@ -180,3 +187,4 @@ A/B 只临时改动公共控件半径和弹窗动画时长，用于验证共享�
 | 6 公共 UI 与动画 | 完成 | 共享图标控件、动画所有者表、帧需求判断、末帧/重复 sync 保护与 A/B 记录 |
 | 7 标注准备 | 完成 | `docs/ANNOTATION_READINESS.md`、`geometry.pdf`、绝对坐标/严格命中/source 覆盖层/零新增渲染测试 |
 | 8 候选交付 | 完成 | Release 候选包、`docs/REFACTOR_REPORT.md`、235 项自动测试、快照/原生/性能对照、用户实测清单与最终复审 |
+| 候选复审修复 | 完成 | 源 PDF 导出保护、事务性替换、临时文件所有权、放映输入隔离、Windows 顶部手势与系统最大化状态；243 项测试，提交 `315f917`–`c651c13` |

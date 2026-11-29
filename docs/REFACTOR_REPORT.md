@@ -3,26 +3,45 @@
 - 日期：2026-11-29
 - 分支：`refactor/architecture-20261129`
 - 基线：`550a5edfd05ea57031a622e7b325185a4b8f54e7`
-- 运行时代码候选：`1d37ab4d0c27ba4619d500aa04f911026bed415b`
+- 交付候选：`c651c13fff91f458a1443bbe376ebebba34df34f`。阶段 8 历史候选为 `1d37ab4`。
 - 交付形式：本地 Windows x64 便携候选包；未推送、未发布、未创建 PR
 
 ## 0. 交付状态与首页风险
 
-最终自动检查全部通过，候选包已生成并通过带空格路径的 Markdown 导出检查。当前没有已知的新增阻断回归；以下风险、未验证项和产品待定行为不会被“测试通过”掩盖。
+当前候选在阶段 8 的基础上完成了五项修复。243 项测试通过，Windows 便携包通过正常导出及源 PDF 防覆盖检查。用户已在旧包报告两个界面问题，新包交给用户复验。
 
 | 级别 | 项目 | 当前结论与处置 |
 |---|---|---|
 | 中 | 同文件保存发布后的双重重载失败 | 继承自基线：临时文件已发布，但“重载已发布文件”和“从恢复字节重载”都失败时，worker 可能保留空占位文档。现有测试覆盖单次失败，未注入双重失败；本次不在候选包中宣称已覆盖。见 `src/engine/worker.rs:763`。 |
-| 待产品判定 | 放映中 Tab | 基线与候选一致：全屏保持，但 `immersive` 被切换，工具栏、侧栏和普通 Reader 留白恢复。按执行指南保留，未混入搬迁修复。 |
-| 待实机 | 六步用户验收 | 尚未收到用户实机结果，清单见第 8 节。自动化不能替代真实拖放、DPI、多显示器、触控板和全屏恢复手感。 |
-| 环境限制 | 最终原生截图与光标状态 | 当前桌面无法使用 `BitBlt`，最终探针改用 `PrintWindow` 与窗口消息。18/18 画面和窗口矩形一致；全局光标可见性标志均不可靠，不能作为最终断言。初步真实输入探针观察到隐藏/移动显示/空闲隐藏。 |
-| 测量限制 | 性能为温缓存/混合缓存观察 | 30 次运行均成功，但未隔离 OS/字体/GPU 缓存，也没有显著性检验；不能据此宣称冷启动改善或退化。 |
-| 未测 | 实际 GPU adapter、空闲 CPU/GPU、显存、多显示器、最大化/系统级还原、触控板 | 已记录机器与显示环境，但没有对应实测数据。 |
+| 待用户复验 | 放映中 Tab、顶部背景双击和最大化图标 | 用户已确认放映中应忽略 Tab；两项修复及程序侧验证见第 0.1 节。第 8 节保留用户手工验收记录。 |
+| 环境限制 | 光标与显示设备 | 已有单显示器 175% DPI 的实际窗口手势记录。光标隐藏时机、多显示器、其他 DPI、物理触控板手感仍需实机确认。 |
+| 测量限制 | 资源与性能 | 第 6 节的 30 次温缓存/混合缓存测量属于阶段 8。五项修复后的完整性能矩阵、空闲 CPU/GPU、显存和实际 GPU adapter 尚未复测。 |
 | 范围限制 | 标注只完成几何与覆盖层准备 | 没有新增标注 UI、存储格式或生产绘制入口；边界见 `docs/ANNOTATION_READINESS.md`。 |
 
 客户/设计素材只用于本机测试，没有上传到 GitHub 或其他外部服务。原需求文件保持未跟踪、未暂存。
 
-## 1. 候选包与指纹
+### 0.1 当前候选的修复与证据
+
+| 提交 | 修复 | 验证 |
+|---|---|---|
+| `315f917` | Markdown 导出在 worker 写临时文件前拒绝源 PDF 和路径别名 | 便携 EXE 对两种覆盖尝试均返回非零，源文件 SHA-256 保持一致；独立目标正常导出。 |
+| `196f961` | 新文档载入成功后再交接会话 | App 与真实 worker 回归覆盖切换失败后保留未保存编辑、保存、旋转和再次切换。 |
+| `1f73f72` | 暂存路径撞名时换名重试，仅创建者负责清理 | 覆盖既有文件内容保留、发布失败清理及正常输出。 |
+| `d2f5ebc` | 放映忽略 Tab 和排队的普通布局消息 | App 测试覆盖 Captured/Ignored、连续 Tab、双页/沉浸入口、结束页和缩放恢复。 |
+| `c651c13` | Windows 顶部背景由 Iced 按实际布局统一处理，图标读取系统最大化状态 | 最终便携包在 175% DPI、宽/窄窗口下完成 38 条手势探针记录，包含跨区域双击还原、系统快捷键、拖动、缩放及放映上沿。 |
+
+**本次交付包**位于仓库相对路径 `../TEMP/refactor-20261129/candidate-c651c13/`，构建时间为 2026-11-29 13:46（北京时间）。
+
+| 文件 | 字节 | SHA-256 |
+|---|---:|---|
+| Folio Flow.exe | 12,828,160 | `1161e717580288468e984e2d20fc002c8d1a5091b9e1d2c5affa24f00c4db293` |
+| pdfium.dll | 7,211,520 | `79d4676b656cfb1abcea88f9ade3b4b0826c5200382db5f4ec72a636c598c118` |
+
+最终证据位于 `../TEMP/refactor-20261129/run-550a5ed-01/final-review/`。其中 `validation.log` 记录 243/243、格式、严格 Clippy 和 Debug 构建；`build.log` 与包内 `build-info.json` 记录 Release 便携检查；`window-gesture-probe.log` 及同名目录记录最终窗口手势测试。打包后的 EXE 与 Release 构建文件哈希一致，包内使用说明与仓库文件一致。
+
+**放映实测结论。** 最终便携包的放映画面在连续按 Tab 前后逐像素一致；普通入口的 Esc 也恢复了原窗口矩形。原 `presentation-probe.log` 的最后一个断言失败：沉浸状态下 Home 后的截图与退出放映后的截图未逐像素重合。源码中 Home 定位文档顶部，Esc 恢复时定位结束页页首，两者的留白可能不同。回看截图还发现原探针点击了侧栏，无法据此认定真实双页路径通过。两次后续探针分别停在翻页断言和双页起始画面断言，记录保存在 `presentation-verified.log` 和 `presentation-closeout.log`。双页和沉浸状态恢复已有 App 自动测试通过；新包在真实双页下的右页、退出后落点与手感留给用户复验。本轮按用户要求停止继续测试。
+
+## 1. 阶段 8 历史包与指纹
 
 | 项目 | 基线 | 候选 |
 |---|---|---|
@@ -54,9 +73,9 @@
 | 7 | `16c12e3` | 标注几何 fixture 与覆盖层验证 |
 | 8 | `1d37ab4` | 最终复审发现的导出完成与保存生命周期修复 |
 
-`550a5ed..1d37ab4` 的运行时代码差异为 22 个文件、4,751 行新增、1,228 行删除；后续仅提交本报告及长期文档更新。最终修复提交没有改动 `src/app/presentation.rs`、`src/ui/viewer.rs` 或 `src/ui/mod.rs`。
+`550a5ed..1d37ab4` 的阶段 8 差异为 22 个文件、4,751 行新增、1,228 行删除。阶段 8 报告提交为 `a05426c`；其后五项修复单列于第 0.1 节。
 
-## 3. 最终自动验证
+## 3. 阶段 8 自动验证（1d37ab4）
 
 验证基于运行时代码 `1d37ab4`，使用锁定依赖与同一 Release 配置。证据根目录：`../TEMP/refactor-20261129/run-550a5ed-01/stage-8/`。
 
@@ -74,7 +93,7 @@
 
 Clippy 只报告文件系统 incremental hard-link 缓存警告，没有代码警告。最终测试结果为 `235 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`。
 
-## 4. 最终复审与修复
+## 4. 阶段 8 复审与修复（1d37ab4）
 
 复审重点为状态来源、输入消费、异步请求/结果归属、缓存与帧订阅、保存/导出失败和数据安全。独立静态复审未发现新增阻断回归；以下三项在最终提交中修复，并均有先失败后通过的回归测试。
 
@@ -88,7 +107,7 @@ Clippy 只报告文件系统 incremental hard-link 缓存警告，没有代码�
 
 **遗留中等风险：** `replace_document` 在发布成功后若两条重载路径都失败，会保留空占位文档。该路径不是本次重构引入；安全修复需要改变失败后的文档所有权与重试语义，并注入双重失败测试，因此未夹带进阶段 8。后续应单独立项，不能把当前“单次失败可重试”的通过结果外推为双重失败安全。
 
-## 5. 截图与原生行为对照
+## 5. 阶段 8 截图与原生行为对照（550a5ed 与 1d37ab4）
 
 ### 5.1 快照
 
@@ -109,7 +128,7 @@ Clippy 只报告文件系统 incremental hard-link 缓存警告，没有代码�
 - 逻辑 `1200x800` 在 1.75 缩放下为物理 `2100x1400`；全屏为 `3840x2160`，基线与候选一致。
 - 最终画面使用 `PrintWindow` 捕获，输入使用 `PostMessageW`；探针使用隔离 `APPDATA`，只终止自己启动的进程。
 
-## 6. 最终性能对照
+## 6. 阶段 8 性能对照（550a5ed 与 1d37ab4）
 
 ### 6.1 方法
 
@@ -166,11 +185,11 @@ Clippy 只报告文件系统 incremental hard-link 缓存警告，没有代码�
 
 ## 7. 已知基线行为与范围边界
 
-以下不是本次重构新引入的差异，候选刻意保持基线行为，完整证据见 `docs/REGRESSION_BASELINE.md`。
+阶段 8 的观察以及后续修订均可在 `docs/REGRESSION_BASELINE.md` 查阅。
 
 | 项目 | 当前行为 |
 |---|---|
-| 放映中 Tab | 全屏保持，但会切换 `immersive` 并恢复普通 UI；待产品判定。 |
+| 放映中 Tab | 阶段 8 可唤出阅读工具栏。当前候选按用户实测意见忽略 Tab，翻页和 Esc 继续生效。 |
 | 查找框内 Tab | 原生 Ctrl+F 后 Tab 可进入沉浸并隐藏查找栏；Esc 关闭查找但不恢复工具栏。 |
 | 导出弹窗 Tab / Esc | Tab 不切换沉浸；Esc 关闭弹窗。 |
 | 弹窗 Esc 双消费 | `Ignored` 键盘事件可能同时走弹窗分支和独立 `escape` 订阅，`dialog_serial` 增加两次；`Captured` 时一次。 |
@@ -184,6 +203,8 @@ Clippy 只报告文件系统 incremental hard-link 缓存警告，没有代码�
 ## 8. 用户实机验收清单
 
 建议 baseline 与 candidate 使用同一测试 PDF 的独立副本。先跑第 1 条长路径，再分项检查；自动化和实机结果分栏记录。发现问题时记下候选 SHA、样本页、操作顺序、窗口/DPI、baseline 与 candidate 的差异。
+
+用户在旧包重现了放映中 Tab 唤出工具栏后双页右页缺失，以及顶部双击区域和图标不同步。新包优先复验两条路径：双页 → 放映 → 连按 Tab → Esc；上方空白双击最大化 → 在胶囊间背景双击还原 → 反向再做一次，同时观察图标与窗口落点。下表“待测”指用户对新包的验收。
 
 | 顺序 | 操作 | 肉眼和手感重点 | 实机结果 |
 |---|---|---|---|
@@ -204,11 +225,11 @@ cargo test --locked -- --test-threads=1
 cargo clippy --locked --all-targets -- -D warnings
 git diff --check
 cargo build --locked
-pwsh -File scripts/build-windows.ps1 -OutputDirectory '../TEMP/refactor-20261129/candidate-1d37ab4'
-& '../TEMP/refactor-20261129/candidate-1d37ab4/Folio Flow.exe' --help
+pwsh -File scripts/build-windows.ps1 -OutputDirectory '../TEMP/refactor-20261129/rebuild-c651c13'
+& '../TEMP/refactor-20261129/rebuild-c651c13/Folio Flow.exe' --help
 ```
 
-快照与性能复现命令见 `docs/DEVELOPMENT.md`。主要证据：
+在 `c651c13` 或仅更新文档的后继提交运行上述命令。当前候选证据见第 0.1 节。以下索引保留阶段 8 的原始证据，快照与性能复现命令见 `docs/DEVELOPMENT.md`。
 
 | 证据 | 路径 |
 |---|---|
@@ -217,7 +238,7 @@ pwsh -File scripts/build-windows.ps1 -OutputDirectory '../TEMP/refactor-20261129
 | 最终原生探针 | `stage-8/presentation{,-baseline}-final/`、`stage-8/mixed-presentation{,-baseline}-final/`、`stage-8/native-probe-comparison-final.txt` |
 | 最终性能原始记录 | `stage-8/performance-final/runs.json`、`stage-8/performance-final-run.log` |
 | 最终性能解析 | `stage-8/parse_performance.py`、`stage-8/performance-analysis-final.txt` |
-| 环境与样本指纹 | `run-550a5ed-01/environment-fingerprint.txt`、`docs/ARCHITECTURE_AUDIT.md` |
+| 环境与样本指纹 | `environment-fingerprint.txt`、仓库 `docs/ARCHITECTURE_AUDIT.md` |
 | 最终复审修复 | 提交 `1d37ab4`、`docs/REGRESSION_BASELINE.md` |
 
 以上路径均相对于 `../TEMP/refactor-20261129/run-550a5ed-01/`，除非另有说明。候选包、基线包和证据目录都是本地独立目录；本次交付不包含推送、Release 发布或共享基础设施修改。

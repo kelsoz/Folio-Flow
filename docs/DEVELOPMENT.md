@@ -15,13 +15,13 @@ git diff --check
 pwsh -File scripts/build-windows.ps1
 ```
 
-最终程序始终为 `dist/Folio Flow/Folio Flow.exe`。Cargo 内部保留 `folio` 目标名称，统一构建脚本负责输出命名、许可证、PDFium 运行库、构建信息和独立运行检查。程序名称中的空格通过独立参数传递验证。运行中的旧实例不会被脚本自动结束。
+最终程序始终为 `dist/Folio Flow/Folio Flow.exe`。Cargo 内部保留 `folio` 目标名称，统一构建脚本负责输出命名、许可证、PDFium 运行库、构建信息和独立运行检查。程序名称中的空格通过独立参数传递验证。打包 smoke 同时检查正常 Markdown 导出，以及字面路径和 canonical 别名覆盖源 PDF 时退出非零、源 SHA-256 不变；结果写入 `build-info.json`。运行中的旧实例不会被脚本自动结束。
 
 Linux/WSL 跨编译入口保留为 `scripts/package-windows.sh`；安装器定义在 `installer/folio.nsi`，两者也使用 Folio Flow 的交付命名。
 
 ## 重构验证入口
 
-阶段 0–8 的基线、候选指纹、提交索引、性能与截图对照、失败/未验证项和用户验收表集中在 `docs/REFACTOR_REPORT.md`。架构与状态所有者见 `docs/ARCHITECTURE.md`，输入消费见 `docs/INPUT_DISPATCH.md`，标注几何边界见 `docs/ANNOTATION_READINESS.md`，基线刻意保留的行为见 `docs/REGRESSION_BASELINE.md`。
+阶段 0–8 的基线、历史候选对照，以及候选复审后五项修复的最终指纹、243 项测试、175% DPI Windows 手势探针、性能与截图对照、失败/未验证项和用户验收表集中在 `docs/REFACTOR_REPORT.md`。架构与状态所有者见 `docs/ARCHITECTURE.md`，输入消费见 `docs/INPUT_DISPATCH.md`，标注几何边界见 `docs/ANNOTATION_READINESS.md`，基线刻意保留的行为见 `docs/REGRESSION_BASELINE.md`。
 
 快照默认不生成图片；必须显式开启对应开关：
 

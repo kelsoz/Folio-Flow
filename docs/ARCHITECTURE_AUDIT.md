@@ -5,7 +5,7 @@
 - 重构分支：`refactor/architecture-20261129`
 - 范围：Rust + Iced 正式应用；不含 Rune/WebView 实验
 - 性质：重构前静态审计、基线构建，以及阶段 8 的最终自动测试、快照、原生探针、性能采样和差异复审
-- 生产代码状态：阶段 0 基线未修改；阶段 1–8 已形成本地候选，阶段 8 修复提交为 `1d37ab4`
+- 生产代码状态：阶段 0 基线未修改；阶段 1–8 已形成本地候选，候选复审后的五项修复已合并，当前运行时代码为 `c651c13`
 
 ## 1. 可重现基线
 
@@ -111,7 +111,7 @@ baseline 便携包位于 `../TEMP/refactor-20261129/run-550a5ed-01/baseline-550a
 - `presentation/probe.json`、`mixed-presentation/probe.json`：窗口矩形、图片尺寸和光标状态。
 - `presentation.trace`、`mixed-geometry.trace`：首帧和首屏时间。
 
-**待产品判定：** 放映中的 Tab 当前会关闭沉浸显示。执行指南要求先记录，不在未确认时把行为修复混入代码搬迁。阶段 1 保留探针和观察测试；若确认应吞掉 Tab，另开行为修复提交。
+**后续处置：** 用户已明确确认放映中的 Tab 应被忽略。`d2f5ebc` 在 App 业务入口保护 `ToggleImmersive`、`SetReadingLayout` 和 `SetView`，保留独立订阅，新增 Captured/Ignored、连续 Tab、双页/沉浸入口与 Esc 恢复回归；原探针和截图只作为基线历史证据。
 
 ## 3. 性能基线
 
@@ -241,7 +241,7 @@ baseline 便携包位于 `../TEMP/refactor-20261129/run-550a5ed-01/baseline-550a
 
 - 证据：独立 `escape` subscription 忽略 capture status，把无修饰 Tab 映射为 `ToggleImmersive`（`src/app.rs:3401-3419`）；`handle(ToggleImmersive)` 只检查弹窗（`src/app.rs:1766-1782`）；`view_at` 按 `immersive` 决定工具栏、侧栏和留白（`src/ui/mod.rs:123-258`）。
 - 影响：放映中 Tab 会恢复普通 UI，而窗口仍全屏；两个状态维度缺少明确转换规则。
-- 处置：阶段 1 保留探针与观察值；阶段 2 搬放映协调时不改行为；产品确认后另开修复提交。
+- 处置：阶段 1 保留探针与观察值；阶段 2 搬放映协调时不改行为；用户确认后由 `d2f5ebc` 在 App 消息入口忽略放映态 `ToggleImmersive`、`SetReadingLayout`、`SetView`，回归覆盖双页、沉浸入口和 Esc 恢复。
 
 #### P1-2（疑似）巨型 App 与 UI 反向依赖
 
@@ -296,7 +296,7 @@ baseline 便携包位于 `../TEMP/refactor-20261129/run-550a5ed-01/baseline-550a
 1. 双页手动缩放 → Tab → Shift+F5 → End → Esc，断言开始页、结束页、双页、缩放、fit、沉浸和阅读位置恢复。
 2. 重排后的 Organizer 多选，断言只有 focused source 决定 Shift+F5 起播，选区本身不导航。
 3. 弹窗/文本框内 Tab 与 Escape：记录 capture status、消息和最终状态。
-4. 放映中 Tab：保留当前可复现观察值，等待产品判定。
+4. 放映中 Tab：阶段 1 先保留可复现观察值；用户确认后由 `d2f5ebc` 改为忽略并更新保护测试。
 5. 旧文档的 Tile/Text/Search/Estimate/Saved/Progress 晚到；重点验证无 ID 事件。
 6. 拖动预览重排期间导航；松手只提交一次，source 关联不串位。
 7. 删除当前页 → 相邻页 → undo，断言 source 身份和最终位置，而不只断言页码。
@@ -307,11 +307,11 @@ baseline 便携包位于 `../TEMP/refactor-20261129/run-550a5ed-01/baseline-550a
 
 - 未清空 OS 缓存，未做严格冷启动；候选阶段补测。
 - 未单独记录实际 wgpu adapter；不能把 DX12 设置等同于实际 adapter 证据。
-- 未测空闲 CPU/GPU、显存、多显示器、最大化/还原的系统级还原、macOS 和物理触控板手感。
+- 未测空闲 CPU/GPU、显存、多显示器、macOS 和物理触控板手感。Windows 顶部手势已在 175% DPI 下用真实输入覆盖宽/窄布局、普通/最大化、拖动、边角缩放、系统快捷键和放映上沿；这不等于多显示器或所有 DPI/设备验收。
 - 混排样本覆盖 0° 横竖页，不覆盖非零 CropBox、UserUnit、MediaBox 异常和 90°/180°/270° 旋转；阶段 7 用已知几何真值补测。
 - SaveTo 令牌、Opened 令牌和无 ID 完成事件已在阶段 5 按请求/文档/路径/家族修复；阶段 8 另修复打开期间保存与栅格导出完成归属，相关回归用例见 `docs/REGRESSION_BASELINE.md`。
 - 阶段 5 后续：上述打开/作业/编辑归属风险已按 request ID 与文档/路径/家族修复；保存失败、内容链和原子发布已有回归用例，详见 `docs/ARCHITECTURE.md` 第 6 节。
-- 放映中 Tab 是已复现的产品行为差异，未修复。
+- 放映中 Tab 的基线差异已由用户确认修复；当前候选在放映全程忽略 Tab，并阻止排队的布局消息破坏放映状态。
 - 阶段 6 后续：`chrome::tool` 与 `window_tool` 已收敛到 `icon_tool`，保留各自颜色与消息语义；动画 frame 判断提取为 `needs_animation_frames`，调度时序未改。缺少测量依据，仍保留放映翻页的双 `sync()` 和 Reader 独立滚轮运动。详见 `docs/ARCHITECTURE.md` 第 7 节。
 - 阶段 7 后续：增加五页确定性几何 fixture 和标注准备文档；验证 CropBox、四向旋转、混合页尺寸、严格页命中、source 覆盖层与零新增瓦片，但没有实现标注 UI、存储或生产绘制入口。详见 `docs/ANNOTATION_READINESS.md`。
 
@@ -324,4 +324,11 @@ baseline 便携包位于 `../TEMP/refactor-20261129/run-550a5ed-01/baseline-550a
 - 原生探针：普通样本与混合几何各 9/9 帧逐像素一致，覆盖 F5、光标移动/空闲画面、Tab、Esc、Shift+F5、Right 与窗口还原。最终环境无法使用桌面 `BitBlt`，改用 `PrintWindow` 和窗口消息；全局光标可见性标志不能作为最终断言，保留初步真实输入探针的观察。
 - 性能：最终 30 次交替运行与数值表见 `docs/REFACTOR_REPORT.md`。这些是温缓存/混合缓存数据，不替代冷启动、空闲 CPU/GPU、显存、多显示器和触控板实测。
 
-最终候选指纹、证据目录、已知差异和用户验收表统一见 `docs/REFACTOR_REPORT.md`。本审计没有把待产品判定的 Tab 行为或既有输入边界混入重构修复。
+最终候选指纹、证据目录、已知差异和用户验收表统一见 `docs/REFACTOR_REPORT.md`。阶段 8 没有把待产品判定的 Tab 行为混入重构修复；后续用户确认后，该行为修复与其余四项复审修复均独立提交。
+
+## 9. 候选版复审后的最终结论
+
+- 五项修复分别提交为 `315f917`（源 PDF 导出保护）、`196f961`（事务性替换打开）、`1f73f72`（临时文件独占所有权）、`d2f5ebc`（放映输入隔离）、`c651c13`（Windows 顶部手势与系统最大化状态）。
+- 最终自动检查为 243 passed、0 failed；格式、严格 Clippy `-D warnings` 与 `git diff --check` 通过。Clippy 仅有文件系统 incremental hard-link 缓存回退提示。
+- Windows 真实输入探针在本机 168 DPI（175%）下通过紧凑 `1200x800` 与宽版 `1600x900` 矩阵：七类顶部背景分别完成普通→最大化→还原，跨区域最大化/还原、窗口按钮、Win+Up/Down、快速连续切换、背景拖动、右下角缩放和放映上沿隔离均通过；图标/提示与实际 `IsZoomed` 一致。
+- 探针没有覆盖多显示器、其他 DPI、触控板或用户手工拖放；同文件发布成功后双重 reload 失败仍是基线遗留中等风险。最终包指纹和复验路径见 `docs/REFACTOR_REPORT.md`。

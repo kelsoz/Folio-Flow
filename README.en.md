@@ -40,7 +40,8 @@ Screenshots show the running application. Sample document content and trademarks
 
 ## Features
 
-- **Reading and navigation:** Continuous scrolling, 10%–800% zoom, fit width or page, outline and thumbnail navigation, document links, and web and email links. F5 starts a fullscreen presentation from page one; Shift+F5 starts from the current reader page or focused organizer page; Esc restores the prior window and reading layout.
+- **Reading and navigation:** Continuous scrolling, 10%–800% zoom, fit width or page, outline and thumbnail navigation, document links, and web and email links. F5 starts a fullscreen presentation from page one; Shift+F5 starts from the current reader page or focused organizer page; Esc restores the prior window and reading layout. Tab is ignored during presentation.
+- **Windows controls:** Drag the window from top background areas, or double-click those areas to maximize and restore. Buttons and inputs keep their own interactions, normal-window edges still resize, and the maximize icon follows actual system state.
 - **Search and selection:** Search as you type with highlighted matches, ignoring case and accents and handling phrases across lines and hyphenated words. Drag to select, double-click for a word, triple-click for a line, or copy all text.
 - **Page editing:** Reorder, rotate, delete, and insert pages with undo/redo. Reordering reuses thumbnails, rotation refreshes changed pages, and deletion retains surviving caches.
 - **Drop to insert:** Drop an image or PDF into the sidebar or organizer at the pointer position. PDFs insert all pages; one file is accepted per drop. Preview the position while hovering, commit on release.
@@ -85,6 +86,10 @@ If you build an installer, run `Folio Flow-<version>-setup.exe`. It installs for
 | Reader: fit width / page | Ctrl+1 / Ctrl+2 |
 | Organizer: return to reader / organizer | Ctrl+1 / Ctrl+2 |
 | Toggle sidebar | Ctrl+B |
+| Start presentation from first / current page | F5 / Shift+F5 |
+| Exit presentation | Esc |
+| Immersive mode / restore chrome | Tab (ignored during presentation) |
+| Windows top background | Hold to drag; double-click to maximize / restore |
 | Scroll | Wheel, arrows, PgUp / PgDn, Space, Home / End |
 
 ## Build locally
@@ -100,7 +105,7 @@ pwsh -File scripts/build-windows.ps1
 & '.\dist\Folio Flow\Folio Flow.exe'
 ```
 
-The script builds Release, copies PDFium and licenses, and checks Markdown export with paths containing spaces. Output is always `dist/Folio Flow/`; the internal Cargo target remains `folio`. PDFium is loaded at runtime and is not committed with the source.
+The script builds Release, copies PDFium and licenses, and checks Markdown export with paths containing spaces. It also verifies that literal and canonical-alias destinations cannot overwrite the source PDF and that the source hash stays unchanged. Output is always `dist/Folio Flow/`; the internal Cargo target remains `folio`. PDFium is loaded at runtime and is not committed with the source.
 
 Pushes to `master` trigger cloud checks, compilation, and Release publication. Manual runs are also supported. Tags use `v<package-version>-build.<run-number>.<attempt-number>` to preserve release history. Failed builds do not publish a public release.
 

@@ -66,6 +66,8 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
     };
     trace::mark("engine: pdfium bound");
 
+    let mut session: Option<Session<'_, '_>> = None;
+
     loop {
         let Some(Open {
             request,
@@ -107,31 +109,49 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
                     path,
                     error: describe_open_error(&error),
                 });
+                if let Some(active) = session.as_mut() {
+                    let exit = active.serve();
+                    if session.is_some() {
+                        let _exclusive = exclusive();
+                        session.take();
+                    }
+                    if exit == Exit::Shutdown {
+                        return;
+                    }
+                }
                 continue;
             }
         };
 
         trace::mark("engine: document described");
 
-        // Start on what the UI is expected to ask for, unless it has moved
-        // on to another document already.
-        if let Some(plan) = plan {
-            let wanted = plan(&info);
-
-            if let Ok(mut queue) = shared.queue.lock()
-                && queue.open.is_none()
-            {
+        // A replacement owns the queue only after it has loaded. If it fails,
+        // the previous session can continue serving the document still shown.
+        let superseded = match shared.queue.lock() {
+            Ok(mut queue) if queue.open.is_none() => {
                 queue.doc = info.id;
-                queue.wanted = wanted;
+                queue.wanted = plan.map(|plan| plan(&info)).unwrap_or_default();
+                queue.copy = None;
+                queue.search = None;
+                queue.edit = None;
+                queue.import = None;
+                queue.jobs.clear();
+                false
             }
+            _ => true,
+        };
+        if superseded {
+            let _exclusive = exclusive();
+            drop(document);
+            continue;
         }
 
-        emit(Event::Opened {
-            request,
-            info: info.clone(),
-        });
+        {
+            let _exclusive = exclusive();
+            session.take();
+        }
 
-        let mut session = Session {
+        session = Some(Session {
             pdfium,
             pages: VecDeque::new(),
             document,
@@ -150,15 +170,24 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
             copy: None,
             search: None,
             job: None,
-        };
+        });
 
-        let exit = session.serve();
+        emit(Event::Opened {
+            request,
+            info: session.as_ref().expect("session installed").info.clone(),
+        });
+
+        let exit = session.as_mut().expect("session installed").serve();
 
         // Closing the document and its pages is a call into the library too.
+        // Keep it alive across a replacement attempt so a failed load can
+        // resume the document the UI is still showing.
         {
             let _exclusive = exclusive();
 
-            drop(session);
+            if exit != Exit::Reopen {
+                session.take();
+            }
         }
 
         if exit == Exit::Shutdown {
@@ -209,7 +238,7 @@ fn next_open(shared: &Shared) -> Option<Open> {
             return Some(open);
         }
 
-        // Nothing is open, so nothing else in the queue can be served.
+        // No session is active, so nothing else in the queue can be served.
         queue.wanted = Wanted::default();
         queue.copy = None;
         queue.search = None;

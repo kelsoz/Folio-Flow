@@ -371,8 +371,9 @@ impl Engine {
         self.shared.wake.notify_one();
     }
 
-    /// Opens a document, replacing the current one and cancelling its work.
-    /// With a `plan`, rendering starts before [`Event::Opened`] is answered.
+    /// Opens a document. Existing work is cancelled only after the replacement
+    /// loads successfully. With a `plan`, rendering starts before
+    /// [`Event::Opened`] is answered.
     pub fn open(&self, path: PathBuf, plan: Option<Plan>) -> u64 {
         let request = next_request_id();
         self.with_queue(|queue| {
@@ -381,12 +382,6 @@ impl Engine {
                 path,
                 plan,
             });
-            queue.wanted = Wanted::default();
-            queue.copy = None;
-            queue.search = None;
-            queue.edit = None;
-            queue.import = None;
-            queue.jobs.clear();
         });
         request
     }

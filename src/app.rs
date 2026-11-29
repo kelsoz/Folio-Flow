@@ -856,12 +856,6 @@ impl App {
         self.dialog = None;
         self.dialog_motion = Tween::new(0.0);
         self.dialog_serial += 1;
-        self.pending_job = None;
-        self.pending_print = None;
-        if let Some(pending) = self.pending_edit.take() {
-            self.edits.restore(pending.previous);
-            self.order = self.edits.current().order.clone();
-        }
         self.edit_animation = None;
         self.sidebar_animating = false;
         self.organizer_animating = false;
@@ -5538,6 +5532,97 @@ mod tests {
         assert_eq!(app.viewer.current_page(), 0);
         assert!(app.opening.is_none());
         assert_eq!(app.sidebar.tab, sidebar::Tab::Pages);
+    }
+
+    #[test]
+    fn failed_replacement_keeps_the_previous_document_editable_and_savable() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| {
+            app.document().is_some() && app.viewer.is_complete()
+        });
+
+        let opened = app.document().unwrap().id;
+        let _ = app.handle(Message::Rotate(1));
+        settle(&mut app, |app| {
+            !app.document_busy() && app.document().is_some_and(|doc| doc.id != opened)
+        });
+        let previous = app.document().unwrap().clone();
+        assert!(app.edits.dirty());
+        assert!(app.edits.can_undo());
+
+        let missing = std::env::temp_dir().join(format!(
+            "folio-app-failed-switch-{}-missing.pdf",
+            std::process::id()
+        ));
+        let _ = app.update(Message::Open(Some(missing.clone())));
+        assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Leave);
+        let _ = app.update(Message::LeaveChoice(LeaveChoice::Discard));
+        settle(&mut app, |app| {
+            app.opening.is_none()
+                && app
+                    .toast
+                    .as_ref()
+                    .is_some_and(|toast| toast.text.starts_with("无法打开"))
+        });
+
+        let current = app.document().unwrap();
+        assert_eq!(current.id, previous.id);
+        assert_eq!(current.path, previous.path);
+        assert!(app.edits.dirty());
+        assert!(app.edits.can_undo());
+        assert!(!app.document_busy());
+        assert!(app.pending_edit.is_none());
+
+        let saved = std::env::temp_dir().join(format!(
+            "folio-app-failed-switch-{}-saved.pdf",
+            std::process::id()
+        ));
+        let _ = app.handle(Message::SaveTo {
+            doc: previous.id,
+            serial: app.dialog_serial,
+            path: Some(saved.clone()),
+        });
+        settle(&mut app, |app| {
+            !app.document_busy()
+                && app
+                    .toast
+                    .as_ref()
+                    .is_some_and(|toast| toast.text.starts_with("已保存"))
+        });
+        assert!(saved.is_file());
+        assert!(!app.edits.dirty());
+
+        let before_rotate = app.document().unwrap().id;
+        let _ = app.handle(Message::Rotate(1));
+        settle(&mut app, |app| {
+            !app.document_busy() && app.document().is_some_and(|doc| doc.id != before_rotate)
+        });
+        assert!(app.edits.dirty());
+        let replacement = app.document().unwrap().id;
+
+        let _ = app.update(Message::Open(Some(fixture_path())));
+        assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Leave);
+        let _ = app.update(Message::LeaveChoice(LeaveChoice::Discard));
+        settle(&mut app, |app| {
+            app.opening.is_none()
+                && app
+                    .document()
+                    .is_some_and(|doc| doc.id != replacement && doc.path == fixture_path())
+                && app.viewer.is_complete()
+        });
+        assert!(!app.edits.dirty());
+        assert!(!app.edits.can_undo());
+        assert!(!app.document_busy());
+
+        let before_edit = app.document().unwrap().id;
+        let _ = app.handle(Message::Rotate(1));
+        settle(&mut app, |app| {
+            !app.document_busy() && app.document().is_some_and(|doc| doc.id != before_edit)
+        });
+        assert!(app.edits.dirty());
     }
 
     #[test]

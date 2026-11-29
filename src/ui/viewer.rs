@@ -2131,6 +2131,19 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
         let bottom = top + viewer.viewport.height as f64;
         let pages = viewer.visible_pages();
 
+        let snapped_bounds = {
+            let left = (bounds.x * device).ceil();
+            let top = (bounds.y * device).ceil();
+            let right = ((bounds.x + bounds.width) * device).floor().max(left);
+            let bottom = ((bounds.y + bounds.height) * device).floor().max(top);
+            Rectangle {
+                x: left / device,
+                y: top / device,
+                width: (right - left) / device,
+                height: (bottom - top) / device,
+            }
+        };
+
         renderer.with_layer(bounds, |renderer| {
             for page in pages.clone() {
                 let rotating = self
@@ -2141,10 +2154,18 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                     continue;
                 }
                 let target = viewer.page_rect(page);
-                let rect = self
+                let raw_rect = self
                     .animation
                     .map_or(target, |animation| animation.reader_rect(page, target))
                     + origin;
+                let rect_x_px = (raw_rect.x * device).round();
+                let rect_y_px = (raw_rect.y * device).round();
+                let rect = Rectangle {
+                    x: rect_x_px / device,
+                    y: rect_y_px / device,
+                    width: raw_rect.width,
+                    height: raw_rect.height,
+                };
                 let (cols, rows) = viewer.tile_range(page, scale, top, bottom);
                 let tile_at = |col, row, scale: f32| {
                     viewer.tiles.peek(&TileKey {
@@ -2181,6 +2202,18 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
 
                 if complete {
                     let (page_width, page_height) = page_pixels(viewer.size(page), scale);
+                    let exact_pixel_fit = (rect.width * device - page_width as f32).abs() < 0.5
+                        && (rect.height * device - page_height as f32).abs() < 0.5;
+                    let filter = if exact_pixel_fit {
+                        image::FilterMethod::Nearest
+                    } else {
+                        image::FilterMethod::Linear
+                    };
+                    let clip = if exact_pixel_fit {
+                        snapped_bounds
+                    } else {
+                        bounds
+                    };
 
                     for row in rows {
                         for col in cols.clone() {
@@ -2189,14 +2222,16 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                                 let y = row as u32 * TILE;
 
                                 renderer.draw_image(
-                                    image::Image::new(tile.handle.clone()).snap(true),
+                                    image::Image::new(tile.handle.clone())
+                                        .filter_method(filter)
+                                        .snap(true),
                                     Rectangle {
-                                        x: rect.x + x as f32 / device,
-                                        y: rect.y + y as f32 / device,
+                                        x: (rect_x_px + x as f32) / device,
+                                        y: (rect_y_px + y as f32) / device,
                                         width: (page_width - x).min(TILE) as f32 / device,
                                         height: (page_height - y).min(TILE) as f32 / device,
                                     },
-                                    bounds,
+                                    clip,
                                 );
                             }
                         }

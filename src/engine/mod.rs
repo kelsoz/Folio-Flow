@@ -1573,6 +1573,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn markdown_export_rejects_its_source_and_canonical_alias() {
+        let path = disposable_fixture();
+        let fixture = open_path(path.clone());
+        let original = std::fs::read(&path).expect("read source");
+        let alias_dir = path.with_extension("alias-dir");
+        std::fs::create_dir_all(&alias_dir).expect("create alias directory");
+        let alias = alias_dir.join("..").join(path.file_name().unwrap());
+
+        for dest in [path.clone(), alias] {
+            let request = fixture.engine.export_markdown(dest);
+            loop {
+                match fixture
+                    .events
+                    .recv_timeout(Duration::from_secs(20))
+                    .expect("engine answered in time")
+                {
+                    Event::JobFailed {
+                        request: failed,
+                        kind,
+                        ..
+                    } => {
+                        assert_eq!(failed, request);
+                        assert_eq!(kind, JobKind::Export);
+                        break;
+                    }
+                    Event::Progress {
+                        request: started, ..
+                    }
+                    | Event::Exported {
+                        request: started, ..
+                    } => {
+                        panic!("source export started: {started}");
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                std::fs::read(&path).expect("source remains readable"),
+                original
+            );
+        }
+
+        drop(fixture);
+        std::fs::remove_dir_all(alias_dir).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn engines_share_the_library_without_harm() {
         // Each on a thread of its own, with nothing to keep them apart but
         // the engines themselves: a document read while another is being

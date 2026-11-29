@@ -1075,12 +1075,22 @@ impl<'p> Session<'_, 'p> {
                     area: 0.0,
                 }
             }
-            Job::Export { request, dest } => Active::Export {
-                request,
-                dest,
-                page: 0,
-                pages: Vec::with_capacity(page_count as usize),
-            },
+            Job::Export { request, dest } => {
+                if same_file(&dest, &self.info.path) {
+                    (self.emit)(Event::JobFailed {
+                        request,
+                        kind: JobKind::Export,
+                        error: "请选择其他路径，Markdown 导出不覆盖源文档。".into(),
+                    });
+                    return;
+                }
+                Active::Export {
+                    request,
+                    dest,
+                    page: 0,
+                    pages: Vec::with_capacity(page_count as usize),
+                }
+            }
             Job::Print { request, target } => match if self.modified {
                 self.document
                     .save_to_bytes()

@@ -51,6 +51,33 @@ try {
         throw 'Portable export did not contain the expected fixture content.'
     }
 
+    $sourcePath = Join-Path $checksDir 'portable-export-source.pdf'
+    $aliasDir = Join-Path $checksDir 'portable-export-alias'
+    Copy-Item -LiteralPath 'tests\fixtures\sample.pdf' -Destination $sourcePath -Force
+    New-Item -ItemType Directory -Force -Path $aliasDir | Out-Null
+    $sourceHash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash
+    $aliasPath = Join-Path $aliasDir '..\portable-export-source.pdf'
+    foreach ($dest in @($sourcePath, $aliasPath)) {
+        $processInfo = [Diagnostics.ProcessStartInfo]::new()
+        $processInfo.FileName = $binaryPath
+        $processInfo.UseShellExecute = $false
+        $processInfo.CreateNoWindow = $true
+        $processInfo.ArgumentList.Add('--export-markdown')
+        $processInfo.ArgumentList.Add($sourcePath)
+        $processInfo.ArgumentList.Add($dest)
+        $process = [Diagnostics.Process]::Start($processInfo)
+        try {
+            if (-not $process.WaitForExit(30000)) {
+                $process.Kill()
+                throw 'Portable source protection check timed out.'
+            }
+            if ($process.ExitCode -eq 0) { throw 'Portable export overwrote its source document.' }
+        } finally { $process.Dispose() }
+        if ((Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash -ne $sourceHash) {
+            throw 'Portable source protection check changed the source document.'
+        }
+    }
+
     $files = [ordered]@{}
     foreach ($name in @('Folio Flow.exe', 'pdfium.dll')) {
         $path = Join-Path $outputDir $name
@@ -64,6 +91,7 @@ try {
         built_at_utc = [DateTimeOffset]::UtcNow.ToString('o')
         platform = 'Windows x64'
         portable_export_check = 'passed'
+        portable_source_protection_check = 'passed'
         files = $files
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $outputDir 'build-info.json') -Encoding utf8
 

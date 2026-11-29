@@ -317,9 +317,41 @@ unsafe extern "system" fn frame_subclass(
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Shell::DefSubclassProc;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, HTCLIENT, IsZoomed, SetCursor, WM_COPYDATA, WM_KILLFOCUS, WM_NCDESTROY,
-        WM_NCHITTEST, WM_SETCURSOR,
+        GWL_STYLE, GetWindowLongW, GetWindowRect, HTCLIENT, IsZoomed, NCCALCSIZE_PARAMS, SetCursor,
+        WM_COPYDATA, WM_KILLFOCUS, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SETCURSOR,
     };
+
+    if message == WM_NCCALCSIZE && wparam.0 != 0 {
+        let params_ptr = lparam.0 as *mut NCCALCSIZE_PARAMS;
+        if !params_ptr.is_null() {
+            // SAFETY: Win32 guarantees `lparam` points to a valid `NCCALCSIZE_PARAMS`
+            // whenever `wparam != 0` during `WM_NCCALCSIZE`.
+            let proposed = unsafe { (*params_ptr).rgrc[0] };
+            let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+            let presenting = !FRAME_RESIZE_ENABLED.load(Ordering::Acquire);
+            if presenting {
+                // SAFETY: `hwnd` is the live subclassed window and `params_ptr` stays valid
+                // for the duration of `WM_NCCALCSIZE`.
+                let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+                let calculated = unsafe { (*params_ptr).rgrc[0] };
+                if let Some(monitor_rect) = monitor_rect_for(&proposed)
+                    && should_restore_fullscreen_client_rect(
+                        presenting,
+                        style,
+                        proposed,
+                        monitor_rect,
+                        calculated,
+                    )
+                {
+                    unsafe {
+                        (*params_ptr).rgrc[0] = proposed;
+                    }
+                    return LRESULT(0);
+                }
+            }
+            return result;
+        }
+    }
 
     if message == WM_COPYDATA {
         let copy_data = lparam.0 as *const COPYDATASTRUCT;
@@ -479,6 +511,58 @@ pub(super) fn frame_hit_test(
     }
 }
 
+#[cfg(windows)]
+fn monitor_rect_for(
+    rect: &windows::Win32::Foundation::RECT,
+) -> Option<windows::Win32::Foundation::RECT> {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
+    };
+
+    // SAFETY: `rect` is a valid `RECT` reference and `info.cbSize` is initialized before calling.
+    unsafe {
+        let monitor = MonitorFromRect(rect, MONITOR_DEFAULTTONULL);
+        if monitor.is_invalid() {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        GetMonitorInfoW(monitor, &mut info)
+            .as_bool()
+            .then_some(info.rcMonitor)
+    }
+}
+
+/// Decides whether `WM_NCCALCSIZE` should restore the full monitor rect after
+/// `winit`'s own handler ran via `DefSubclassProc`.
+///
+/// Workaround for `rust-windowing/winit#4756`: in `winit 0.30.x` on Windows,
+/// entering borderless fullscreen from a maximized undecorated window leaves
+/// `WINDOWPLACEMENT.showCmd == SW_MAXIMIZE`, so `winit`'s `WM_NCCALCSIZE`
+/// clamps `params.rgrc[0]` to the monitor work area (`rcWork`, leaving a
+/// taskbar-sized gap) instead of the full monitor (`rcMonitor`). Unmaximized
+/// windows with `undecorated_shadow: true` also get a 1px vertical shift.
+///
+/// Because this runs *after* `DefSubclassProc` and checks `calculated != proposed`,
+/// it does not bypass upstream `winit` logic and automatically becomes a no-op
+/// once an upgraded `winit` fixes `#4756` (at which point it can be removed).
+#[cfg(windows)]
+pub(super) fn should_restore_fullscreen_client_rect(
+    presenting: bool,
+    window_style: u32,
+    proposed: windows::Win32::Foundation::RECT,
+    monitor: windows::Win32::Foundation::RECT,
+    calculated: windows::Win32::Foundation::RECT,
+) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_THICKFRAME};
+
+    let borderless_fullscreen_style = (window_style & (WS_CAPTION.0 | WS_THICKFRAME.0)) == 0;
+
+    presenting && borderless_fullscreen_style && proposed == monitor && calculated != proposed
+}
+
 #[cfg(test)]
 mod tests {
     use super::rasterize_grabbing_cursor;
@@ -504,5 +588,117 @@ mod tests {
             assert!(dark > 30, "size {size}: dark={dark}");
             assert!(transparent > 100, "size {size}: transparent={transparent}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fullscreen_nccalcsize_restores_monitor_rect_only_when_winit_clamps_it() {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WS_CAPTION, WS_CLIPSIBLINGS, WS_MAXIMIZE, WS_THICKFRAME, WS_VISIBLE,
+        };
+
+        use super::should_restore_fullscreen_client_rect;
+
+        let monitor = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let work_area = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1032,
+        };
+        let shadow_shifted = RECT {
+            left: 0,
+            top: 1,
+            right: 1920,
+            bottom: 1081,
+        };
+        let borderless_maximized_style = (WS_VISIBLE | WS_CLIPSIBLINGS | WS_MAXIMIZE).0;
+        let normal_maximized_style =
+            (WS_VISIBLE | WS_CLIPSIBLINGS | WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZE).0;
+
+        // Maximized -> borderless fullscreen: winit clamps client rect to work_area.
+        assert!(should_restore_fullscreen_client_rect(
+            true,
+            borderless_maximized_style,
+            monitor,
+            monitor,
+            work_area,
+        ));
+
+        // Windowed -> borderless fullscreen with undecorated_shadow 1px shift.
+        assert!(should_restore_fullscreen_client_rect(
+            true,
+            (WS_VISIBLE | WS_CLIPSIBLINGS).0,
+            monitor,
+            monitor,
+            shadow_shifted,
+        ));
+
+        // Upstream winit fixed (#4756): calculated already matches proposed -> no-op.
+        assert!(!should_restore_fullscreen_client_rect(
+            true,
+            borderless_maximized_style,
+            monitor,
+            monitor,
+            monitor,
+        ));
+
+        // Exiting presentation or regular maximized window: never override winit.
+        assert!(!should_restore_fullscreen_client_rect(
+            false,
+            borderless_maximized_style,
+            monitor,
+            monitor,
+            work_area,
+        ));
+        assert!(!should_restore_fullscreen_client_rect(
+            true,
+            normal_maximized_style,
+            monitor,
+            monitor,
+            work_area,
+        ));
+
+        // Transient SWP_FRAMECHANGED before SetWindowPos(rcMonitor) proposes outer maximized rect.
+        let outer_maximized = RECT {
+            left: -8,
+            top: -8,
+            right: 1928,
+            bottom: 1040,
+        };
+        assert!(!should_restore_fullscreen_client_rect(
+            true,
+            borderless_maximized_style,
+            outer_maximized,
+            monitor,
+            work_area,
+        ));
+
+        // Secondary monitor with negative coordinates and left-docked taskbar.
+        let secondary_monitor = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let secondary_work = RECT {
+            left: -1860,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        assert!(should_restore_fullscreen_client_rect(
+            true,
+            borderless_maximized_style,
+            secondary_monitor,
+            secondary_monitor,
+            secondary_work,
+        ));
     }
 }

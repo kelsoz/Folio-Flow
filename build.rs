@@ -7,9 +7,14 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     let target = std::env::var("TARGET").unwrap();
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+    let (display_version, build_number) = resolve_display_version(&manifest_dir, &pkg_version);
+
+    println!("cargo:rustc-env=FOLIO_DISPLAY_VERSION={display_version}");
 
     if target.contains("windows") {
-        embed_icon();
+        embed_icon(&manifest_dir, &pkg_version, &display_version, build_number);
     }
 
     let library = if target.contains("windows") {
@@ -20,7 +25,7 @@ fn main() {
         "libpdfium.so"
     };
 
-    let source = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+    let source = manifest_dir
         .join("vendor/pdfium")
         .join(&target)
         .join(library);
@@ -45,23 +50,71 @@ fn main() {
     }
 }
 
+fn resolve_display_version(manifest_dir: &Path, pkg_version: &str) -> (String, u16) {
+    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
+    println!("cargo:rerun-if-env-changed=GITHUB_RUN_NUMBER");
+    println!("cargo:rerun-if-env-changed=GITHUB_RUN_ATTEMPT");
+
+    if let Ok(run_number) = std::env::var("GITHUB_RUN_NUMBER") {
+        let run = run_number.trim();
+        if !run.is_empty() {
+            let attempt = std::env::var("GITHUB_RUN_ATTEMPT")
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "1".into());
+            let build = run.parse::<u16>().unwrap_or(0);
+            return (format!("{pkg_version} (build.{run}.{attempt})"), build);
+        }
+    }
+
+    let git_head = manifest_dir.join(".git/HEAD");
+    if git_head.is_file() {
+        println!("cargo:rerun-if-changed={}", git_head.display());
+        if let Ok(head) = std::fs::read_to_string(&git_head)
+            && let Some(reference) = head.trim().strip_prefix("ref: ")
+        {
+            let ref_path = manifest_dir.join(".git").join(reference.trim());
+            if ref_path.is_file() {
+                println!("cargo:rerun-if-changed={}", ref_path.display());
+            }
+        }
+    }
+
+    let short_sha = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .current_dir(manifest_dir)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+
+    match short_sha {
+        Some(sha) => (format!("{pkg_version} ({sha})"), 0),
+        None => (pkg_version.to_owned(), 0),
+    }
+}
+
 /// Links `assets/icon/folio.ico` and `VERSIONINFO` into the executable as its
 /// Windows resources.
 ///
 /// The resource file is written here rather than by a resource compiler,
 /// which the cross-build does not have: the linker takes a `.res` as it is.
-fn embed_icon() {
-    let icon =
-        Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("assets/icon/folio.ico");
-    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+fn embed_icon(manifest_dir: &Path, pkg_version: &str, display_version: &str, build_number: u16) {
+    let icon = manifest_dir.join("assets/icon/folio.ico");
 
     println!("cargo:rerun-if-changed={}", icon.display());
-    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
 
     let ico = std::fs::read(&icon).expect("read folio.ico");
     let resource = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("icon.res");
 
-    std::fs::write(&resource, windows_resources(&ico, &version)).expect("write icon.res");
+    std::fs::write(
+        &resource,
+        windows_resources(&ico, pkg_version, display_version, build_number),
+    )
+    .expect("write icon.res");
 
     // Binaries only: test executables have no use for an icon.
     println!("cargo:rustc-link-arg-bins={}", resource.display());
@@ -69,7 +122,12 @@ fn embed_icon() {
 
 /// A `.res` file holding the images of an `.ico` file, the group that lists
 /// them, and a `VERSIONINFO` resource for Explorer / Default Apps metadata.
-fn windows_resources(ico: &[u8], version: &str) -> Vec<u8> {
+fn windows_resources(
+    ico: &[u8],
+    pkg_version: &str,
+    display_version: &str,
+    build_number: u16,
+) -> Vec<u8> {
     const RT_ICON: u16 = 3;
     const RT_GROUP_ICON: u16 = 14;
     const RT_VERSION: u16 = 16;
@@ -108,7 +166,7 @@ fn windows_resources(ico: &[u8], version: &str) -> Vec<u8> {
     // Explorer shows the group with the lowest identifier.
     push_resource(&mut resource, RT_GROUP_ICON, 1, LANGUAGE_NEUTRAL, &group);
 
-    let version_info = build_version_info(version);
+    let version_info = build_version_info(pkg_version, display_version, build_number);
     push_resource(&mut resource, RT_VERSION, 1, LANGUAGE_EN_US, &version_info);
 
     resource
@@ -161,8 +219,13 @@ fn push_version_string(out: &mut Vec<u8>, key: &str, value: &str) {
     push_version_block(out, key, 1, value_words, &value_bytes, |_| {});
 }
 
-fn build_version_info(version: &str) -> Vec<u8> {
-    let [major, minor, patch, build] = parse_version_quad(version);
+fn build_version_info(pkg_version: &str, display_version: &str, build_number: u16) -> Vec<u8> {
+    let [major, minor, patch, parsed_build] = parse_version_quad(pkg_version);
+    let build = if build_number != 0 {
+        build_number
+    } else {
+        parsed_build
+    };
     let version_ms = (u32::from(major) << 16) | u32::from(minor);
     let version_ls = (u32::from(patch) << 16) | u32::from(build);
 
@@ -191,12 +254,12 @@ fn build_version_info(version: &str) -> Vec<u8> {
         push_version_block(root, "StringFileInfo", 1, 0, &[], |sfi| {
             push_version_block(sfi, "040904b0", 1, 0, &[], |table| {
                 push_version_string(table, "FileDescription", "Folio Flow");
-                push_version_string(table, "FileVersion", version);
+                push_version_string(table, "FileVersion", display_version);
                 push_version_string(table, "InternalName", "Folio Flow");
                 push_version_string(table, "LegalCopyright", "MIT License");
                 push_version_string(table, "OriginalFilename", "Folio Flow.exe");
                 push_version_string(table, "ProductName", "Folio Flow");
-                push_version_string(table, "ProductVersion", version);
+                push_version_string(table, "ProductVersion", display_version);
             });
         });
         push_version_block(root, "VarFileInfo", 1, 0, &[], |vfi| {

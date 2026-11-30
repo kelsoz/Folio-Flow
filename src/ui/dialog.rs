@@ -407,7 +407,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                         column![
                             super::icon::Icon::DoublePage.view(44.0, p.text),
                             text("Folio Flow").size(23),
-                            text(lang.version(env!("CARGO_PKG_VERSION")))
+                            text(lang.version(env!("FOLIO_DISPLAY_VERSION")))
                                 .size(12)
                                 .color(p.faint)
                                 .width(Fill)

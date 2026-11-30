@@ -123,14 +123,13 @@ fn main() -> iced::Result {
         return Ok(());
     }
 
-    if !cfg!(debug_assertions) && options.screenshot.is_none() && options.scroll_test.is_none() {
-        web::repair_pdf_association_if_needed();
-    }
+    let repair_assoc =
+        !cfg!(debug_assertions) && options.screenshot.is_none() && options.scroll_test.is_none();
 
     options.scale_factor = display_scale_factor();
 
     graphics::select();
-    discover_fonts();
+    discover_fonts(repair_assoc);
 
     app::run(options)
 }
@@ -139,17 +138,23 @@ fn main() -> iced::Result {
 /// anything is laid out, then picks out and loads the ones the interface is
 /// set in, all of which holds up the first frame. Have that done on another
 /// thread while the main one is starting the graphics device.
-fn discover_fonts() {
-    let _ = std::thread::Builder::new().name("fonts".into()).spawn(|| {
-        #[cfg(target_os = "macos")]
-        ui::load_platform_fonts();
+fn discover_fonts(repair_assoc: bool) {
+    let _ = std::thread::Builder::new()
+        .name("fonts".into())
+        .spawn(move || {
+            #[cfg(target_os = "macos")]
+            ui::load_platform_fonts();
 
-        let _ = iced::advanced::graphics::text::font_system();
-        trace::mark("fonts discovered");
+            let _ = iced::advanced::graphics::text::font_system();
+            trace::mark("fonts discovered");
 
-        ui::warm_fonts();
-        trace::mark("fonts loaded");
-    });
+            ui::warm_fonts();
+            trace::mark("fonts loaded");
+
+            if repair_assoc {
+                web::repair_pdf_association_if_needed();
+            }
+        });
 }
 
 /// A release build is a GUI program on Windows and starts without a

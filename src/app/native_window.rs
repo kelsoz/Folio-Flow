@@ -14,38 +14,101 @@ pub(super) fn window_handle(window: &dyn window::Window) -> isize {
     }
 }
 
-pub(super) fn window_border_color(palette: Palette) -> u32 {
-    let red = (palette.border.r * 255.0).round() as u32;
-    let green = (palette.border.g * 255.0).round() as u32;
-    let blue = (palette.border.b * 255.0).round() as u32;
+fn colorref(color: iced::Color) -> u32 {
+    let red = (color.r * 255.0).round() as u32;
+    let green = (color.g * 255.0).round() as u32;
+    let blue = (color.b * 255.0).round() as u32;
 
     red | (green << 8) | (blue << 16)
 }
 
-pub(super) fn shape_window_task(border_color: u32) -> Task<Message> {
+pub(super) fn window_border_color(palette: Palette) -> u32 {
+    colorref(palette.border)
+}
+
+pub(super) fn window_canvas_color(palette: Palette) -> u32 {
+    colorref(palette.canvas)
+}
+
+pub(super) fn shape_window_task(border_color: u32, canvas_color: u32, dark: bool) -> Task<Message> {
     window::oldest()
-        .and_then(move |id| window::run(id, move |window| shape_window(window, border_color)))
+        .and_then(move |id| {
+            window::run(id, move |window| {
+                shape_window(window, border_color, canvas_color, dark)
+            })
+        })
         .discard()
 }
 
-fn shape_window(window: &dyn window::Window, border_color: u32) {
+pub(super) fn prepare_window_task(
+    border_color: u32,
+    canvas_color: u32,
+    dark: bool,
+) -> Task<Message> {
+    window::oldest().and_then(move |id| {
+        window::run(id, move |window| {
+            shape_window(window, border_color, canvas_color, dark);
+            crate::trace::mark("window shown");
+        })
+        .discard()
+        .chain(window::set_mode(id, window::Mode::Windowed))
+    })
+}
+
+#[cfg(windows)]
+fn canvas_brush_for(color: u32) -> Option<windows::Win32::Graphics::Gdi::HBRUSH> {
+    use std::ffi::c_void;
+
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::Graphics::Gdi::{CreateSolidBrush, HBRUSH};
+
+    let mut cache = CANVAS_BRUSHES.lock().ok()?;
+    if let Some(&raw) = cache.get(&color) {
+        return Some(HBRUSH(raw as *mut c_void));
+    }
+
+    // SAFETY: cached for the lifetime of the process (at most two theme canvas
+    // colors) so `GCLP_HBRBACKGROUND` never references a deleted brush.
+    let brush = unsafe { CreateSolidBrush(COLORREF(color)) };
+    if brush.is_invalid() {
+        return None;
+    }
+    cache.insert(color, brush.0 as isize);
+    Some(brush)
+}
+
+fn shape_window(window: &dyn window::Window, border_color: u32, canvas_color: u32, dark: bool) {
     #[cfg(windows)]
     {
         use std::ffi::c_void;
+        use std::sync::atomic::Ordering;
 
         use windows::Win32::Foundation::HWND;
         use windows::Win32::Graphics::Dwm::{
-            DWMWA_BORDER_COLOR, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, DwmSetWindowAttribute,
+            DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+            DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, DwmSetWindowAttribute,
         };
+        use windows::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
 
         let hwnd = HWND(window_handle(window) as *mut c_void);
         let border_thickness = 1_u32;
+        let dark_mode = u32::from(dark);
 
+        CANVAS_COLOR.store(canvas_color, Ordering::Release);
         install_frame_subclass(hwnd);
         crate::instance::set_window_handle(hwnd.0 as isize);
 
         // SAFETY: the handle belongs to the live window passed by Iced.
         unsafe {
+            if let Some(brush) = canvas_brush_for(canvas_color) {
+                let _ = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush.0 as isize);
+            }
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark_mode as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_BORDER_COLOR,
@@ -67,7 +130,7 @@ fn shape_window(window: &dyn window::Window, border_color: u32) {
         use objc2::runtime::AnyObject;
         use window::raw_window_handle::{AppKitWindowHandle, RawWindowHandle};
 
-        let _ = border_color;
+        let _ = (border_color, canvas_color, dark);
         let RawWindowHandle::AppKit(AppKitWindowHandle { ns_view, .. }) = window
             .window_handle()
             .map(|handle| handle.as_raw())
@@ -89,7 +152,7 @@ fn shape_window(window: &dyn window::Window, border_color: u32) {
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
-    let _ = (window, border_color);
+    let _ = (window, border_color, canvas_color, dark);
 }
 
 #[cfg(windows)]
@@ -106,6 +169,12 @@ static FRAME_RESIZE_ENABLED: std::sync::atomic::AtomicBool =
 #[cfg(windows)]
 static GRABBING_CURSOR_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+static CANVAS_COLOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(windows)]
+static CANVAS_BRUSHES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<u32, isize>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// Closed-fist grabbing hand cursor for Windows middle-button panning.
 /// Win32's built-in cursor table lacks a grabbing hand (winit maps Grabbing
@@ -310,16 +379,36 @@ unsafe extern "system" fn frame_subclass(
     _subclass_id: usize,
     _reference_data: usize,
 ) -> windows::Win32::Foundation::LRESULT {
+    use std::ffi::c_void;
     use std::sync::atomic::Ordering;
 
     use windows::Win32::Foundation::{LRESULT, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{FillRect, HDC};
     use windows::Win32::System::DataExchange::COPYDATASTRUCT;
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Shell::DefSubclassProc;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE, GetWindowLongW, GetWindowRect, HTCLIENT, IsZoomed, NCCALCSIZE_PARAMS, SetCursor,
-        WM_COPYDATA, WM_KILLFOCUS, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SETCURSOR,
+        GWL_STYLE, GetClientRect, GetWindowLongW, GetWindowRect, HTCLIENT, IsZoomed,
+        NCCALCSIZE_PARAMS, SetCursor, WM_COPYDATA, WM_ERASEBKGND, WM_KILLFOCUS, WM_NCCALCSIZE,
+        WM_NCDESTROY, WM_NCHITTEST, WM_SETCURSOR,
     };
+
+    if message == WM_ERASEBKGND {
+        let hdc = HDC(wparam.0 as *mut c_void);
+        if !hdc.0.is_null()
+            && let Some(brush) = canvas_brush_for(CANVAS_COLOR.load(Ordering::Acquire))
+        {
+            let mut rect = RECT::default();
+            // SAFETY: `hwnd` and `hdc` are valid for the duration of `WM_ERASEBKGND`,
+            // and `brush` is a cached process-lifetime solid GDI brush.
+            unsafe {
+                if GetClientRect(hwnd, &mut rect).is_ok() {
+                    let _ = FillRect(hdc, &rect, brush);
+                    return LRESULT(1);
+                }
+            }
+        }
+    }
 
     if message == WM_NCCALCSIZE && wparam.0 != 0 {
         let params_ptr = lparam.0 as *mut NCCALCSIZE_PARAMS;

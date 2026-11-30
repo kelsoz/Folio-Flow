@@ -886,6 +886,7 @@ impl<'p> Session<'_, 'p> {
                 self.scratch = None;
                 self.parsed = 0;
                 self.sent.clear();
+                self.tiles_sent = 0;
                 self.copy = None;
                 self.search = None;
                 self.haystacks = (0..info.pages.len()).map(|_| None).collect();
@@ -1103,6 +1104,7 @@ impl<'p> Session<'_, 'p> {
             info.title = self.source_title.clone();
             info.outline = remap_outline(&self.source_outline, &sources);
             self.reset_document_state(info.pages.len());
+            self.tiles_sent = 0;
             self.document = document;
             self.source_baseline = Some(combined);
             self.modified = true;

@@ -1203,6 +1203,74 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn renders_evicted_tile_again_after_edit_resets_tile_counter() {
+        let mut fixture = open_fixture();
+        let original = fixture.doc.clone();
+        let scale = 1.0f32.to_bits();
+
+        // Render several tiles before editing so `tiles_sent` advances past 1.
+        for page in 0..3 {
+            let key = TileKey {
+                page,
+                scale,
+                col: 0,
+                row: 0,
+            };
+            fixture.want(Wanted {
+                received: page as u64,
+                tiles: vec![key],
+                ..Wanted::default()
+            });
+            fixture.wait(|event| match event {
+                Event::Tile { doc, key: got, .. } if doc == original.id && got == key => Some(()),
+                _ => None,
+            });
+        }
+
+        fixture.engine.apply_edit(EditRequest {
+            doc: original.id,
+            sources: vec![0, 1, 2],
+            rotations: vec![(0, 1)],
+        });
+        fixture.doc = fixture.wait(|event| match event {
+            Event::Edited { info, .. } => Some(info),
+            _ => None,
+        });
+
+        let key = TileKey {
+            page: 0,
+            scale,
+            col: 0,
+            row: 0,
+        };
+        let ask = |received| {
+            let mut rendered = false;
+            fixture.want(Wanted {
+                received,
+                tiles: vec![key],
+                texts: vec![0],
+                ..Wanted::default()
+            });
+            fixture.wait(|event| match event {
+                Event::Tile { doc, .. } if doc == fixture.doc.id => {
+                    rendered = true;
+                    None
+                }
+                Event::Text { doc, .. } if doc == fixture.doc.id => Some(()),
+                _ => None,
+            });
+            rendered
+        };
+
+        // After edit, the UI resets `received` to 0; after receiving tile #1,
+        // asking again with `received = 1` must re-render it instead of
+        // thinking it is still in flight against the pre-edit `tiles_sent`.
+        assert!(ask(0), "rendered first time after edit");
+        assert!(!ask(0), "deduplicated while in flight");
+        assert!(ask(1), "re-rendered once acknowledged and evicted");
+    }
+
+    #[test]
     fn renders_thumbnails() {
         let fixture = open_fixture();
 

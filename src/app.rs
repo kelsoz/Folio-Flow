@@ -561,6 +561,7 @@ pub struct App {
     pub toolbar_hover_amount: Tween,
     pub window_maximized: bool,
     window_state_revision: u64,
+    window_shown: bool,
     pub page_input: String,
     pub find: Find,
     pub toast: Option<Toast>,
@@ -570,7 +571,7 @@ pub struct App {
     reading_store: crate::reading::Store,
     reading_path: Option<PathBuf>,
     reading_suppressed: bool,
-    export_prefs: crate::preferences::ExportPreferences,
+    export_prefs: Option<crate::preferences::ExportPreferences>,
     pub external_drop: file_drop::State,
     pub dialog: Option<dialog::State>,
     pub dialog_motion: Tween,
@@ -633,7 +634,7 @@ impl App {
             move |event| {
                 let _ = sender.send(event);
 
-                if !pending.swap(true, Ordering::AcqRel) {
+                if !pending.swap(true, Ordering::SeqCst) {
                     let _ = waker.unbounded_send(());
                 }
             }
@@ -642,9 +643,7 @@ impl App {
         let language = if cfg!(test) {
             Language::Zh
         } else {
-            let lang = crate::preferences::load_language();
-            crate::i18n::set_current(lang);
-            lang
+            crate::i18n::current()
         };
 
         let theme_mode = if options.light {
@@ -687,30 +686,21 @@ impl App {
             toolbar_hover_amount: Tween::new(0.0),
             window_maximized: false,
             window_state_revision: 0,
+            window_shown: !cfg!(windows) || cfg!(test),
             page_input: String::new(),
             find: Find::default(),
             toast: None,
             opening: None,
             more_open: false,
             remember_reading: !cfg!(test) && crate::preferences::load_remember(),
-            reading_store: if cfg!(test) {
-                crate::reading::Store::default()
-            } else {
-                crate::preferences::directory()
-                    .map(|p| crate::reading::Store::load(&p.join("reading.json")))
-                    .unwrap_or_default()
-            },
+            reading_store: crate::reading::Store::default(),
             reading_path: if cfg!(test) {
                 None
             } else {
                 crate::preferences::directory().map(|p| p.join("reading.json"))
             },
             reading_suppressed: false,
-            export_prefs: if cfg!(test) {
-                crate::preferences::ExportPreferences::default()
-            } else {
-                crate::preferences::load_export_preferences()
-            },
+            export_prefs: None,
             external_drop: file_drop::State::default(),
             dialog: None,
             dialog_motion: Tween::new(0.0),
@@ -863,6 +853,18 @@ impl App {
         self.window_state_revision
     }
 
+    fn shape_or_prepare_window_task(&mut self) -> Task<Message> {
+        let border = native_window::window_border_color(self.palette);
+        let canvas = native_window::window_canvas_color(self.palette);
+        let dark = self.palette.is_dark;
+        if !self.window_shown {
+            self.window_shown = true;
+            native_window::prepare_window_task(border, canvas, dark)
+        } else {
+            native_window::shape_window_task(border, canvas, dark)
+        }
+    }
+
     pub fn toolbar_hover(&self, control: ToolbarControl) -> f32 {
         if self.toolbar_hover_control == Some(control) {
             self.toolbar_hover_amount.value
@@ -941,6 +943,10 @@ impl App {
         }
 
         Subscription::batch(subscriptions)
+    }
+
+    pub(crate) fn has_pending_engine_events(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
     }
 
     pub fn view(&self) -> Element<'_, Message> {
@@ -1081,12 +1087,22 @@ impl App {
 
     /// Takes in everything the engine has produced since last asked.
     fn drain(&mut self) -> Task<Message> {
-        self.pending.store(false, Ordering::Release);
-
         let mut tasks = Vec::new();
 
-        while let Ok(event) = self.events.try_recv() {
-            tasks.push(self.engine_event(event));
+        loop {
+            while let Ok(event) = self.events.try_recv() {
+                tasks.push(self.engine_event(event));
+            }
+
+            // Re-arm the waker with a full barrier, then check once more so a
+            // concurrent send cannot slip past without either being drained
+            // here or observing `pending == false` and queueing a wakeup.
+            self.pending.swap(false, Ordering::SeqCst);
+
+            match self.events.try_recv() {
+                Ok(event) => tasks.push(self.engine_event(event)),
+                Err(_) => break,
+            }
         }
 
         Task::batch(tasks)
@@ -1748,6 +1764,11 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         if matches!(message, Message::Animate(_)) {
+            if self.pending.load(Ordering::Acquire) {
+                let produced = self.drain();
+                let task = self.handle(message);
+                return Task::batch([produced, task]);
+            }
             return self.handle(message);
         }
 
@@ -2081,9 +2102,7 @@ impl App {
                 self.window_size = size;
                 let revision = self.next_window_state_revision();
                 return Task::batch([
-                    native_window::shape_window_task(native_window::window_border_color(
-                        self.palette,
-                    )),
+                    self.shape_or_prepare_window_task(),
                     maximized_state_task(revision),
                 ]);
             }
@@ -2600,9 +2619,11 @@ impl App {
                         Tone::Error,
                     );
                 }
-                let border = native_window::shape_window_task(native_window::window_border_color(
-                    self.palette,
-                ));
+                let border = native_window::shape_window_task(
+                    native_window::window_border_color(self.palette),
+                    native_window::window_canvas_color(self.palette),
+                    self.palette.is_dark,
+                );
                 let query = if mode == ThemeMode::System && !cfg!(test) {
                     iced::system::theme().map(Message::SystemThemeChanged)
                 } else {
@@ -2622,6 +2643,8 @@ impl App {
                         self.palette = next;
                         return native_window::shape_window_task(
                             native_window::window_border_color(self.palette),
+                            native_window::window_canvas_color(self.palette),
+                            self.palette.is_dark,
                         );
                     }
                 }
@@ -2791,9 +2814,7 @@ impl App {
             }
             Message::ScaleFactor(scale_factor) => {
                 self.set_scale_factor(scale_factor);
-                return native_window::shape_window_task(native_window::window_border_color(
-                    self.palette,
-                ));
+                return self.shape_or_prepare_window_task();
             }
             Message::Tick(now) => {
                 self.presentation_cursor_tick(now);
@@ -2910,6 +2931,12 @@ impl App {
                 } else {
                     ViewMode::Reader
                 });
+                if self.view_mode == ViewMode::Reader {
+                    // Prime `viewer.needed` before subsequent `Event::Tile`s in
+                    // the same `drain()` batch arrive, so `plan()`'s prefetch
+                    // tiles do not evict the first screen under the 8 MiB floor.
+                    let _ = self.viewer.wanted(0..0);
+                }
                 self.organizer.set_document(self.viewer.page_count());
 
                 self.refresh_page_input();
@@ -3886,6 +3913,7 @@ pub fn run(options: Options) -> iced::Result {
         .window(window::Settings {
             size,
             min_size: Some(Size::new(560.0, 380.0)),
+            visible: !cfg!(windows),
             decorations: false,
             transparent: cfg!(target_os = "macos"),
             exit_on_close_request: false,
@@ -4239,6 +4267,44 @@ mod tests {
         assert_eq!(
             app.last_wanted.as_ref().map(|(_, wanted)| wanted),
             Some(&expected)
+        );
+    }
+
+    #[test]
+    fn animate_drains_pending_engine_events_before_sync() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            sidebar: Some("hidden".into()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| {
+            app.document().is_some() && app.viewer.is_complete()
+        });
+
+        let _ = app.update(Message::SetReadingLayout(true));
+        let _ = app.update(Message::GoTo(2));
+        assert!(app.viewer.scrolling());
+
+        let before_received = app.viewer.wanted(0..0).received;
+
+        // Wait until the worker emits at least one tile and flags `pending`.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.pending.load(Ordering::Acquire) {
+            assert!(
+                Instant::now() < deadline,
+                "engine should emit events after jumping"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        let _ = app.update(Message::Animate(
+            Instant::now() + Duration::from_millis(500),
+        ));
+        assert!(!app.viewer.scrolling());
+        let after_received = app.viewer.wanted(0..0).received;
+        assert!(
+            after_received > before_received,
+            "Animate must drain pending engine tiles before sync ({after_received} <= {before_received})"
         );
     }
 
@@ -7005,5 +7071,144 @@ mod tests {
             assert!(ui.find("Dark").is_ok());
             assert!(ui.find("System").is_ok());
         }
+    }
+
+    #[test]
+    fn opened_primes_tile_budget_before_batched_prefetch_tiles() {
+        let doc = Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::from("startup-plan.pdf"),
+            title: String::new(),
+            pages: vec![
+                engine::PageSize {
+                    width: 1191.0,
+                    height: 670.0,
+                };
+                10
+            ],
+            outline: Vec::new(),
+        });
+
+        // Precompute the exact tile set `plan()` renders at 1.75x DPI (> 8 MiB)
+        // on a separate app so the app under test receives `Opened` + tiles in
+        // one uninterrupted `drain()`-style batch without calling `wanted()`.
+        let tiles = {
+            let (mut probe, _) = App::boot(Options {
+                scale_factor: Some(1.75),
+                ..Options::default()
+            });
+            probe.opening = Some(Opening {
+                request: 1,
+                path: doc.path.clone(),
+            });
+            let _ = probe.engine_event(engine::Event::Opened {
+                request: 1,
+                info: Arc::clone(&doc),
+            });
+            probe.viewer.wanted(0..0).tiles
+        };
+        let tile_bytes = (engine::TILE as usize) * (engine::TILE as usize) * 4;
+        assert!(
+            tiles.len() * tile_bytes > 8 * 1024 * 1024,
+            "expected startup tile batch to exceed the 8 MiB floor, got {} tiles",
+            tiles.len()
+        );
+
+        let (mut app, _) = App::boot(Options {
+            scale_factor: Some(1.75),
+            ..Options::default()
+        });
+        app.opening = Some(Opening {
+            request: 1,
+            path: doc.path.clone(),
+        });
+        let _ = app.engine_event(engine::Event::Opened {
+            request: 1,
+            info: Arc::clone(&doc),
+        });
+        for key in tiles {
+            let _ = app.engine_event(engine::Event::Tile {
+                doc: doc.id,
+                key,
+                bitmap: engine::Bitmap {
+                    width: engine::TILE,
+                    height: engine::TILE,
+                    rgba: vec![0; tile_bytes],
+                },
+            });
+        }
+        app.sync();
+
+        assert!(
+            app.viewer.is_complete(),
+            "prefetch tiles in the initial drain batch must not evict visible page-0 tiles"
+        );
+        assert!(app.viewer.wanted(0..0).tiles.is_empty());
+    }
+
+    #[test]
+    fn frame_mark_flushes_ready_opening_document_before_first_draw() {
+        let size = Size::new(1360.0, 870.0);
+        let redraw = || iced::Event::Window(window::Event::RedrawRequested(Instant::now()));
+
+        // Empty launch (not opening): never flushes engine on redraw.
+        let (mut app, _) = App::boot(Options::default());
+        {
+            let mut ui =
+                iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+            ui.simulate([redraw()]);
+            let engine_msgs = ui
+                .into_messages()
+                .filter(|m| matches!(m, Message::Engine))
+                .count();
+            assert_eq!(engine_msgs, 0);
+        }
+
+        // Opening in progress, but engine has no events queued yet: do not stall.
+        app.opening = Some(Opening {
+            request: 1,
+            path: PathBuf::from("slow.pdf"),
+        });
+        app.pending.store(false, Ordering::SeqCst);
+        {
+            let mut ui =
+                iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+            ui.simulate([redraw()]);
+            let engine_msgs = ui
+                .into_messages()
+                .filter(|m| matches!(m, Message::Engine))
+                .count();
+            assert_eq!(engine_msgs, 0);
+        }
+
+        // Opening document already has queued engine events: flush once before Frame 1 draws.
+        app.pending.store(true, Ordering::SeqCst);
+        {
+            let mut ui =
+                iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+            ui.simulate([redraw(), redraw()]);
+            let engine_msgs = ui
+                .into_messages()
+                .filter(|m| matches!(m, Message::Engine))
+                .count();
+            assert_eq!(engine_msgs, 1);
+        }
+    }
+
+    #[test]
+    fn initial_window_show_runs_once_with_theme_canvas_color() {
+        let (mut app, _) = App::boot(Options::default());
+        app.window_shown = false;
+
+        assert_ne!(
+            native_window::window_canvas_color(Palette::DARK),
+            native_window::window_canvas_color(Palette::LIGHT)
+        );
+
+        let _ = app.update(Message::WindowSize(Size::new(1360.0, 870.0)));
+        assert!(app.window_shown);
+
+        let _ = app.update(Message::ScaleFactor(1.75));
+        assert!(app.window_shown);
     }
 }

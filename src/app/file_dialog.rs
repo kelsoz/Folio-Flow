@@ -10,6 +10,16 @@ use crate::ui::dialog;
 use super::{App, Message, PendingJob, Toast, Tone};
 
 impl App {
+    fn export_prefs(&mut self) -> &mut crate::preferences::ExportPreferences {
+        self.export_prefs.get_or_insert_with(|| {
+            if cfg!(test) {
+                crate::preferences::ExportPreferences::default()
+            } else {
+                crate::preferences::load_export_preferences()
+            }
+        })
+    }
+
     pub(super) fn show_dialog(&mut self, kind: dialog::Kind) {
         if !matches!(kind, dialog::Kind::Settings | dialog::Kind::About)
             && (self.document_busy()
@@ -22,9 +32,10 @@ impl App {
         self.dialog_serial += 1;
         let mut state = dialog::State::new(kind);
         if kind == dialog::Kind::Export {
-            state.format = self.export_prefs.format;
-            state.scale = self.export_prefs.scale_for(state.format);
-            state.quality = self.export_prefs.jpg_quality;
+            let prefs = *self.export_prefs();
+            state.format = prefs.format;
+            state.scale = prefs.scale_for(state.format);
+            state.quality = prefs.jpg_quality;
             state.selected_pages = self.target_slots();
         }
         state.original_bytes = self
@@ -78,7 +89,8 @@ impl App {
 
     fn save_export_prefs(&self) {
         if !cfg!(test)
-            && let Err(error) = crate::preferences::save_export_preferences(self.export_prefs)
+            && let Some(prefs) = self.export_prefs
+            && let Err(error) = crate::preferences::save_export_preferences(prefs)
         {
             log::warn!("could not save export preferences: {error}");
         }
@@ -86,13 +98,19 @@ impl App {
 
     pub(super) fn dialog_format(&mut self, format: dialog::ExportFormat) {
         let mut changed = false;
+        let is_export = self
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.kind == dialog::Kind::Export);
+        let prefs = is_export.then(|| *self.export_prefs());
         if let Some(dialog) = &mut self.dialog {
             dialog.format = format;
-            if dialog.kind == dialog::Kind::Export {
-                dialog.scale = self.export_prefs.scale_for(format);
-                dialog.quality = self.export_prefs.jpg_quality;
-                if self.export_prefs.format != format {
-                    self.export_prefs.format = format;
+            if let Some(mut prefs) = prefs {
+                dialog.scale = prefs.scale_for(format);
+                dialog.quality = prefs.jpg_quality;
+                if prefs.format != format {
+                    prefs.format = format;
+                    self.export_prefs = Some(prefs);
                     changed = true;
                 }
             }
@@ -113,25 +131,32 @@ impl App {
 
     pub(super) fn dialog_scale(&mut self, scale: f32) {
         let mut changed = false;
-        if [1.0, 1.5, 2.0, 3.0].contains(&scale)
-            && let Some(dialog) = &mut self.dialog
-        {
-            dialog.scale = scale;
-            if dialog.kind == dialog::Kind::Export {
-                match dialog.format {
-                    dialog::ExportFormat::Jpg => {
-                        if self.export_prefs.jpg_scale != scale {
-                            self.export_prefs.jpg_scale = scale;
-                            changed = true;
+        if [1.0, 1.5, 2.0, 3.0].contains(&scale) {
+            let is_export = self
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.kind == dialog::Kind::Export);
+            let prefs = is_export.then(|| *self.export_prefs());
+            if let Some(dialog) = &mut self.dialog {
+                dialog.scale = scale;
+                if let Some(mut prefs) = prefs {
+                    match dialog.format {
+                        dialog::ExportFormat::Jpg => {
+                            if prefs.jpg_scale != scale {
+                                prefs.jpg_scale = scale;
+                                self.export_prefs = Some(prefs);
+                                changed = true;
+                            }
                         }
-                    }
-                    dialog::ExportFormat::Png => {
-                        if self.export_prefs.png_scale != scale {
-                            self.export_prefs.png_scale = scale;
-                            changed = true;
+                        dialog::ExportFormat::Png => {
+                            if prefs.png_scale != scale {
+                                prefs.png_scale = scale;
+                                self.export_prefs = Some(prefs);
+                                changed = true;
+                            }
                         }
+                        dialog::ExportFormat::Markdown => {}
                     }
-                    dialog::ExportFormat::Markdown => {}
                 }
             }
         }
@@ -159,13 +184,19 @@ impl App {
     pub(super) fn dialog_quality(&mut self, quality: u8) {
         let mut changed = false;
         if [60, 75, 90].contains(&quality) {
+            let is_export = self
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.kind == dialog::Kind::Export);
+            let prefs = is_export.then(|| *self.export_prefs());
             if let Some(dialog) = &mut self.dialog {
                 dialog.quality = quality;
-                if dialog.kind == dialog::Kind::Export
+                if let Some(mut prefs) = prefs
                     && dialog.format == dialog::ExportFormat::Jpg
-                    && self.export_prefs.jpg_quality != quality
+                    && prefs.jpg_quality != quality
                 {
-                    self.export_prefs.jpg_quality = quality;
+                    prefs.jpg_quality = quality;
+                    self.export_prefs = Some(prefs);
                     changed = true;
                 }
             }

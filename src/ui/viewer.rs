@@ -215,6 +215,8 @@ impl Viewer {
         self.tiles.clear();
         self.tile_bytes = 0;
         self.received = 0;
+        self.missing = 0;
+        self.needed = 0;
         self.stale_scales.clear();
         self.fallback_bytes = 0;
         self.thumbnails.clear();
@@ -236,6 +238,8 @@ impl Viewer {
         self.tiles.clear();
         self.tile_bytes = 0;
         self.received = 0;
+        self.missing = 0;
+        self.needed = 0;
         self.stale_scales.clear();
         self.fallback_bytes = 0;
         self.thumbnails.clear();
@@ -1006,6 +1010,7 @@ impl Viewer {
     fn fallback_scale(&self, page: u32) -> Option<f32> {
         let top = self.scroll_y;
         let bottom = top + self.viewport.height as f64;
+        let has_thumbnail = self.thumbnails.peek(&page).is_some();
         let mut best = None;
         let mut covered = 0;
 
@@ -1028,12 +1033,15 @@ impl Viewer {
                 }
             }
 
-            if count > covered {
-                covered = count;
-                best = Some(scale);
-            }
             if total > 0 && count == total {
                 return Some(scale);
+            }
+            // Avoid overlaying partial stale tiles onto a lower-resolution
+            // thumbnail, which creates a sharp/blurry split across a tile seam.
+            // Keep partial fallback only when no thumbnail is available yet.
+            if !has_thumbnail && count > covered {
+                covered = count;
+                best = Some(scale);
             }
         }
 
@@ -1221,50 +1229,70 @@ impl Viewer {
         let centre = (top + bottom) / 2.0;
         let mut complete = true;
 
-        let mut tiles: Vec<(f64, TileKey)> = Vec::new();
+        let mut tiles: Vec<(f64, u8, u32, f64, TileKey)> = Vec::new();
+        let sort_tiles = |tiles: &mut Vec<(f64, u8, u32, f64, TileKey)>| {
+            // Finish one page at a time (closest row to viewport centre first,
+            // preferring the jumped-to reading page within a double-page spread)
+            // so a page reaches `complete` without waiting on its neighbour.
+            tiles.sort_by(|a, b| {
+                a.0.total_cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| a.3.total_cmp(&b.3))
+                    .then_with(|| a.4.row.cmp(&b.4.row))
+                    .then_with(|| a.4.col.cmp(&b.4.col))
+            });
+        };
 
-        let collect =
-            |viewer: &mut Self, top: f64, bottom: f64, tiles: &mut Vec<(f64, TileKey)>| {
-                let mut missing = false;
+        let collect = |viewer: &mut Self,
+                       top: f64,
+                       bottom: f64,
+                       tiles: &mut Vec<(f64, u8, u32, f64, TileKey)>| {
+            let mut missing = false;
 
-                for page in viewer.pages_between(top, bottom) {
-                    let (cols, rows) = viewer.tile_range(page, scale, top, bottom);
-                    let page_top = viewer.page_top(page);
+            for page in viewer.pages_between(top, bottom) {
+                let (cols, rows) = viewer.tile_range(page, scale, top, bottom);
+                let page_top = viewer.page_top(page);
+                let row_centre = page_top + viewer.row_height(page) * viewer.ppp() / 2.0;
+                let row_dist = (row_centre - centre).abs();
+                let focus_rank = u8::from(viewer.reading_page != Some(page));
 
-                    for row in rows {
-                        for col in cols.clone() {
-                            let key = TileKey {
-                                page,
-                                scale: scale.to_bits(),
-                                col,
-                                row,
-                            };
+                for row in rows {
+                    for col in cols.clone() {
+                        let key = TileKey {
+                            page,
+                            scale: scale.to_bits(),
+                            col,
+                            row,
+                        };
 
-                            // `get` also marks the tile as recently used.
-                            if let Some(tile) = viewer.tiles.get(&key) {
-                                viewer.needed += tile.bytes;
-                            } else {
-                                let y = page_top
-                                    + (row as f64 + 0.5) * TILE as f64 / viewer.scale_factor as f64;
+                        // `get` also marks the tile as recently used.
+                        if let Some(tile) = viewer.tiles.get(&key) {
+                            viewer.needed += tile.bytes;
+                        } else {
+                            let y = page_top
+                                + (row as f64 + 0.5) * TILE as f64 / viewer.scale_factor as f64;
 
-                                tiles.push(((y - centre).abs(), key));
-                                missing = true;
-                                // As large as a tile gets.
-                                viewer.needed += (TILE * TILE * 4) as usize;
-                            }
+                            tiles.push((row_dist, focus_rank, page, (y - centre).abs(), key));
+                            missing = true;
+                            // As large as a tile gets.
+                            viewer.needed += (TILE * TILE * 4) as usize;
                         }
                     }
                 }
+            }
 
-                missing
-            };
+            missing
+        };
 
         if collect(self, top, bottom, &mut tiles) {
             complete = false;
         }
 
-        tiles.sort_by(|a, b| a.0.total_cmp(&b.0));
-        wanted.tiles.extend(tiles.drain(..).map(|(_, key)| key));
+        sort_tiles(&mut tiles);
+        wanted
+            .tiles
+            .extend(tiles.drain(..).map(|(_, _, _, _, key)| key));
         self.missing = wanted.tiles.len();
 
         let visible = self.visible_pages();
@@ -1327,8 +1355,10 @@ impl Viewer {
                     to.min(self.content_height()),
                     &mut tiles,
                 );
-                tiles.sort_by(|a, b| a.0.total_cmp(&b.0));
-                wanted.tiles.extend(tiles.drain(..).map(|(_, key)| key));
+                sort_tiles(&mut tiles);
+                wanted
+                    .tiles
+                    .extend(tiles.drain(..).map(|(_, _, _, _, key)| key));
             }
         }
 
@@ -3535,6 +3565,96 @@ pub(crate) mod tests {
 
         assert_eq!(viewer.stale_scales.len(), 2);
         assert_eq!(viewer.fallback_scale(0), Some(f32::from_bits(rendered)));
+    }
+
+    #[test]
+    fn partial_stale_tiles_yield_to_thumbnail_instead_of_splitting_page() {
+        let mut viewer = viewer(3);
+        viewer.set_viewport(Size::new(1200.0, 900.0));
+        viewer.zoom_to(1.5, None);
+        let first_wanted = viewer.wanted(0..0);
+        assert!(
+            first_wanted.tiles.len() > 1,
+            "need multiple visible tiles to test partial coverage"
+        );
+        // Insert only the first tile at the initial scale, leaving other rows missing.
+        let stale_scale = viewer.device_scale().to_bits();
+        viewer.insert_tile(
+            first_wanted.tiles[0],
+            Bitmap {
+                width: 1,
+                height: 1,
+                rgba: vec![255; 4],
+            },
+        );
+
+        viewer.zoom_by(1.2, None);
+        // Without a thumbnail, partial stale tiles still stand in to avoid blank white.
+        assert_eq!(viewer.fallback_scale(0), Some(f32::from_bits(stale_scale)));
+
+        // Once a thumbnail exists, partial stale coverage yields to it so the
+        // page never paints a sharp/blurry split along a tile seam.
+        viewer.insert_thumbnail(
+            0,
+            Bitmap {
+                width: 64,
+                height: 64,
+                rgba: vec![255; 64 * 64 * 4],
+            },
+        );
+        assert_eq!(viewer.fallback_scale(0), None);
+
+        // Complete stale coverage still beats the thumbnail.
+        for key in first_wanted.tiles.into_iter().skip(1) {
+            if key.page == 0 {
+                viewer.insert_tile(
+                    key,
+                    Bitmap {
+                        width: 1,
+                        height: 1,
+                        rgba: vec![255; 4],
+                    },
+                );
+            }
+        }
+        assert_eq!(viewer.fallback_scale(0), Some(f32::from_bits(stale_scale)));
+    }
+
+    #[test]
+    fn double_page_wanted_finishes_target_page_before_sibling() {
+        let mut viewer = viewer(6);
+        viewer.set_viewport(Size::new(1400.0, 900.0));
+        viewer.set_double_page(true);
+        viewer.zoom_to(1.5, None);
+
+        // Jumping to the right-hand page of a spread prioritizes all of its
+        // visible tiles consecutively before starting its left-hand sibling.
+        viewer.go_to_page(3);
+        let wanted = viewer.wanted(0..0);
+        let visible_pages: Vec<u32> = wanted
+            .tiles
+            .iter()
+            .take(viewer.missing)
+            .map(|key| key.page)
+            .collect();
+        let mut runs = Vec::new();
+        for page in visible_pages {
+            if runs.last() != Some(&page) {
+                runs.push(page);
+            }
+        }
+        assert_eq!(runs[0], 3);
+        assert!(runs.contains(&2));
+        assert_eq!(
+            runs.iter().filter(|&&page| page == 3).count(),
+            1,
+            "target page tiles should not be interleaved with sibling tiles: {runs:?}"
+        );
+        assert_eq!(
+            runs.iter().filter(|&&page| page == 2).count(),
+            1,
+            "sibling page tiles should stay grouped too: {runs:?}"
+        );
     }
 
     #[test]

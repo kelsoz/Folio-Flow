@@ -187,10 +187,12 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         .height(Fill)
         .style(move |_| theme::canvas(palette));
 
-    let mark = container(Element::new(FrameMark))
-        .width(Fill)
-        .height(1)
-        .style(move |_| theme::canvas(palette));
+    let mark = container(Element::new(FrameMark {
+        flush_engine: app.opening.is_some() && app.has_pending_engine_events(),
+    }))
+    .width(Fill)
+    .height(1)
+    .style(move |_| theme::canvas(palette));
 
     let mut layers = stack![background, mark];
 
@@ -355,11 +357,14 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     layers.into()
 }
 
-/// A pixel-high strip that draws nothing, and tells the graphics module that
-/// a frame is being drawn.
-struct FrameMark;
+/// A pixel-high strip that draws nothing, tells the graphics module that a
+/// frame is being drawn, and flushes an already-ready opening document before
+/// the first GPU frame paints a blank shell.
+struct FrameMark {
+    flush_engine: bool,
+}
 
-impl<Message> Widget<Message, iced::Theme, iced::Renderer> for FrameMark {
+impl Widget<Message, iced::Theme, iced::Renderer> for FrameMark {
     fn size(&self) -> Size<Length> {
         Size::new(Fill, Length::Fixed(1.0))
     }
@@ -371,6 +376,28 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for FrameMark {
         limits: &layout::Limits,
     ) -> layout::Node {
         layout::atomic(limits, Fill, 1)
+    }
+
+    fn update(
+        &mut self,
+        _tree: &mut Tree,
+        event: &iced::Event,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        if self.flush_engine
+            && matches!(
+                event,
+                iced::Event::Window(iced::window::Event::RedrawRequested(_))
+            )
+        {
+            self.flush_engine = false;
+            shell.publish(Message::Engine);
+        }
     }
 
     fn draw(

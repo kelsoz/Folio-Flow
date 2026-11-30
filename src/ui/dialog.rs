@@ -161,7 +161,7 @@ fn segment<'a>(items: Vec<Element<'a, Message>>, palette: theme::Palette) -> Ele
             border: iced::Border {
                 color: palette.border,
                 width: 1.0,
-                radius: 9.0.into(),
+                radius: palette.radii().segment.into(),
             },
             ..Default::default()
         })
@@ -697,7 +697,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                         .style(move |_| container::Style {
                             background: Some(p.raised.into()),
                             border: iced::Border {
-                                radius: 8.0.into(),
+                                radius: p.radii().card.into(),
                                 ..Default::default()
                             },
                             ..Default::default()
@@ -771,7 +771,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                     .style(move |_| container::Style {
                         background: Some(p.raised.into()),
                         border: iced::Border {
-                            radius: 9.0.into(),
+                            radius: p.radii().card.into(),
                             ..Default::default()
                         },
                         ..Default::default()
@@ -889,7 +889,7 @@ fn format_card<'a>(
         style.border = iced::Border {
             color: if active { p.accent } else { p.border },
             width: 1.0,
-            radius: 9.0.into(),
+            radius: p.radii().card.into(),
         };
         style
     })

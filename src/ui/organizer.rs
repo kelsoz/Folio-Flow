@@ -794,7 +794,7 @@ impl canvas::Program<Message> for Canvas<'_> {
                     let path = canvas::Path::rounded_rectangle(
                         cell.position(),
                         cell.size(),
-                        border::radius(theme::CARD_RADIUS),
+                        border::radius(self.palette.radii().card),
                     );
                     frame.fill(&path, self.palette.hover);
                 }

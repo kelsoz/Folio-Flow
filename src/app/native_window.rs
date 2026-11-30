@@ -126,29 +126,12 @@ fn shape_window(window: &dyn window::Window, border_color: u32, canvas_color: u3
 
     #[cfg(target_os = "macos")]
     {
-        use objc2::msg_send;
-        use objc2::runtime::AnyObject;
-        use window::raw_window_handle::{AppKitWindowHandle, RawWindowHandle};
-
-        let _ = (border_color, canvas_color, dark);
-        let RawWindowHandle::AppKit(AppKitWindowHandle { ns_view, .. }) = window
-            .window_handle()
-            .map(|handle| handle.as_raw())
-            .unwrap()
-        else {
-            return;
-        };
-
-        // SAFETY: Iced passes the live main-thread NSView.
-        unsafe {
-            let view = ns_view.as_ptr().cast::<AnyObject>();
-            let _: () = msg_send![view, setWantsLayer: true];
-            let layer: *mut AnyObject = msg_send![view, layer];
-            if !layer.is_null() {
-                let _: () = msg_send![layer, setCornerRadius: 10.0_f64];
-                let _: () = msg_send![layer, setMasksToBounds: true];
-            }
-        }
+        // With `decorations: true`, `titlebar_transparent: true`, and
+        // `fullsize_content_view: true`, AppKit provides native window corners,
+        // shadow, and traffic lights.
+        // TODO(macos): attach an empty unified `NSToolbar` (`NSWindowToolbarStyleUnified`)
+        // to vertically centre the traffic lights inside `theme::MAC_TITLEBAR_HEIGHT`.
+        let _ = (window, border_color, canvas_color, dark);
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]

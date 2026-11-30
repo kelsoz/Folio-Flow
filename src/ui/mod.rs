@@ -3,6 +3,7 @@
 pub mod chrome;
 pub mod dialog;
 pub mod file_drop;
+pub mod frosted;
 pub mod icon;
 pub mod order;
 pub mod organizer;
@@ -165,7 +166,22 @@ pub fn page_view_size(
     sidebar_progress: f32,
     custom_sidebar_width: Option<f32>,
 ) -> Size {
-    let insets = theme::reader_insets(window.width, sidebar_progress, custom_sidebar_width);
+    page_view_size_for(
+        theme::ChromeStyle::Windows,
+        window,
+        sidebar_progress,
+        custom_sidebar_width,
+    )
+}
+
+pub fn page_view_size_for(
+    style: theme::ChromeStyle,
+    window: Size,
+    sidebar_progress: f32,
+    custom_sidebar_width: Option<f32>,
+) -> Size {
+    let insets =
+        theme::reader_insets_for(style, window.width, sidebar_progress, custom_sidebar_width);
 
     Size::new(
         (window.width - insets.left - insets.right).max(1.0),
@@ -210,11 +226,14 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
             Padding::ZERO
         } else {
             match app.view_mode {
-                ViewMode::Reader => {
-                    theme::reader_insets(size.width, app.motion.sidebar.value, app.sidebar.width)
-                }
+                ViewMode::Reader => theme::reader_insets_for(
+                    app.chrome_style,
+                    size.width,
+                    app.motion.sidebar.value,
+                    app.sidebar.width,
+                ),
                 ViewMode::Organizer => Padding {
-                    top: theme::content_top(size.width),
+                    top: theme::content_top_for(app.chrome_style, size.width),
                     ..Padding::ZERO
                 },
             }
@@ -250,16 +269,22 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     let sidebar_progress = app.motion.sidebar.value.clamp(0.0, 1.0);
     if !app.immersive && (app.sidebar.open || sidebar_progress > 0.001) {
         let width = theme::effective_sidebar_width(size.width, app.sidebar.width);
-        let edge = theme::edge(size.width);
+        let edge = theme::sidebar_edge_for(app.chrome_style, size.width);
+        let top = theme::sidebar_top_for(app.chrome_style, size.width);
+        let bottom = theme::sidebar_bottom_for(app.chrome_style);
+        let handle_top = match app.chrome_style {
+            theme::ChromeStyle::Windows => top,
+            theme::ChromeStyle::MacOs => theme::MAC_TITLEBAR_HEIGHT,
+        };
         layers = layers.push(
             container(sidebar::view(app, width))
                 .width(width + edge)
                 .height(Fill)
                 .align_x(iced::Right)
                 .padding(Padding {
-                    top: theme::content_top(size.width),
+                    top,
                     right: (1.0 - sidebar_progress) * (width + edge),
-                    bottom: theme::SIDEBAR_BOTTOM,
+                    bottom,
                     ..Padding::ZERO
                 }),
         );
@@ -274,8 +299,8 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                 .height(Fill)
                 .align_x(iced::Right)
                 .padding(Padding {
-                    top: theme::content_top(size.width),
-                    bottom: theme::SIDEBAR_BOTTOM,
+                    top: handle_top,
+                    bottom,
                     ..Padding::ZERO
                 }),
             );
@@ -283,6 +308,36 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     }
 
     if !app.immersive {
+        if app.chrome_style == theme::ChromeStyle::MacOs
+            && app.view_mode == ViewMode::Reader
+            && app.viewer.document().is_some()
+        {
+            let insets = theme::reader_insets_for(
+                app.chrome_style,
+                size.width,
+                app.motion.sidebar.value,
+                app.sidebar.width,
+            );
+            let bar_height = insets.top;
+            if bar_height > 0.0 {
+                let pages = app
+                    .viewer
+                    .backdrop_pages(iced::Vector::new(insets.left, insets.top), bar_height);
+                if !pages.is_empty() {
+                    let left_pad = theme::effective_sidebar_width(size.width, app.sidebar.width)
+                        * sidebar_progress;
+                    layers = layers.push(
+                        container(frosted::top_bar(palette, pages, bar_height))
+                            .width(Fill)
+                            .height(bar_height)
+                            .padding(Padding {
+                                left: left_pad,
+                                ..Padding::ZERO
+                            }),
+                    );
+                }
+            }
+        }
         layers = layers.push(chrome::view(app, size.width));
     }
 
@@ -291,6 +346,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         && app.viewer.document().is_some()
         && (app.can_navigate_back() || app.can_navigate_forward())
     {
+        let nav_edge = theme::edge_for(app.chrome_style, size.width);
         layers = layers.push(
             container(navigation_capsule(app))
                 .width(Fill)
@@ -298,8 +354,8 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                 .align_x(iced::Right)
                 .align_bottom(Fill)
                 .padding(Padding {
-                    right: theme::edge(size.width) + 12.0,
-                    bottom: theme::edge(size.width),
+                    right: nav_edge + 12.0,
+                    bottom: nav_edge,
                     ..Padding::ZERO
                 }),
         );
@@ -314,8 +370,10 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                 .height(Fill)
                 .align_x(iced::Left)
                 .padding(Padding {
-                    left: theme::EDGE,
-                    top: theme::EDGE + theme::CHROME_HEIGHT + 8.0,
+                    left: theme::edge_for(app.chrome_style, size.width),
+                    top: theme::edge_for(app.chrome_style, size.width)
+                        + theme::chrome_height_for(app.chrome_style, size.width)
+                        + 8.0,
                     ..Padding::ZERO
                 }),
         );
@@ -330,8 +388,9 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                 .height(Fill)
                 .align_right(Fill)
                 .padding(Padding {
-                    top: theme::content_top(size.width) + 8.0,
-                    right: theme::edge(size.width) + (1.0 - find_progress) * 420.0,
+                    top: theme::content_top_for(app.chrome_style, size.width) + 8.0,
+                    right: theme::edge_for(app.chrome_style, size.width)
+                        + (1.0 - find_progress) * 420.0,
                     ..Padding::ZERO
                 }),
         );
@@ -765,7 +824,7 @@ fn toast_view<'a>(palette: Palette, toast: &'a crate::app::Toast) -> Element<'a,
                 progress_bar::Style {
                     background: palette.hover.into(),
                     bar: palette.accent.into(),
-                    border: border::rounded(theme::PROGRESS_RADIUS),
+                    border: border::rounded(palette.radii().progress),
                 }
             }))
             .width(220),

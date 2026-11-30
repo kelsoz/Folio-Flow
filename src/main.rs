@@ -112,6 +112,13 @@ fn main() -> iced::Result {
             "--scroll-test" => {
                 options.scroll_test = args.next().and_then(|value| value.parse().ok());
             }
+            "--chrome" => {
+                options.chrome = args.next().and_then(|value| match value.as_str() {
+                    "win" | "windows" => Some(ui::theme::ChromeStyle::Windows),
+                    "mac" | "macos" => Some(ui::theme::ChromeStyle::MacOs),
+                    _ => None,
+                });
+            }
             _ => options.file = Some(PathBuf::from(arg)),
         }
     }

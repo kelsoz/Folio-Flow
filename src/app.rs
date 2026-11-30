@@ -58,6 +58,8 @@ pub struct Options {
     pub organizer: bool,
     /// Development aid: open at a specific logical window size.
     pub window_size: Option<Size>,
+    /// Development aid: override the platform window chrome layout (`win` / `mac`).
+    pub chrome: Option<theme::ChromeStyle>,
 }
 
 impl Options {
@@ -551,6 +553,7 @@ pub struct App {
     sidebar_resize_origin: Option<Option<f32>>,
     reader_sidebar_open: bool,
     pub palette: Palette,
+    pub(crate) chrome_style: theme::ChromeStyle,
     pub theme_mode: ThemeMode,
     system_theme_light: Option<bool>,
     pub language: Language,
@@ -658,7 +661,10 @@ impl App {
         } else {
             crate::preferences::system_is_light()
         };
-        let palette = resolve_palette(theme_mode, system_theme_light);
+        let chrome_style = options
+            .chrome
+            .unwrap_or_else(theme::ChromeStyle::platform_default);
+        let palette = resolve_palette(theme_mode, system_theme_light, chrome_style);
         let mut app = Self {
             engine,
             events,
@@ -676,6 +682,7 @@ impl App {
             sidebar_resize_origin: None,
             reader_sidebar_open: true,
             palette,
+            chrome_style,
             theme_mode,
             system_theme_light,
             language,
@@ -741,13 +748,21 @@ impl App {
         app.motion.sidebar = crate::motion::Spring::new(if app.sidebar.open { 1.0 } else { 0.0 });
 
         let window_size = app.options.window_size.unwrap_or(WINDOW);
-        let view = ui::page_view_size(window_size, app.motion.sidebar.value, app.sidebar.width);
+        let view = ui::page_view_size_for(
+            app.chrome_style,
+            window_size,
+            app.motion.sidebar.value,
+            app.sidebar.width,
+        );
 
+        app.viewer
+            .set_frosted_backdrop(app.chrome_style == theme::ChromeStyle::MacOs);
         app.viewer.set_viewport(view);
-        app.sidebar.height =
-            (window_size.height - theme::content_top(window_size.width) - theme::SIDEBAR_BOTTOM)
-                .max(0.0)
-                - sidebar::HEADER;
+        app.sidebar.height = (window_size.height
+            - theme::sidebar_top_for(app.chrome_style, window_size.width)
+            - theme::sidebar_bottom_for(app.chrome_style))
+        .max(0.0)
+            - sidebar::header_height(app.chrome_style);
         app.view_mode = if app.options.organizer {
             ViewMode::Organizer
         } else {
@@ -822,7 +837,8 @@ impl App {
 
     fn sync_reader_viewport(&mut self) {
         if !self.immersive && !self.presenting() && self.view_mode == ViewMode::Reader {
-            let view = ui::page_view_size(
+            let view = ui::page_view_size_for(
+                self.chrome_style,
                 self.window_size,
                 self.motion.sidebar.value,
                 self.sidebar.width,
@@ -1535,7 +1551,12 @@ impl App {
             ViewMode::Reader => self.viewer.set_viewport(if self.immersive {
                 size
             } else {
-                ui::page_view_size(size, self.motion.sidebar.value, self.sidebar.width)
+                ui::page_view_size_for(
+                    self.chrome_style,
+                    size,
+                    self.motion.sidebar.value,
+                    self.sidebar.width,
+                )
             }),
             ViewMode::Organizer => self.organizer.set_size(
                 Size::new(
@@ -1544,7 +1565,7 @@ impl App {
                         - if self.immersive {
                             0.0
                         } else {
-                            theme::content_top(size.width)
+                            theme::content_top_for(self.chrome_style, size.width)
                         })
                     .max(0.0),
                 ),
@@ -2610,7 +2631,8 @@ impl App {
                     self.system_theme_light =
                         crate::preferences::system_is_light().or(self.system_theme_light);
                 }
-                self.palette = resolve_palette(self.theme_mode, self.system_theme_light);
+                self.palette =
+                    resolve_palette(self.theme_mode, self.system_theme_light, self.chrome_style);
                 if !cfg!(test)
                     && let Err(error) = crate::preferences::save_theme(mode)
                 {
@@ -2638,7 +2660,11 @@ impl App {
                     iced::theme::Mode::None => {}
                 }
                 if self.theme_mode == ThemeMode::System {
-                    let next = resolve_palette(self.theme_mode, self.system_theme_light);
+                    let next = resolve_palette(
+                        self.theme_mode,
+                        self.system_theme_light,
+                        self.chrome_style,
+                    );
                     if next != self.palette {
                         self.palette = next;
                         return native_window::shape_window_task(
@@ -3617,13 +3643,18 @@ impl App {
     }
 }
 
-fn resolve_palette(mode: ThemeMode, system_light: Option<bool>) -> Palette {
+fn resolve_palette(
+    mode: ThemeMode,
+    system_light: Option<bool>,
+    chrome: theme::ChromeStyle,
+) -> Palette {
     let light = match mode {
         ThemeMode::Light => true,
         ThemeMode::Dark => false,
         ThemeMode::System => system_light.unwrap_or(false),
     };
-    if light { Palette::LIGHT } else { Palette::DARK }
+    let palette = if light { Palette::LIGHT } else { Palette::DARK };
+    palette.with_chrome(chrome)
 }
 
 fn step_match(modifiers: &keyboard::Modifiers) -> i8 {
@@ -3914,8 +3945,8 @@ pub fn run(options: Options) -> iced::Result {
             size,
             min_size: Some(Size::new(560.0, 380.0)),
             visible: !cfg!(windows),
-            decorations: false,
-            transparent: cfg!(target_os = "macos"),
+            decorations: cfg!(target_os = "macos"),
+            transparent: false,
             exit_on_close_request: false,
             icon: window_icon(),
             #[cfg(windows)]
@@ -3923,6 +3954,12 @@ pub fn run(options: Options) -> iced::Result {
                 undecorated_shadow: true,
                 corner_preference: window::settings::platform::CornerPreference::Round,
                 ..window::settings::PlatformSpecific::default()
+            },
+            #[cfg(target_os = "macos")]
+            platform_specific: window::settings::PlatformSpecific {
+                title_hidden: true,
+                titlebar_transparent: true,
+                fullsize_content_view: true,
             },
             ..window::Settings::default()
         })

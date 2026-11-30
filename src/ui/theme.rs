@@ -9,6 +9,9 @@ use iced::{Background, Border, Color, Padding, Shadow, Vector, border, gradient}
 pub const EDGE: f32 = 20.0;
 pub const SIDEBAR_BOTTOM: f32 = 22.0;
 pub const CHROME_HEIGHT: f32 = 54.0;
+pub const MAC_EDGE: f32 = 20.0;
+pub const MAC_CHROME_HEIGHT: f32 = CHROME_HEIGHT;
+pub const MAC_TITLEBAR_HEIGHT: f32 = EDGE + CHROME_HEIGHT;
 pub const SIDEBAR_WIDTH: f32 = 222.0;
 pub const SIDEBAR_MAX_RATIO: f32 = 0.45;
 pub const CONTROL: f32 = 30.0;
@@ -28,16 +31,135 @@ pub const PAPER: Color = Color::WHITE;
 pub const TEXT: f32 = 13.0;
 pub const TEXT_SMALL: f32 = 12.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChromeStyle {
+    #[default]
+    Windows,
+    MacOs,
+}
+
+impl ChromeStyle {
+    pub const fn platform_default() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else {
+            Self::Windows
+        }
+    }
+
+    pub const fn radii(self) -> Radii {
+        match self {
+            Self::Windows => Radii::WINDOWS,
+            Self::MacOs => Radii::MACOS,
+        }
+    }
+}
+
+/// Platform-aware corner radii so Windows keeps its crisp Fluent radii while
+/// macOS uses full-capsule / concentric large radii matching macOS windows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Radii {
+    pub control: f32,
+    pub scrollbar: f32,
+    pub row: f32,
+    pub field: f32,
+    pub sidebar_row: f32,
+    pub card: f32,
+    pub segment: f32,
+    pub tab: f32,
+    pub tab_group: f32,
+    pub panel: f32,
+    pub capsule: f32,
+    pub popover: f32,
+    pub progress: f32,
+    pub slider_handle: f32,
+}
+
+impl Radii {
+    pub const WINDOWS: Self = Self {
+        control: CONTROL_RADIUS,
+        scrollbar: SCROLLBAR_RADIUS,
+        row: ROW_RADIUS,
+        field: FIELD_RADIUS,
+        sidebar_row: SIDEBAR_ROW_RADIUS,
+        card: CARD_RADIUS,
+        segment: 9.0,
+        tab: TAB_RADIUS,
+        tab_group: TAB_GROUP_RADIUS,
+        panel: PANEL_RADIUS,
+        capsule: CAPSULE_RADIUS,
+        popover: CONTROL_RADIUS,
+        progress: PROGRESS_RADIUS,
+        slider_handle: SLIDER_HANDLE_RADIUS,
+    };
+
+    pub const MACOS: Self = Self {
+        control: CONTROL / 2.0,
+        scrollbar: SCROLLBAR_RADIUS,
+        row: 10.0,
+        field: CONTROL / 2.0,
+        sidebar_row: 10.0,
+        card: 12.0,
+        segment: CONTROL / 2.0 + 3.0,
+        tab: 17.0,
+        tab_group: 21.0,
+        panel: 20.0,
+        capsule: MAC_CHROME_HEIGHT / 2.0,
+        popover: 14.0,
+        progress: 3.0,
+        slider_handle: SLIDER_HANDLE_RADIUS,
+    };
+}
+
 pub fn edge(_width: f32) -> f32 {
     EDGE
+}
+
+pub fn edge_for(style: ChromeStyle, width: f32) -> f32 {
+    match style {
+        ChromeStyle::Windows => edge(width),
+        ChromeStyle::MacOs => MAC_EDGE,
+    }
 }
 
 pub fn chrome_height(_width: f32) -> f32 {
     CHROME_HEIGHT
 }
 
+pub fn chrome_height_for(style: ChromeStyle, width: f32) -> f32 {
+    match style {
+        ChromeStyle::Windows => chrome_height(width),
+        ChromeStyle::MacOs => MAC_CHROME_HEIGHT,
+    }
+}
+
 pub fn content_top(_width: f32) -> f32 {
     EDGE + CHROME_HEIGHT + 28.0
+}
+
+pub fn content_top_for(_style: ChromeStyle, width: f32) -> f32 {
+    content_top(width)
+}
+
+pub fn sidebar_top_for(style: ChromeStyle, width: f32) -> f32 {
+    match style {
+        ChromeStyle::Windows => content_top(width),
+        ChromeStyle::MacOs => 0.0,
+    }
+}
+
+pub fn sidebar_bottom_for(style: ChromeStyle) -> f32 {
+    match style {
+        ChromeStyle::Windows => SIDEBAR_BOTTOM,
+        ChromeStyle::MacOs => 0.0,
+    }
+}
+
+pub fn sidebar_edge_for(style: ChromeStyle, width: f32) -> f32 {
+    match style {
+        ChromeStyle::Windows => edge(width),
+        ChromeStyle::MacOs => 0.0,
+    }
 }
 
 fn smooth_range(width: f32, start: f32, end: f32) -> f32 {
@@ -73,6 +195,31 @@ pub fn reader_insets(
     sidebar_progress: f32,
     custom_sidebar_width: Option<f32>,
 ) -> Padding {
+    reader_insets_for(
+        ChromeStyle::Windows,
+        width,
+        sidebar_progress,
+        custom_sidebar_width,
+    )
+}
+
+pub fn reader_insets_for(
+    style: ChromeStyle,
+    width: f32,
+    sidebar_progress: f32,
+    custom_sidebar_width: Option<f32>,
+) -> Padding {
+    if style == ChromeStyle::MacOs {
+        let progress = sidebar_progress.clamp(0.0, 1.0);
+        let sidebar = effective_sidebar_width(width, custom_sidebar_width) * progress;
+        return Padding {
+            left: sidebar,
+            right: 0.0,
+            top: (content_top(width) + 6.0 - 20.0).max(0.0),
+            bottom: 0.0,
+        };
+    }
+
     let (base_open_left, right) = if width < 850.0 {
         (204.0, 20.0)
     } else if width < 1020.0 {
@@ -96,6 +243,7 @@ pub fn reader_insets(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub is_dark: bool,
+    pub chrome: ChromeStyle,
     /// Behind the pages.
     pub canvas: Color,
     /// Toolbar and sidebar.
@@ -140,6 +288,7 @@ const fn rgba(hex: u32, a: f32) -> Color {
 impl Palette {
     pub const DARK: Self = Self {
         is_dark: true,
+        chrome: ChromeStyle::Windows,
         canvas: rgb(0x242526),
         surface: rgb(0x2b2c2d),
         toolbar: rgb(0x303132),
@@ -163,6 +312,7 @@ impl Palette {
 
     pub const LIGHT: Self = Self {
         is_dark: false,
+        chrome: ChromeStyle::Windows,
         canvas: rgb(0xe5e5e7),
         surface: rgb(0xf4f4f5),
         toolbar: rgb(0xf4f4f5),
@@ -183,6 +333,15 @@ impl Palette {
         shadow: rgba(0x202123, 0.18),
         scrollbar: rgb(0xa6a6ac),
     };
+
+    pub const fn with_chrome(mut self, chrome: ChromeStyle) -> Self {
+        self.chrome = chrome;
+        self
+    }
+
+    pub const fn radii(self) -> Radii {
+        self.chrome.radii()
+    }
 
     pub fn iced(&self, language: crate::i18n::Language) -> iced::Theme {
         iced::Theme::custom(
@@ -232,30 +391,137 @@ fn floating_shadow(palette: Palette) -> Shadow {
 }
 
 fn glass_background(palette: Palette) -> Background {
-    if palette.is_dark {
-        return palette.toolbar.into();
+    if palette.chrome == ChromeStyle::Windows {
+        if palette.is_dark {
+            return palette.toolbar.into();
+        }
+        let (top_alpha, bottom_alpha) = (0.82, 0.58);
+        let top = Color {
+            a: top_alpha,
+            ..palette.toolbar
+        };
+        let bottom = Color {
+            a: bottom_alpha,
+            ..palette.toolbar
+        };
+        let glass = gradient::Linear::new(90.0_f32.to_radians())
+            .add_stop(0.0, top)
+            .add_stop(
+                0.48,
+                Color {
+                    a: top_alpha * 0.82,
+                    ..palette.toolbar
+                },
+            )
+            .add_stop(1.0, bottom);
+        return Background::Gradient(glass.into());
     }
-    let (top_alpha, bottom_alpha) = (0.82, 0.58);
-    let top = Color {
-        a: top_alpha,
-        ..palette.toolbar
-    };
-    let bottom = Color {
-        a: bottom_alpha,
-        ..palette.toolbar
-    };
-    let glass = gradient::Linear::new(90.0_f32.to_radians())
-        .add_stop(0.0, top)
-        .add_stop(
-            0.48,
+
+    let (top, upper, lower, bottom) = if palette.is_dark {
+        (
             Color {
-                a: top_alpha * 0.82,
+                a: 0.48,
+                ..iced::theme::palette::mix(palette.toolbar, Color::WHITE, 0.08)
+            },
+            Color {
+                a: 0.36,
                 ..palette.toolbar
             },
+            Color {
+                a: 0.32,
+                ..palette.toolbar
+            },
+            Color {
+                a: 0.40,
+                ..iced::theme::palette::mix(palette.toolbar, Color::WHITE, 0.04)
+            },
         )
+    } else {
+        (
+            Color {
+                a: 0.68,
+                ..Color::WHITE
+            },
+            Color {
+                a: 0.50,
+                ..palette.toolbar
+            },
+            Color {
+                a: 0.44,
+                ..palette.toolbar
+            },
+            Color {
+                a: 0.58,
+                ..Color::WHITE
+            },
+        )
+    };
+    let glass = gradient::Linear::new(180.0_f32.to_radians())
+        .add_stop(0.0, top)
+        .add_stop(0.24, upper)
+        .add_stop(0.80, lower)
         .add_stop(1.0, bottom);
 
     Background::Gradient(glass.into())
+}
+
+/// Outer refractive specular bevel ring that gives floating glass capsules a
+/// tangible 3D rim thickness (bright overhead top lip, subtle side attenuation,
+/// and secondary bottom light bounce).
+pub fn capsule_rim(palette: Palette) -> container::Style {
+    let radius = palette.radii().capsule;
+    let rim = if palette.is_dark {
+        gradient::Linear::new(180.0_f32.to_radians())
+            .add_stop(0.0, rgba(0xffffff, 0.38))
+            .add_stop(0.22, rgba(0xffffff, 0.12))
+            .add_stop(0.78, rgba(0xffffff, 0.07))
+            .add_stop(1.0, rgba(0xffffff, 0.24))
+    } else {
+        gradient::Linear::new(180.0_f32.to_radians())
+            .add_stop(0.0, rgba(0xffffff, 0.96))
+            .add_stop(0.28, rgba(0xffffff, 0.58))
+            .add_stop(0.76, rgba(0xffffff, 0.46))
+            .add_stop(1.0, rgba(0xffffff, 0.84))
+    };
+    let outer_edge = if palette.is_dark {
+        rgba(0x000000, 0.38)
+    } else {
+        rgba(0x000000, 0.10)
+    };
+    container::Style {
+        background: Some(Background::Gradient(rim.into())),
+        text_color: Some(palette.text),
+        border: Border {
+            color: outer_edge,
+            width: 1.0,
+            radius: border::radius(radius),
+        },
+        shadow: Shadow {
+            color: Color {
+                a: if palette.is_dark { 0.34 } else { 0.14 },
+                ..palette.shadow
+            },
+            offset: Vector::new(0.0, if palette.is_dark { 5.0 } else { 6.0 }),
+            blur_radius: if palette.is_dark { 22.0 } else { 20.0 },
+        },
+        snap: false,
+    }
+}
+
+/// Inner translucent glass fill nested concentrically inside [`capsule_rim`].
+pub fn capsule_body(palette: Palette) -> container::Style {
+    let radius = (palette.radii().capsule - 1.5).max(0.0);
+    container::Style {
+        background: Some(glass_background(palette)),
+        text_color: Some(palette.text),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: border::radius(radius),
+        },
+        shadow: Shadow::default(),
+        snap: false,
+    }
 }
 
 fn floating_surface(palette: Palette, radius: f32) -> container::Style {
@@ -273,11 +539,11 @@ fn floating_surface(palette: Palette, radius: f32) -> container::Style {
 }
 
 pub fn capsule(palette: Palette) -> container::Style {
-    floating_surface(palette, CAPSULE_RADIUS)
+    floating_surface(palette, palette.radii().capsule)
 }
 
 pub fn dialog(palette: Palette, progress: f32) -> container::Style {
-    let mut style = floating_surface(palette, PANEL_RADIUS);
+    let mut style = floating_surface(palette, palette.radii().panel);
     style.background = Some(
         Color {
             a: 1.0,
@@ -291,11 +557,20 @@ pub fn dialog(palette: Palette, progress: f32) -> container::Style {
 }
 
 pub fn floating_panel(palette: Palette) -> container::Style {
-    let mut style = floating_surface(palette, PANEL_RADIUS);
+    let mut style = floating_surface(palette, palette.radii().panel);
     if palette.is_dark {
         style.background = Some(palette.surface.into());
     }
     style
+}
+
+pub fn docked_sidebar(palette: Palette) -> container::Style {
+    container::Style {
+        background: Some(palette.surface.into()),
+        text_color: Some(palette.text),
+        border: Border::default(),
+        ..container::Style::default()
+    }
 }
 
 /// A one pixel rule.
@@ -314,7 +589,7 @@ pub fn popover(palette: Palette) -> container::Style {
         border: Border {
             color: palette.border,
             width: 1.0,
-            radius: border::radius(CONTROL_RADIUS),
+            radius: border::radius(palette.radii().popover),
         },
         shadow: Shadow {
             color: palette.shadow,
@@ -344,7 +619,7 @@ pub fn ghost_button(palette: Palette, status: button::Status, active: bool) -> b
             _ if active => palette.on_accent,
             _ => palette.text,
         },
-        border: border::rounded(CONTROL_RADIUS),
+        border: border::rounded(palette.radii().control),
         ..button::Style::default()
     }
 }
@@ -412,7 +687,7 @@ pub fn primary_button(palette: Palette, status: button::Status) -> button::Style
     button::Style {
         background: Some(background.into()),
         text_color: palette.on_accent,
-        border: border::rounded(CONTROL_RADIUS),
+        border: border::rounded(palette.radii().control),
         ..button::Style::default()
     }
 }
@@ -424,7 +699,7 @@ pub fn row_button(palette: Palette, status: button::Status, active: bool) -> but
         style.background = Some(palette.accent_soft.into());
         style.text_color = palette.text;
     }
-    style.border = border::rounded(ROW_RADIUS);
+    style.border = border::rounded(palette.radii().row);
     style
 }
 
@@ -444,7 +719,7 @@ pub fn input(palette: Palette, status: text_input::Status) -> text_input::Style 
                 Color::TRANSPARENT
             },
             width: 1.0,
-            radius: border::radius(FIELD_RADIUS),
+            radius: border::radius(palette.radii().field),
         },
         icon: palette.muted,
         placeholder: palette.faint,
@@ -505,7 +780,7 @@ pub fn scroller(palette: Palette, status: scrollable::Status) -> scrollable::Sty
                 palette.scrollbar
             }
             .into(),
-            border: border::rounded(SCROLLBAR_RADIUS),
+            border: border::rounded(palette.radii().scrollbar),
         },
     };
 
@@ -516,7 +791,7 @@ pub fn scroller(palette: Palette, status: scrollable::Status) -> scrollable::Sty
         gap: None,
         auto_scroll: scrollable::AutoScroll {
             background: palette.raised.into(),
-            border: border::rounded(CONTROL_RADIUS)
+            border: border::rounded(palette.radii().control)
                 .color(palette.border)
                 .width(1.0),
             shadow: Shadow::default(),
@@ -584,7 +859,7 @@ mod tests {
     }
 
     #[test]
-    fn dark_floating_surfaces_use_solid_fills() {
+    fn dark_floating_surfaces_use_solid_fills_on_windows() {
         assert_eq!(
             capsule(Palette::DARK).background,
             Some(Palette::DARK.toolbar.into())
@@ -593,23 +868,36 @@ mod tests {
             floating_panel(Palette::DARK).background,
             Some(Palette::DARK.surface.into())
         );
+        assert_eq!(
+            dialog(Palette::DARK, 1.0).background,
+            Some(
+                Color {
+                    a: 1.0,
+                    ..Palette::DARK.surface
+                }
+                .into()
+            )
+        );
     }
 
     #[test]
-    fn light_toolbar_glass_is_translucent() {
-        let Some(Background::Gradient(gradient::Gradient::Linear(glass))) =
-            capsule(Palette::LIGHT).background
-        else {
-            panic!("toolbar glass should use a linear gradient");
-        };
+    fn macos_toolbar_glass_is_translucent_in_both_themes() {
+        for base in [Palette::DARK, Palette::LIGHT] {
+            let palette = base.with_chrome(ChromeStyle::MacOs);
+            let Some(Background::Gradient(gradient::Gradient::Linear(glass))) =
+                capsule_body(palette).background
+            else {
+                panic!("macOS toolbar glass should use a linear gradient");
+            };
 
-        assert!(
-            glass
-                .stops
-                .into_iter()
-                .flatten()
-                .all(|stop| stop.color.a < 1.0)
-        );
+            assert!(
+                glass
+                    .stops
+                    .into_iter()
+                    .flatten()
+                    .all(|stop| stop.color.a < 1.0)
+            );
+        }
     }
 
     #[test]
@@ -667,5 +955,36 @@ mod tests {
         assert_eq!(panel.shadow.color, capsule.shadow.color);
         assert_eq!(panel.shadow.offset, capsule.shadow.offset);
         assert_eq!(panel.shadow.blur_radius, capsule.shadow.blur_radius);
+    }
+
+    #[test]
+    fn macos_radii_use_concentric_capsule_geometry_while_windows_stays_unchanged() {
+        let win = Palette::DARK.with_chrome(ChromeStyle::Windows);
+        let mac = Palette::DARK.with_chrome(ChromeStyle::MacOs);
+
+        assert_eq!(win.radii(), Radii::WINDOWS);
+        assert_eq!(mac.radii(), Radii::MACOS);
+
+        assert_eq!(capsule(win).border.radius, border::radius(CAPSULE_RADIUS));
+        assert_eq!(
+            capsule(mac).border.radius,
+            border::radius(MAC_CHROME_HEIGHT / 2.0)
+        );
+        assert_eq!(
+            ghost_button(mac, button::Status::Active, false)
+                .border
+                .radius,
+            border::radius(CONTROL / 2.0)
+        );
+        assert_eq!(
+            input(mac, text_input::Status::Active).border.radius,
+            border::radius(CONTROL / 2.0)
+        );
+        assert!(mac.radii().panel > win.radii().panel);
+        assert_eq!(sidebar_top_for(ChromeStyle::MacOs, 1360.0), 0.0);
+        assert_eq!(
+            sidebar_top_for(ChromeStyle::Windows, 1360.0),
+            content_top(1360.0)
+        );
     }
 }

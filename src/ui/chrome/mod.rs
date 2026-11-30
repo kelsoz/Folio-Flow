@@ -1,4 +1,7 @@
-//! The three floating top capsules.
+//! Top window chrome: shared toolbar controls and platform-specific layouts.
+
+mod macos;
+mod windows;
 
 use std::time::Duration;
 
@@ -9,14 +12,12 @@ use iced::advanced::{Clipboard, Shell, mouse};
 use iced::widget::{
     button, container, mouse_area, row, scrollable, slider, space, text, text_input, tooltip,
 };
-use iced::{
-    Border, Center, Color, Element, Event, Fill, Length, Padding, Point, Rectangle, Size, Vector,
-};
+use iced::{Border, Center, Color, Element, Event, Fill, Length, Point, Rectangle, Size, Vector};
 
 use crate::app::{App, Message, ToolbarControl, ViewMode, WindowAction};
 use crate::ui::icon::Icon;
 use crate::ui::organizer;
-use crate::ui::theme::{self, Palette};
+use crate::ui::theme::{self, ChromeStyle, Palette};
 use crate::ui::viewer::{Fit, MAX_ZOOM, MIN_ZOOM};
 
 const FULL_WIDTH: f32 = 1280.0;
@@ -40,8 +41,15 @@ fn compact_read_width(width: f32) -> f32 {
     (width - theme::edge(width) * 2.0 - WINDOW_WIDTH - COMPACT_GAP).clamp(1.0, READ_WIDTH)
 }
 
-fn read_tools_content_width(app: &App) -> f32 {
-    let mut width = 4.0 * TOOL_SIZE + DIVIDER_WIDTH + 4.0 * TOOL_GAP;
+fn read_tools_content_width(app: &App, include_open: bool, include_sidebar: bool) -> f32 {
+    let mut leading_tools = 3.0; // Single, Double, Organizer
+    if include_sidebar {
+        leading_tools += 1.0;
+    }
+    if include_open {
+        leading_tools += 1.0;
+    }
+    let mut width = leading_tools * TOOL_SIZE + DIVIDER_WIDTH + leading_tools * TOOL_GAP;
     width += TOOL_GAP + SLIDER_LABEL_WIDTH + SLIDER_GAP + SLIDER_WIDTH;
 
     if app.view_mode == ViewMode::Reader {
@@ -59,99 +67,21 @@ fn read_tools_content_width(app: &App) -> f32 {
 }
 
 fn compact_capsule_width(app: &App, width: f32) -> f32 {
-    let content_width =
-        read_tools_content_width(app) + TOOL_SIZE + TOOL_GAP + CAPSULE_PADDING_X * 2.0;
+    let content_width = read_tools_content_width(app, true, true) + CAPSULE_PADDING_X * 2.0;
     content_width.min(compact_read_width(width)).max(1.0)
 }
 
 pub fn view(app: &App, width: f32) -> Element<'_, Message> {
-    let edge = theme::edge(width);
-    let height = theme::chrome_height(width);
-    let palette = app.palette;
-
-    let content: Element<'_, Message> = if width < FULL_WIDTH {
-        let read_width = compact_capsule_width(app, width);
-        let inner_height = (height - CAPSULE_PADDING_Y * 2.0).max(1.0);
-        let tools = container(read_tools(app, true))
-            .width((read_width - CAPSULE_PADDING_X * 2.0).max(1.0))
-            .height(inner_height)
-            .align_y(Center);
-        let scroll = scrollable(tools)
-            .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::hidden(),
-            ))
-            .width(Fill)
-            .height(inner_height)
-            .style(move |_, status| capsule_scroller(palette, status));
-
-        row![
-            capsule(scroll, read_width, height, palette),
-            drag_space(Fill, height),
-            capsule(window_controls(app), WINDOW_WIDTH, height, palette),
-        ]
-        .align_y(Center)
-        .into()
-    } else {
-        let action_width = if width >= 1560.0 {
-            WIDE_ACTION_WIDTH
-        } else {
-            ACTION_WIDTH
-        };
-        row![
-            capsule(file_capsule(app), FILE_WIDTH, height, palette),
-            drag_space(Fill, height),
-            capsule(read_tools(app, false), Length::Shrink, height, palette),
-            drag_space(Fill, height),
-            capsule(
-                action_capsule(app, width >= 1560.0),
-                action_width,
-                height,
-                palette,
-            ),
-        ]
-        .align_y(Center)
-        .into()
-    };
-
-    let panel = container(content)
-        .width(Fill)
-        .height(edge + height)
-        .padding(Padding {
-            top: edge,
-            right: edge,
-            bottom: 0.0,
-            left: edge,
-        });
-
-    #[cfg(windows)]
-    let panel = drag_area(panel);
-
-    #[cfg(windows)]
-    {
-        panel
-    }
-
-    #[cfg(not(windows))]
-    {
-        panel.into()
+    match app.chrome_style {
+        ChromeStyle::Windows => windows::view(app, width),
+        ChromeStyle::MacOs => macos::view(app, width),
     }
 }
 
 fn drag_area<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    let content = content.into();
-
-    #[cfg(windows)]
-    {
-        Element::new(WindowDragArea { content })
-    }
-
-    #[cfg(not(windows))]
-    {
-        mouse_area(content)
-            .on_press(Message::DragWindow)
-            .interaction(mouse::Interaction::Idle)
-            .into()
-    }
+    Element::new(WindowDragArea {
+        content: content.into(),
+    })
 }
 
 fn capsule<'a>(
@@ -160,13 +90,35 @@ fn capsule<'a>(
     height: f32,
     palette: Palette,
 ) -> Element<'a, Message> {
+    if palette.chrome == ChromeStyle::Windows {
+        return drag_area(
+            container(content)
+                .width(width)
+                .height(height)
+                .padding([CAPSULE_PADDING_Y, CAPSULE_PADDING_X])
+                .align_y(Center)
+                .style(move |_| theme::capsule(palette)),
+        );
+    }
+
+    let rim = 1.5;
+    let body = container(content)
+        .width(Fill)
+        .height(Fill)
+        .padding([
+            (CAPSULE_PADDING_Y - rim).max(0.0),
+            (CAPSULE_PADDING_X - rim).max(0.0),
+        ])
+        .align_y(Center)
+        .style(move |_| theme::capsule_body(palette));
+
     drag_area(
-        container(content)
+        container(body)
             .width(width)
             .height(height)
-            .padding([CAPSULE_PADDING_Y, CAPSULE_PADDING_X])
+            .padding(rim)
             .align_y(Center)
-            .style(move |_| theme::capsule(palette)),
+            .style(move |_| theme::capsule_rim(palette)),
     )
 }
 
@@ -174,19 +126,16 @@ fn drag_space(width: impl Into<Length>, height: f32) -> Element<'static, Message
     drag_area(space().width(width).height(height))
 }
 
-#[cfg(windows)]
 struct WindowDragArea<'a> {
     content: Element<'a, Message>,
 }
 
-#[cfg(windows)]
 #[derive(Default)]
 struct WindowDragState {
     pressed: Option<Point>,
     previous_click: Option<mouse::Click>,
 }
 
-#[cfg(windows)]
 impl Widget<Message, iced::Theme, iced::Renderer> for WindowDragArea<'_> {
     fn tag(&self) -> iced::advanced::widget::tree::Tag {
         iced::advanced::widget::tree::Tag::of::<WindowDragState>()
@@ -451,7 +400,7 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
+fn read_tools(app: &App, include_open: bool, include_sidebar: bool) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
     let doc = app.viewer.document();
@@ -460,43 +409,53 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
     let has_target = !app.target_slots().is_empty();
     let mode = app.view_mode;
 
-    let mut tools = row![
-        tool(
+    let mut tools = row![].spacing(2).align_y(Center);
+    if include_open {
+        tools = tools.push(tool(
+            app,
+            ToolbarControl::Open,
+            Icon::Open,
+            lang.pick("文件菜单", "File menu"),
+            Some(Message::ToggleMore),
+            app.more_open,
+        ));
+    }
+    if include_sidebar {
+        tools = tools.push(tool(
             app,
             ToolbarControl::Sidebar,
             Icon::Sidebar,
             lang.pick("侧栏  Ctrl+B", "Sidebar  Ctrl+B"),
             Some(Message::ToggleSidebar),
             app.sidebar.open,
-        ),
-        tool(
+        ));
+    }
+    tools = tools
+        .push(tool(
             app,
             ToolbarControl::Reader,
             Icon::Document,
             lang.pick("单页", "Single page"),
             Some(Message::SetReadingLayout(false)),
             mode == ViewMode::Reader && !app.viewer.is_double_page(),
-        ),
-        tool(
+        ))
+        .push(tool(
             app,
             ToolbarControl::DoublePage,
             Icon::DoublePage,
             lang.pick("双页", "Two-page"),
             Some(Message::SetReadingLayout(true)),
             mode == ViewMode::Reader && app.viewer.is_double_page(),
-        ),
-        tool(
+        ))
+        .push(tool(
             app,
             ToolbarControl::Organizer,
             Icon::Organizer,
             lang.pick("页面编排", "Page organizer"),
             Some(Message::SetView(ViewMode::Organizer)),
             mode == ViewMode::Organizer,
-        ),
-        divider(palette),
-    ]
-    .spacing(2)
-    .align_y(Center);
+        ))
+        .push(divider(palette));
 
     match mode {
         ViewMode::Reader => {
@@ -601,22 +560,61 @@ fn read_tools(app: &App, compact: bool) -> Element<'_, Message> {
             false,
         ));
 
-    if compact {
-        tools = row![
-            tool(
-                app,
-                ToolbarControl::Open,
-                Icon::Open,
-                lang.pick("文件菜单", "File menu"),
-                Some(Message::ToggleMore),
-                app.more_open
-            ),
-            tools
-        ]
-        .spacing(2)
-        .align_y(Center);
-    }
     tools.width(Length::Shrink).into()
+}
+
+fn action_tools(app: &App, wide: bool) -> Element<'_, Message> {
+    let lang = app.language;
+    let doc = app.viewer.document();
+    let when_open = |message: Message| doc.is_some().then_some(message);
+
+    row![
+        operation(
+            app,
+            ToolbarControl::Search,
+            Icon::Search,
+            lang.pick("查找", "Find"),
+            when_open(Message::Find),
+            wide,
+        ),
+        operation(
+            app,
+            ToolbarControl::Print,
+            Icon::Print,
+            lang.pick("打印", "Print"),
+            when_open(Message::Print),
+            wide,
+        ),
+        operation(
+            app,
+            ToolbarControl::Compress,
+            Icon::Compress,
+            lang.pick("压缩", "Compress"),
+            (doc.is_some() && app.opening.is_none() && !app.document_busy())
+                .then_some(Message::Compact),
+            wide,
+        ),
+        operation(
+            app,
+            ToolbarControl::Export,
+            Icon::Export,
+            lang.pick("导出", "Export"),
+            when_open(Message::Export),
+            wide,
+        ),
+        tool(
+            app,
+            ToolbarControl::Theme,
+            Icon::Settings,
+            lang.pick("设置", "Settings"),
+            Some(Message::ShowSettings),
+            false,
+        ),
+    ]
+    .spacing(2)
+    .align_y(Center)
+    .width(Length::Shrink)
+    .into()
 }
 
 fn action_capsule(app: &App, wide: bool) -> Element<'_, Message> {
@@ -1262,8 +1260,7 @@ mod tests {
             assert!(total <= width, "{total} > {width}");
         }
 
-        let content_width =
-            read_tools_content_width(&app) + TOOL_SIZE + TOOL_GAP + CAPSULE_PADDING_X * 2.0;
+        let content_width = read_tools_content_width(&app, true, true) + CAPSULE_PADDING_X * 2.0;
         assert_eq!(compact_capsule_width(&app, 1279.0), content_width);
         assert_eq!(
             compact_capsule_width(&app, 560.0),
@@ -1273,7 +1270,10 @@ mod tests {
 
     #[test]
     fn window_controls_remain_clickable_across_toolbar_layouts() {
-        let (mut app, _) = crate::app::App::boot(crate::app::Options::default());
+        let (mut app, _) = crate::app::App::boot(crate::app::Options {
+            chrome: Some(ChromeStyle::Windows),
+            ..crate::app::Options::default()
+        });
 
         for palette in [Palette::DARK, Palette::LIGHT] {
             app.palette = palette;
@@ -1324,6 +1324,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn macos_chrome_renders_preview_header_and_full_height_sidebar_layout() {
+        use std::path::PathBuf;
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        let window = Size::new(1360.0, 870.0);
+        let (mut app, _) = crate::app::App::boot(crate::app::Options {
+            chrome: Some(ChromeStyle::MacOs),
+            ..crate::app::Options::default()
+        });
+        assert_eq!(app.chrome_style, ChromeStyle::MacOs);
+        assert_eq!(app.palette.chrome, ChromeStyle::MacOs);
+
+        let doc = Arc::new(crate::engine::DocInfo {
+            id: 1,
+            path: PathBuf::from("preview-sample.pdf"),
+            title: String::new(),
+            pages: vec![
+                crate::engine::PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                };
+                5
+            ],
+            outline: Vec::new(),
+        });
+        app.order.reset(5);
+        app.viewer_order.reset(5);
+        app.sidebar.set_document(&doc);
+        app.viewer.set_document(doc);
+
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::ui::font(),
+                ..iced::Settings::default()
+            },
+            window,
+            app.view(),
+        );
+        ui.simulate([Event::Window(iced::window::Event::RedrawRequested(
+            Instant::now(),
+        ))]);
+        assert!(ui.find("preview-sample.pdf").is_ok());
+        assert!(ui.find("第 1 / 5 页").is_ok());
+
+        let sizes: Vec<Size> = ui
+            .into_messages()
+            .filter_map(|message| match message {
+                Message::Viewer(crate::ui::viewer::Interaction::Resized(size)) => Some(size),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sizes,
+            [crate::ui::page_view_size_for(
+                ChromeStyle::MacOs,
+                window,
+                app.motion.sidebar.value,
+                app.sidebar.width,
+            )]
+        );
     }
 
     #[test]

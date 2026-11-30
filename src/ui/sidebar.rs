@@ -32,6 +32,13 @@ use crate::ui::theme::{self, Palette};
 use crate::ui::{file_drop, font, viewer::Viewer};
 
 pub const HEADER: f32 = 56.0;
+
+pub fn header_height(style: theme::ChromeStyle) -> f32 {
+    match style {
+        theme::ChromeStyle::Windows => HEADER,
+        theme::ChromeStyle::MacOs => theme::MAC_TITLEBAR_HEIGHT + HEADER,
+    }
+}
 pub const RESIZE_INSET: f32 = 2.0;
 pub const RESIZE_OUTSET: f32 = 8.0;
 pub const RESIZE_HANDLE_WIDTH: f32 = RESIZE_INSET + RESIZE_OUTSET;
@@ -491,7 +498,7 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
         .on_press(Message::ShowTab(tab))
         .style(move |_, status| {
             let mut style = theme::ghost_button(palette, status, active);
-            style.border = border::rounded(theme::TAB_RADIUS);
+            style.border = border::rounded(palette.radii().tab);
             style
         })
     };
@@ -509,15 +516,19 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
     .padding(TAB_INSET)
     .style(move |_| container::Style {
         background: Some(palette.raised.into()),
-        border: border::rounded(theme::TAB_GROUP_RADIUS),
+        border: border::rounded(palette.radii().tab_group),
         ..container::Style::default()
     });
 
+    let top_inset = match palette.chrome {
+        theme::ChromeStyle::Windows => 14.0,
+        theme::ChromeStyle::MacOs => theme::MAC_TITLEBAR_HEIGHT + 14.0,
+    };
     let header = container(tabs)
         .width(Fill)
-        .height(HEADER)
+        .height(header_height(palette.chrome))
         .padding(Padding {
-            top: 14.0,
+            top: top_inset,
             right: 12.0,
             bottom: 0.0,
             left: 12.0,
@@ -540,6 +551,18 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
         }
         (Some(_), Tab::Pages) => pages_view(app, width),
     };
+
+    if palette.chrome == theme::ChromeStyle::MacOs {
+        let content = container(column![header, body])
+            .width(Fill)
+            .height(Fill)
+            .style(move |_| theme::docked_sidebar(palette));
+        let edge_rule = container(space().width(1).height(Fill))
+            .width(1)
+            .height(Fill)
+            .style(move |_| theme::rule(palette));
+        return row![content, edge_rule].width(width).height(Fill).into();
+    }
 
     container(column![header, body])
         .width(width)
@@ -1276,15 +1299,22 @@ impl canvas::Program<Message> for Canvas<'_> {
                     let path = canvas::Path::rounded_rectangle(
                         row.position(),
                         row.size(),
-                        border::radius(theme::SIDEBAR_ROW_RADIUS),
+                        border::radius(self.palette.radii().sidebar_row),
                     );
                     frame.fill(&path, self.palette.accent_soft);
                 } else if hovered == Some(source) {
-                    frame.fill_rectangle(
-                        Point::new(4.0, y),
-                        Size::new(bounds.width - SCROLLBAR_WIDTH - 12.0, row_height - 8.0),
-                        self.palette.hover,
+                    let row = Rectangle {
+                        x: 4.0,
+                        y,
+                        width: bounds.width - SCROLLBAR_WIDTH - 12.0,
+                        height: row_height - 8.0,
+                    };
+                    let path = canvas::Path::rounded_rectangle(
+                        row.position(),
+                        row.size(),
+                        border::radius(self.palette.radii().sidebar_row),
                     );
+                    frame.fill(&path, self.palette.hover);
                 }
 
                 let max_width = (bounds.width - 32.0).clamp(80.0, PAGE_MAX_WIDTH);

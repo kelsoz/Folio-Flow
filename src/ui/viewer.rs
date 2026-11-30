@@ -31,6 +31,7 @@ use crate::engine::{
     page_pixels,
 };
 use crate::trace;
+use crate::ui::frosted::{self, BackdropPage, BlurredThumbnail};
 use crate::ui::order::PageOrder;
 use crate::ui::theme::Palette;
 
@@ -142,6 +143,8 @@ pub struct Viewer {
     /// Visible tiles at those scales that the cache budget must retain.
     fallback_bytes: usize,
     thumbnails: LruCache<u32, image::Handle>,
+    blurred_thumbnails: LruCache<u32, BlurredThumbnail>,
+    frosted_backdrop: bool,
     texts: LruCache<u32, Arc<PageText>>,
     selection: Option<Selection>,
     /// Search matches, in document order.
@@ -185,6 +188,8 @@ impl Default for Viewer {
             stale_scales: Vec::new(),
             fallback_bytes: 0,
             thumbnails: LruCache::new(NonZeroUsize::new(THUMBNAIL_SPARE).unwrap()),
+            blurred_thumbnails: LruCache::new(NonZeroUsize::new(THUMBNAIL_SPARE * 2).unwrap()),
+            frosted_backdrop: false,
             texts: LruCache::new(NonZeroUsize::new(TEXT_CACHE).unwrap()),
             selection: None,
             matches: Vec::new(),
@@ -220,6 +225,7 @@ impl Viewer {
         self.stale_scales.clear();
         self.fallback_bytes = 0;
         self.thumbnails.clear();
+        self.blurred_thumbnails.clear();
         self.texts.clear();
         self.selection = None;
         self.clear_matches();
@@ -243,6 +249,7 @@ impl Viewer {
         self.stale_scales.clear();
         self.fallback_bytes = 0;
         self.thumbnails.clear();
+        self.blurred_thumbnails.clear();
         self.texts.clear();
         self.selection = None;
         self.clear_matches();
@@ -278,9 +285,27 @@ impl Viewer {
             })
             .collect::<Vec<_>>();
 
+        let blurred = previous
+            .as_sources()
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, source)| !invalidated.contains(source))
+            .filter_map(|(slot, source)| {
+                let target = next.slot_of(source)?;
+                Some((
+                    target,
+                    self.blurred_thumbnails.peek(&(slot as u32))?.clone(),
+                ))
+            })
+            .collect::<Vec<_>>();
+
         self.set_document(doc);
         for (slot, thumbnail) in thumbnails {
             self.thumbnails.put(slot, thumbnail);
+        }
+        for (slot, blurred_thumbnail) in blurred {
+            self.blurred_thumbnails.put(slot, blurred_thumbnail);
         }
     }
 
@@ -1488,11 +1513,51 @@ impl Viewer {
         )
     }
 
+    pub fn set_frosted_backdrop(&mut self, enabled: bool) {
+        self.frosted_backdrop = enabled;
+        if !enabled {
+            self.blurred_thumbnails.clear();
+        }
+    }
+
     pub fn insert_thumbnail(&mut self, page: u32, bitmap: Bitmap) {
+        if self.frosted_backdrop
+            && let Some(blurred) = frosted::blur_thumbnail(&bitmap)
+        {
+            self.blurred_thumbnails.put(page, blurred);
+        }
         self.thumbnails.put(
             page,
             image::Handle::from_rgba(bitmap.width, bitmap.height, bitmap.rgba),
         );
+    }
+
+    /// Pages intersecting the top frosted-glass toolbar strip, expressed in
+    /// window coordinates so the blurred backdrop tracks scrolling 1:1.
+    pub(crate) fn backdrop_pages(
+        &self,
+        reader_origin: Vector,
+        bar_height: f32,
+    ) -> Vec<BackdropPage> {
+        if self.doc.is_none() || self.viewport.height <= 0.0 || bar_height <= 0.0 {
+            return Vec::new();
+        }
+        let visible = self.visible_pages();
+        let lookback = 2 * self.columns();
+        let start = visible.start.saturating_sub(lookback);
+        let end = visible.end.min(self.page_count());
+        let mut pages = Vec::new();
+
+        for page in start..end {
+            let rect = self.page_rect(page) + reader_origin;
+            if rect.y < bar_height && rect.y + rect.height > -24.0 {
+                pages.push(BackdropPage {
+                    rect,
+                    blurred: self.blurred_thumbnails.peek(&page).cloned(),
+                });
+            }
+        }
+        pages
     }
 
     pub fn thumbnail(&self, page: u32) -> Option<&image::Handle> {

@@ -276,6 +276,7 @@ pub(crate) enum Job {
         request: u64,
         dest: PathBuf,
         settings: raster::Settings,
+        pages: Option<Vec<u32>>,
     },
     Estimate {
         request: u64,
@@ -284,6 +285,7 @@ pub(crate) enum Job {
     Export {
         request: u64,
         dest: PathBuf,
+        pages: Option<Vec<u32>>,
     },
     Print {
         request: u64,
@@ -307,6 +309,7 @@ pub(crate) enum Job {
 #[derive(Default)]
 pub(crate) struct Queue {
     pub open: Option<Open>,
+    pub close: bool,
     pub edit: Option<(u64, EditRequest)>,
     pub import: Option<(u64, ImportRequest)>,
     /// The document `wanted` was drawn up for.
@@ -377,6 +380,7 @@ impl Engine {
     pub fn open(&self, path: PathBuf, plan: Option<Plan>) -> u64 {
         let request = next_request_id();
         self.with_queue(|queue| {
+            queue.close = false;
             queue.open = Some(Open {
                 request,
                 path,
@@ -384,6 +388,21 @@ impl Engine {
             });
         });
         request
+    }
+
+    /// Closes the active document session and releases its file handle while
+    /// keeping the worker alive for future documents.
+    pub fn close(&self) {
+        self.with_queue(|queue| {
+            queue.open = None;
+            queue.close = true;
+            queue.wanted = Wanted::default();
+            queue.copy = None;
+            queue.search = None;
+            queue.edit = None;
+            queue.import = None;
+            queue.jobs.clear();
+        });
     }
 
     /// Replaces the set of content the UI is missing from document `doc`.
@@ -427,13 +446,24 @@ impl Engine {
         id
     }
 
+    #[cfg(test)]
     pub fn export_raster(&self, dest: PathBuf, settings: raster::Settings) -> u64 {
+        self.export_raster_pages(dest, settings, None)
+    }
+
+    pub fn export_raster_pages(
+        &self,
+        dest: PathBuf,
+        settings: raster::Settings,
+        pages: Option<Vec<u32>>,
+    ) -> u64 {
         let request = next_request_id();
         self.with_queue(|queue| {
             queue.jobs.push_back(Job::Raster {
                 request,
                 dest,
                 settings,
+                pages,
             })
         });
         request
@@ -449,8 +479,18 @@ impl Engine {
     }
 
     pub fn export_markdown(&self, dest: PathBuf) -> u64 {
+        self.export_markdown_pages(dest, None)
+    }
+
+    pub fn export_markdown_pages(&self, dest: PathBuf, pages: Option<Vec<u32>>) -> u64 {
         let request = next_request_id();
-        self.with_queue(|queue| queue.jobs.push_back(Job::Export { request, dest }));
+        self.with_queue(|queue| {
+            queue.jobs.push_back(Job::Export {
+                request,
+                dest,
+                pages,
+            })
+        });
         request
     }
 
@@ -1568,6 +1608,118 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn exports_selected_pages_to_markdown_and_images_preserving_page_numbers() {
+        let fixture = open_fixture();
+        let dir = std::env::temp_dir().join(format!(
+            "folio-selected-export-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Markdown export of only page 2 (0-based index 1) omits page 1 and preserves heading.
+        let md_dest = dir.join("page2.md");
+        let request = fixture
+            .engine
+            .export_markdown_pages(md_dest.clone(), Some(vec![1]));
+        let mut totals = Vec::new();
+        let written = fixture.wait(|event| match event {
+            Event::Progress {
+                request: got,
+                total,
+                ..
+            } if got == request => {
+                totals.push(total);
+                None
+            }
+            Event::Exported {
+                request: got, path, ..
+            } if got == request => Some(path),
+            _ => None,
+        });
+        assert_eq!(totals, vec![1]);
+        let markdown = std::fs::read_to_string(&written).unwrap();
+        assert!(markdown.contains("Results"));
+        assert!(markdown.contains("closing remarks"));
+        assert!(!markdown.contains("Introduction"));
+
+        // 2. PNG export of pages [0, 2] exports only those two pages with their original page numbers,
+        // and re-exporting into the same directory overwrites same-named images cleanly.
+        let stem = fixture
+            .doc
+            .path
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let img_dest = dir.join(raster::export_folder_name(&stem, raster::Format::Png));
+        let settings = raster::Settings {
+            format: raster::Format::Png,
+            dpi: 72.0,
+            quality: 75,
+        };
+        for _ in 0..2 {
+            let request =
+                fixture
+                    .engine
+                    .export_raster_pages(img_dest.clone(), settings, Some(vec![0, 2]));
+            let mut raster_totals = Vec::new();
+            let exported_dir = fixture.wait(|event| match event {
+                Event::Progress {
+                    request: got,
+                    total,
+                    ..
+                } if got == request => {
+                    raster_totals.push(total);
+                    None
+                }
+                Event::Exported {
+                    request: got, path, ..
+                } if got == request => Some(path),
+                _ => None,
+            });
+            assert_eq!(raster_totals, vec![2, 2]);
+            let mut files: Vec<String> = std::fs::read_dir(&exported_dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            files.sort();
+            assert_eq!(
+                files,
+                vec![format!("01_{stem}.png"), format!("03_{stem}.png")]
+            );
+        }
+
+        // 3. Invalid page selection fails cleanly without creating output.
+        let bad_dest = dir.join("invalid.md");
+        let bad_req = fixture
+            .engine
+            .export_markdown_pages(bad_dest.clone(), Some(vec![99]));
+        let failed = loop {
+            match fixture
+                .events
+                .recv_timeout(Duration::from_secs(20))
+                .expect("engine answered in time")
+            {
+                Event::JobFailed {
+                    request: got, kind, ..
+                } if got == bad_req => break kind,
+                Event::Exported { request: got, .. } if got == bad_req => {
+                    panic!("invalid export unexpectedly succeeded")
+                }
+                _ => {}
+            }
+        };
+        assert_eq!(failed, JobKind::Export);
+        assert!(!bad_dest.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn markdown_export_rejects_its_source_and_canonical_alias() {
         let path = disposable_fixture();
         let fixture = open_path(path.clone());
@@ -1710,9 +1862,21 @@ pub(crate) mod tests {
                     std::fs::read_dir(&dest).unwrap().count(),
                     fixture.doc.pages.len()
                 );
-                let extension = if format == Format::Png { "png" } else { "jpg" };
+                let stem = fixture
+                    .doc
+                    .path
+                    .file_stem()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                let total_pages = fixture.doc.pages.len() as u32;
                 for (index, size) in fixture.doc.pages.iter().enumerate() {
-                    let path = dest.join(format!("第{:04}页.{extension}", index + 1));
+                    let path = dest.join(raster::page_filename(
+                        &stem,
+                        index as u32,
+                        total_pages,
+                        format,
+                    ));
                     let decoded = image::open(&path).unwrap();
                     assert_eq!(
                         (decoded.width(), decoded.height()),

@@ -186,6 +186,17 @@ impl State {
         self.offset = 0.0;
     }
 
+    pub fn clear_document(&mut self) {
+        self.wheel = None;
+        self.offset = 0.0;
+        self.page_count = 0;
+        self.page_sizes.clear();
+        self.expanded.clear();
+        self.rows.clear();
+        self.active = None;
+        self.followed_page = None;
+    }
+
     pub fn update_document(&mut self, doc: &DocInfo) {
         self.expanded = if doc.outline.len() <= 60 {
             (0..doc.outline.len()).collect()

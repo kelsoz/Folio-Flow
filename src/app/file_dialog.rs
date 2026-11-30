@@ -21,6 +21,12 @@ impl App {
         self.more_open = false;
         self.dialog_serial += 1;
         let mut state = dialog::State::new(kind);
+        if kind == dialog::Kind::Export {
+            state.format = self.export_prefs.format;
+            state.scale = self.export_prefs.scale_for(state.format);
+            state.quality = self.export_prefs.jpg_quality;
+            state.selected_pages = self.target_slots();
+        }
         state.original_bytes = self
             .document()
             .and_then(|doc| std::fs::metadata(&doc.path).ok())
@@ -70,17 +76,67 @@ impl App {
         self.dialog_motion.retarget(0.0, Duration::from_millis(160));
     }
 
+    fn save_export_prefs(&self) {
+        if !cfg!(test)
+            && let Err(error) = crate::preferences::save_export_preferences(self.export_prefs)
+        {
+            log::warn!("could not save export preferences: {error}");
+        }
+    }
+
     pub(super) fn dialog_format(&mut self, format: dialog::ExportFormat) {
+        let mut changed = false;
         if let Some(dialog) = &mut self.dialog {
             dialog.format = format;
+            if dialog.kind == dialog::Kind::Export {
+                dialog.scale = self.export_prefs.scale_for(format);
+                dialog.quality = self.export_prefs.jpg_quality;
+                if self.export_prefs.format != format {
+                    self.export_prefs.format = format;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.save_export_prefs();
+        }
+    }
+
+    pub(super) fn dialog_scope(&mut self, scope: dialog::ExportScope) {
+        if let Some(dialog) = &mut self.dialog
+            && dialog.kind == dialog::Kind::Export
+            && (scope == dialog::ExportScope::All || !dialog.selected_pages.is_empty())
+        {
+            dialog.scope = scope;
         }
     }
 
     pub(super) fn dialog_scale(&mut self, scale: f32) {
+        let mut changed = false;
         if [1.0, 1.5, 2.0, 3.0].contains(&scale)
             && let Some(dialog) = &mut self.dialog
         {
             dialog.scale = scale;
+            if dialog.kind == dialog::Kind::Export {
+                match dialog.format {
+                    dialog::ExportFormat::Jpg => {
+                        if self.export_prefs.jpg_scale != scale {
+                            self.export_prefs.jpg_scale = scale;
+                            changed = true;
+                        }
+                    }
+                    dialog::ExportFormat::Png => {
+                        if self.export_prefs.png_scale != scale {
+                            self.export_prefs.png_scale = scale;
+                            changed = true;
+                        }
+                    }
+                    dialog::ExportFormat::Markdown => {}
+                }
+            }
+        }
+        if changed {
+            self.save_export_prefs();
         }
     }
 
@@ -101,11 +157,22 @@ impl App {
     }
 
     pub(super) fn dialog_quality(&mut self, quality: u8) {
+        let mut changed = false;
         if [60, 75, 90].contains(&quality) {
             if let Some(dialog) = &mut self.dialog {
                 dialog.quality = quality;
+                if dialog.kind == dialog::Kind::Export
+                    && dialog.format == dialog::ExportFormat::Jpg
+                    && self.export_prefs.jpg_quality != quality
+                {
+                    self.export_prefs.jpg_quality = quality;
+                    changed = true;
+                }
             }
             self.estimate_dialog();
+        }
+        if changed {
+            self.save_export_prefs();
         }
     }
 
@@ -131,14 +198,26 @@ impl App {
             return Task::none();
         }
         let operation = dialog.operation();
-        if let dialog::Operation::Raster(settings) = operation
-            && let Some(error) = doc
-                .pages
-                .iter()
-                .find_map(|page| settings.dimensions(*page).err())
-        {
-            self.notify(error, Tone::Error);
+        let pages = dialog.export_pages();
+        if pages.as_ref().is_some_and(|list| {
+            list.is_empty() || list.iter().any(|&page| page as usize >= doc.pages.len())
+        }) {
             return Task::none();
+        }
+        if let dialog::Operation::Raster(settings) = operation {
+            let oversized = match pages.as_deref() {
+                Some(list) => list
+                    .iter()
+                    .find_map(|&page| settings.dimensions(doc.pages[page as usize]).err()),
+                None => doc
+                    .pages
+                    .iter()
+                    .find_map(|page| settings.dimensions(*page).err()),
+            };
+            if let Some(error) = oversized {
+                self.notify(error, Tone::Error);
+                return Task::none();
+            }
         }
         dialog.choosing = true;
         let serial = self.dialog_serial;
@@ -160,17 +239,31 @@ impl App {
                     dialog::Operation::Raster(settings)
                         if settings.format != engine::raster::Format::Pdf =>
                     {
-                        picker
+                        let folder_name =
+                            engine::raster::export_folder_name(&stem, settings.format);
+                        if let Some(folder) = picker
                             .set_title(lang.pick("选择图片导出位置", "Choose Image Export Folder"))
                             .pick_folder()
                             .await
-                            .map(|folder| {
-                                let stamp = std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .unwrap_or_default()
-                                    .as_millis();
-                                folder.path().join(lang.export_images_folder(&stem, stamp))
-                            })
+                        {
+                            let target = folder.path().join(&folder_name);
+                            if target.is_dir() {
+                                let overwrite = rfd::AsyncMessageDialog::new()
+                                    .set_level(rfd::MessageLevel::Warning)
+                                    .set_title(
+                                        lang.pick("覆盖已有导出？", "Overwrite existing export?"),
+                                    )
+                                    .set_description(lang.overwrite_export_folder(&folder_name))
+                                    .set_buttons(rfd::MessageButtons::YesNo)
+                                    .show()
+                                    .await;
+                                (overwrite == rfd::MessageDialogResult::Yes).then_some(target)
+                            } else {
+                                Some(target)
+                            }
+                        } else {
+                            None
+                        }
                     }
                     _ => {
                         let (title, name, filter, extension) = match operation {
@@ -206,6 +299,7 @@ impl App {
                     doc: doc.id,
                     serial,
                     operation,
+                    pages,
                     path,
                 }
             },
@@ -218,6 +312,7 @@ impl App {
         doc: u64,
         serial: u64,
         operation: dialog::Operation,
+        pages: Option<Vec<u32>>,
         path: Option<PathBuf>,
     ) {
         if self.document().is_none_or(|current| current.id != doc) || self.dialog_serial != serial {
@@ -259,9 +354,11 @@ impl App {
         });
         let job_path = path.clone();
         let request = match operation {
-            dialog::Operation::Markdown => self.engine.export_markdown(path),
+            dialog::Operation::Markdown => self.engine.export_markdown_pages(path, pages),
             dialog::Operation::Compact => self.engine.compact(path),
-            dialog::Operation::Raster(settings) => self.engine.export_raster(path, settings),
+            dialog::Operation::Raster(settings) => {
+                self.engine.export_raster_pages(path, settings, pages)
+            }
         };
         let kind = match operation {
             dialog::Operation::Markdown => JobKind::Export,

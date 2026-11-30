@@ -18,12 +18,20 @@ pub enum Kind {
     About,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ExportFormat {
     Markdown,
     Jpg,
     Png,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportScope {
+    All,
+    Selected,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Operation {
     Markdown,
@@ -34,6 +42,8 @@ pub enum Operation {
 pub struct State {
     pub kind: Kind,
     pub format: ExportFormat,
+    pub scope: ExportScope,
+    pub selected_pages: Vec<u32>,
     pub scale: f32,
     pub image_pdf: bool,
     pub dpi: f32,
@@ -48,6 +58,8 @@ impl State {
         Self {
             kind,
             format: ExportFormat::Markdown,
+            scope: ExportScope::All,
+            selected_pages: Vec::new(),
             scale: 1.0,
             image_pdf: false,
             dpi: 144.0,
@@ -56,6 +68,10 @@ impl State {
             choosing: false,
             original_bytes: None,
         }
+    }
+    pub fn export_pages(&self) -> Option<Vec<u32>> {
+        (self.kind == Kind::Export && self.scope == ExportScope::Selected)
+            .then(|| self.selected_pages.clone())
     }
     pub fn operation(&self) -> Operation {
         match self.kind {
@@ -168,11 +184,20 @@ fn title<'a>(value: &'a str, palette: theme::Palette) -> Element<'a, Message> {
     .into()
 }
 
-fn dimensions(app: &App, settings: Settings) -> String {
+fn dimensions(app: &App, state: &State, settings: Settings) -> String {
     let lang = app.language;
+    let reference = if state.kind == Kind::Export && state.scope == ExportScope::Selected {
+        state
+            .selected_pages
+            .first()
+            .copied()
+            .unwrap_or_else(|| app.current_page())
+    } else {
+        app.current_page()
+    };
     app.viewer
         .document()
-        .and_then(|doc| doc.pages.get(app.current_page() as usize))
+        .and_then(|doc| doc.pages.get(reference as usize))
         .map(|page| match settings.dimensions(*page) {
             Ok((w, h)) => lang.dimensions(w, h),
             Err(_) => lang.pick("尺寸过大", "Too large").into(),
@@ -486,6 +511,32 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                     ]
                     .spacing(8),
                 ));
+                content = content.push(field(
+                    dimension_label(
+                        lang.pick("导出范围", "Page range"),
+                        lang.export_selected_summary(&state.selected_pages),
+                        p,
+                    ),
+                    segment(
+                        vec![
+                            choice(
+                                lang.pick("全部页面", "All pages"),
+                                state.scope == ExportScope::All,
+                                enabled,
+                                Message::DialogScope(ExportScope::All),
+                                p,
+                            ),
+                            choice(
+                                lang.pick("选定页面", "Selected pages"),
+                                state.scope == ExportScope::Selected,
+                                enabled && !state.selected_pages.is_empty(),
+                                Message::DialogScope(ExportScope::Selected),
+                                p,
+                            ),
+                        ],
+                        p,
+                    ),
+                ));
                 if state.format == ExportFormat::Markdown {
                     content = content.push(note(
                         lang.pick(
@@ -498,7 +549,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                     content = content.push(field(
                         dimension_label(
                             lang.pick("图片尺寸", "Image size"),
-                            dimensions(app, settings),
+                            dimensions(app, state, settings),
                             p,
                         ),
                         segment(
@@ -564,7 +615,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                         content = content.push(field(
                             dimension_label(
                                 lang.pick("清晰度", "Resolution"),
-                                dimensions(app, settings),
+                                dimensions(app, state, settings),
                                 p,
                             ),
                             segment(
@@ -665,11 +716,21 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                         p,
                     ));
                 }
-                if app
-                    .viewer
-                    .document()
-                    .is_some_and(|doc| doc.pages.windows(2).any(|pages| pages[0] != pages[1]))
-                {
+                let mixed_sizes = app.viewer.document().is_some_and(|doc| {
+                    if state.kind == Kind::Export && state.scope == ExportScope::Selected {
+                        let mut sizes = state
+                            .selected_pages
+                            .iter()
+                            .filter_map(|&page| doc.pages.get(page as usize));
+                        let Some(first) = sizes.next() else {
+                            return false;
+                        };
+                        sizes.any(|size| size != first)
+                    } else {
+                        doc.pages.windows(2).any(|pages| pages[0] != pages[1])
+                    }
+                });
+                if mixed_sizes {
                     content = content.push(note(
                         lang.pick(
                             "尺寸以当前页为参考，各页按自身尺寸输出。",
@@ -732,16 +793,36 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
             }
             let can_export = enabled
                 && app.viewer.document().is_some_and(|doc| {
-                    !doc.pages.is_empty()
+                    let target_valid =
+                        if state.kind == Kind::Export && state.scope == ExportScope::Selected {
+                            !state.selected_pages.is_empty()
+                                && state
+                                    .selected_pages
+                                    .iter()
+                                    .all(|&page| (page as usize) < doc.pages.len())
+                        } else {
+                            !doc.pages.is_empty()
+                        };
+                    target_valid
                         && match state.operation() {
                             Operation::Raster(settings) => {
-                                doc.pages.iter().all(|p| settings.dimensions(*p).is_ok())
+                                if state.kind == Kind::Export
+                                    && state.scope == ExportScope::Selected
+                                {
+                                    state.selected_pages.iter().all(|&page| {
+                                        settings.dimensions(doc.pages[page as usize]).is_ok()
+                                    })
+                                } else {
+                                    doc.pages.iter().all(|p| settings.dimensions(*p).is_ok())
+                                }
                             }
                             _ => true,
                         }
                 });
             let meta = if state.kind == Kind::Compress {
                 lang.pick("原文件不变", "Original unchanged").into()
+            } else if state.scope == ExportScope::Selected {
+                lang.export_selected_meta(state.selected_pages.len())
             } else {
                 lang.all_pages(app.viewer.page_count())
             };
@@ -1095,7 +1176,9 @@ mod tests {
 
     #[test]
     fn dialog_horizontal_padding_is_symmetric() {
-        assert!(SCROLLBAR_WIDTH + 2.0 * SCROLLBAR_MARGIN <= DIALOG_PADDING);
+        const {
+            assert!(SCROLLBAR_WIDTH + 2.0 * SCROLLBAR_MARGIN <= DIALOG_PADDING);
+        }
 
         let (mut app, _) = App::boot(Options {
             file: Some(crate::engine::tests::fixture_path()),
@@ -1146,5 +1229,179 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn export_dialog_defaults_to_all_and_captures_reader_and_organizer_selections() {
+        use crate::app::ViewMode;
+
+        let (mut app, _) = App::boot(Options {
+            file: Some(crate::engine::tests::fixture_path()),
+            ..Options::default()
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.viewer.document().is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+            let _ = app.update(Message::Engine);
+        }
+        let size = iced::Size::new(1000.0, 800.0);
+
+        // 1. Reader mode (single & double page): defaults to All, captures current page.
+        for double in [false, true] {
+            let _ = app.update(Message::SetReadingLayout(double));
+            let _ = app.update(Message::Export);
+            let state = app.dialog.as_ref().expect("export dialog open");
+            assert_eq!(state.scope, ExportScope::All);
+            assert_eq!(state.selected_pages, vec![app.current_page()]);
+            assert_eq!(state.export_pages(), None);
+
+            {
+                let mut ui = iced_test::Simulator::with_size(
+                    iced::Settings {
+                        default_font: super::super::font(),
+                        ..iced::Settings::default()
+                    },
+                    size,
+                    super::super::view_at(&app, size),
+                );
+                assert!(ui.find("导出范围").is_ok());
+                assert!(ui.find("全部页面").is_ok());
+                assert!(ui.find("选定页面").is_ok());
+                assert!(ui.find("已选：第 1 页").is_ok());
+                assert!(ui.find("全部 3 页").is_ok());
+            }
+
+            let _ = app.update(Message::DialogScope(ExportScope::Selected));
+            assert_eq!(app.dialog.as_ref().unwrap().scope, ExportScope::Selected);
+            assert_eq!(
+                app.dialog.as_ref().unwrap().export_pages(),
+                Some(vec![app.current_page()])
+            );
+
+            {
+                let mut ui = iced_test::Simulator::with_size(
+                    iced::Settings {
+                        default_font: super::super::font(),
+                        ..iced::Settings::default()
+                    },
+                    size,
+                    super::super::view_at(&app, size),
+                );
+                assert!(ui.find("选定 1 页").is_ok());
+            }
+            app.dialog = None;
+        }
+
+        // 2. Organizer mode with multi-selection [0, 2]: defaults to All, displays selected pages.
+        let _ = app.update(Message::SetView(ViewMode::Organizer));
+        app.organizer.selected.clear();
+        app.organizer.selected.insert(app.order.source_at(0));
+        app.organizer.selected.insert(app.order.source_at(2));
+        let _ = app.update(Message::Export);
+        let state = app.dialog.as_ref().expect("export dialog open");
+        assert_eq!(state.scope, ExportScope::All);
+        assert_eq!(state.selected_pages, vec![0, 2]);
+        assert_eq!(state.export_pages(), None);
+
+        {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings {
+                    default_font: super::super::font(),
+                    ..iced::Settings::default()
+                },
+                size,
+                super::super::view_at(&app, size),
+            );
+            assert!(ui.find("已选：第 1, 3 页（2 页）").is_ok());
+        }
+
+        let _ = app.update(Message::DialogScope(ExportScope::Selected));
+        assert_eq!(
+            app.dialog.as_ref().unwrap().export_pages(),
+            Some(vec![0, 2])
+        );
+        {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings {
+                    default_font: super::super::font(),
+                    ..iced::Settings::default()
+                },
+                size,
+                super::super::view_at(&app, size),
+            );
+            assert!(ui.find("选定 2 页").is_ok());
+        }
+        app.dialog = None;
+
+        // 3. Organizer mode with empty selection: Selected scope stays unavailable.
+        app.organizer.clear_selection();
+        let _ = app.update(Message::Export);
+        assert!(app.dialog.as_ref().unwrap().selected_pages.is_empty());
+        let _ = app.update(Message::DialogScope(ExportScope::Selected));
+        assert_eq!(app.dialog.as_ref().unwrap().scope, ExportScope::All);
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: super::super::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            super::super::view_at(&app, size),
+        );
+        assert!(ui.find("未选择页面").is_ok());
+    }
+
+    #[test]
+    fn export_dialog_remembers_format_jpg_and_png_settings_but_resets_scope() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(crate::engine::tests::fixture_path()),
+            ..Options::default()
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.viewer.document().is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+            let _ = app.update(Message::Engine);
+        }
+
+        // Configure JPG (2x, quality 90) and PNG (3x), plus Selected scope.
+        let _ = app.update(Message::Export);
+        let _ = app.update(Message::DialogFormat(ExportFormat::Jpg));
+        let _ = app.update(Message::DialogScale(2.0));
+        let _ = app.update(Message::DialogQuality(90));
+        let _ = app.update(Message::DialogScope(ExportScope::Selected));
+
+        // Switch to PNG: should start with PNG's own scale (1.0), then remember 3.0.
+        let _ = app.update(Message::DialogFormat(ExportFormat::Png));
+        assert_eq!(app.dialog.as_ref().unwrap().scale, 1.0);
+        let _ = app.update(Message::DialogScale(3.0));
+
+        // Switch back to JPG: restores JPG's 2.0 scale and 90 quality.
+        let _ = app.update(Message::DialogFormat(ExportFormat::Jpg));
+        assert_eq!(app.dialog.as_ref().unwrap().scale, 2.0);
+        assert_eq!(app.dialog.as_ref().unwrap().quality, 90);
+
+        // Close and reopen Export dialog: format/JPG/PNG settings persist, scope resets to All.
+        app.dialog = None;
+        let _ = app.update(Message::Export);
+        let reopened = app.dialog.as_ref().unwrap();
+        assert_eq!(reopened.format, ExportFormat::Jpg);
+        assert_eq!(reopened.scale, 2.0);
+        assert_eq!(reopened.quality, 90);
+        assert_eq!(reopened.scope, ExportScope::All);
+
+        // Switching to PNG inside reopened dialog still restores PNG's 3.0 scale.
+        let _ = app.update(Message::DialogFormat(ExportFormat::Png));
+        assert_eq!(app.dialog.as_ref().unwrap().scale, 3.0);
+
+        // Compress dialog quality changes must not overwrite Export's JPG quality.
+        app.dialog = None;
+        let _ = app.update(Message::Compact);
+        let _ = app.update(Message::DialogImagePdf(true));
+        let _ = app.update(Message::DialogQuality(60));
+        app.dialog = None;
+        let _ = app.update(Message::Export);
+        let _ = app.update(Message::DialogFormat(ExportFormat::Jpg));
+        assert_eq!(app.dialog.as_ref().unwrap().quality, 90);
     }
 }

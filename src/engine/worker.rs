@@ -239,6 +239,7 @@ fn next_open(shared: &Shared) -> Option<Open> {
         }
 
         // No session is active, so nothing else in the queue can be served.
+        queue.close = false;
         queue.wanted = Wanted::default();
         queue.copy = None;
         queue.search = None;
@@ -337,6 +338,8 @@ fn collect_outline(first: PdfBookmark, depth: u16, out: &mut Vec<OutlineItem>) {
 enum Exit {
     /// Another document is waiting in the queue.
     Reopen,
+    /// The active document was closed without shutting down the worker.
+    Close,
     Shutdown,
 }
 
@@ -377,7 +380,8 @@ enum Active<'p> {
         request: u64,
         dest: PathBuf,
         settings: raster::Settings,
-        page: u32,
+        pages: Vec<u32>,
+        done: usize,
         output: raster::Output<'p>,
     },
     Estimate {
@@ -391,7 +395,8 @@ enum Active<'p> {
     Export {
         request: u64,
         dest: PathBuf,
-        page: u32,
+        targets: Vec<u32>,
+        done: usize,
         pages: Vec<markdown::Page>,
     },
     Print {
@@ -475,6 +480,11 @@ impl<'p> Session<'_, 'p> {
 
                     if queue.open.is_some() {
                         return Exit::Reopen;
+                    }
+
+                    if queue.close {
+                        queue.close = false;
+                        return Exit::Close;
                     }
 
                     // Left over from a document that has since been replaced.
@@ -1129,6 +1139,7 @@ impl<'p> Session<'_, 'p> {
                 request,
                 dest,
                 settings,
+                pages,
             } => {
                 let same_path = same_file(&dest, &self.info.path);
                 if same_path {
@@ -1143,12 +1154,24 @@ impl<'p> Session<'_, 'p> {
                     });
                     return;
                 }
+                let pages = match resolve_export_pages(pages, page_count) {
+                    Ok(pages) => pages,
+                    Err(error) => {
+                        (self.emit)(Event::JobFailed {
+                            request,
+                            kind: JobKind::Raster,
+                            error,
+                        });
+                        return;
+                    }
+                };
                 match raster::Output::new(self.pdfium, &dest, settings.format) {
                     Ok(output) => Active::Raster {
                         request,
                         dest,
                         settings,
-                        page: 0,
+                        pages,
+                        done: 0,
                         output,
                     },
                     Err(error) => {
@@ -1174,7 +1197,11 @@ impl<'p> Session<'_, 'p> {
                     area: 0.0,
                 }
             }
-            Job::Export { request, dest } => {
+            Job::Export {
+                request,
+                dest,
+                pages,
+            } => {
                 if same_file(&dest, &self.info.path) {
                     (self.emit)(Event::JobFailed {
                         request,
@@ -1187,11 +1214,23 @@ impl<'p> Session<'_, 'p> {
                     });
                     return;
                 }
+                let targets = match resolve_export_pages(pages, page_count) {
+                    Ok(targets) => targets,
+                    Err(error) => {
+                        (self.emit)(Event::JobFailed {
+                            request,
+                            kind: JobKind::Export,
+                            error,
+                        });
+                        return;
+                    }
+                };
                 Active::Export {
                     request,
                     dest,
-                    page: 0,
-                    pages: Vec::with_capacity(page_count as usize),
+                    done: 0,
+                    pages: Vec::with_capacity(targets.len()),
+                    targets,
                 }
             }
             Job::Print { request, target } => match if self.modified {
@@ -1444,28 +1483,37 @@ impl<'p> Session<'_, 'p> {
                 request,
                 dest,
                 settings,
-                page,
+                pages,
+                done,
                 mut output,
             } => (|| {
-                if page < page_count {
+                if let Some(&page) = pages.get(done) {
                     let size = self.info.pages[page as usize];
+                    let stem = self
+                        .info
+                        .path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy();
                     let image = raster::render(&self.document, page, size, settings)?;
-                    output.add(page, size, &image, settings)?;
+                    output.add(&stem, page, page_count, size, &image, settings)?;
+                    let total = pages.len() as u32;
                     (self.emit)(Event::Progress {
                         request,
                         kind,
-                        done: page + 1,
-                        total: page_count,
+                        done: (done + 1) as u32,
+                        total,
                     });
                     Ok(Some(Active::Raster {
                         request,
                         dest,
                         settings,
-                        page: page + 1,
+                        pages,
+                        done: done + 1,
                         output,
                     }))
                 } else {
-                    match &output {
+                    match &mut output {
                         raster::Output::Pdf(document) => atomic_save(document, &dest)?,
                         raster::Output::Images(_) => output.publish_images(&dest)?,
                     }
@@ -1531,10 +1579,11 @@ impl<'p> Session<'_, 'p> {
             Active::Export {
                 request,
                 dest,
-                page,
+                targets,
+                done,
                 mut pages,
             } => {
-                if page < page_count {
+                if let Some(&page) = targets.get(done) {
                     let size = self.size(page).unwrap_or(PageSize {
                         width: 612.0,
                         height: 792.0,
@@ -1547,21 +1596,33 @@ impl<'p> Session<'_, 'p> {
 
                     pages.push(markdown::Page::new(&text, size, rules));
 
+                    let total = targets.len() as u32;
                     (self.emit)(Event::Progress {
                         request,
                         kind,
-                        done: page + 1,
-                        total: page_count,
+                        done: (done + 1) as u32,
+                        total,
                     });
 
                     Ok(Some(Active::Export {
                         request,
                         dest,
-                        page: page + 1,
+                        targets,
+                        done: done + 1,
                         pages,
                     }))
                 } else {
-                    let output = markdown::render(&pages, &self.info.outline);
+                    let is_full_order = targets.len() == page_count as usize
+                        && targets
+                            .iter()
+                            .enumerate()
+                            .all(|(index, &page)| page == index as u32);
+                    let output = if is_full_order {
+                        markdown::render(&pages, &self.info.outline)
+                    } else {
+                        let remapped = remap_outline(&self.info.outline, &targets);
+                        markdown::render(&pages, &remapped)
+                    };
 
                     match atomic_write(&dest, output.as_bytes()) {
                         Ok(()) => {
@@ -2395,6 +2456,30 @@ fn style_of(char: &PdfPageTextChar, name: &str) -> u8 {
     }
 
     style
+}
+
+fn resolve_export_pages(pages: Option<Vec<u32>>, page_count: u32) -> Result<Vec<u32>, String> {
+    if page_count == 0 {
+        return Err(
+            crate::i18n::pick("文档没有可导出的页面", "Document has no pages to export").into(),
+        );
+    }
+    match pages {
+        None => Ok((0..page_count).collect()),
+        Some(list) => {
+            let valid = !list.is_empty()
+                && list.iter().all(|page| *page < page_count)
+                && list.iter().copied().collect::<HashSet<_>>().len() == list.len();
+            if valid {
+                Ok(list)
+            } else {
+                Err(
+                    crate::i18n::pick("选中的导出页面无效", "Invalid pages selected for export")
+                        .into(),
+                )
+            }
+        }
+    }
 }
 
 #[cfg(test)]

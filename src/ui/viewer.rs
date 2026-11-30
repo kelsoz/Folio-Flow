@@ -203,6 +203,30 @@ impl Viewer {
         self.doc.as_ref()
     }
 
+    /// Clears the active document and its caches while preserving window-level
+    /// viewer preferences (viewport, scale factor, and double-page mode).
+    pub fn clear_document(&mut self) {
+        self.page_scroll = None;
+        self.wheel = None;
+        self.doc = None;
+        self.presenting = false;
+        self.rebuild_layout();
+        self.reading_page = None;
+        self.tiles.clear();
+        self.tile_bytes = 0;
+        self.received = 0;
+        self.stale_scales.clear();
+        self.fallback_bytes = 0;
+        self.thumbnails.clear();
+        self.texts.clear();
+        self.selection = None;
+        self.clear_matches();
+        self.scroll_x = 0.0;
+        self.scroll_y = 0.0;
+        self.fit = Fit::Width;
+        self.zoom = 1.0;
+    }
+
     pub fn set_document(&mut self, doc: Arc<DocInfo>) {
         self.page_scroll = None;
         self.wheel = None;

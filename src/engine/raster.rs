@@ -16,6 +16,58 @@ pub enum Format {
     Pdf,
 }
 
+impl Format {
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Jpg => "jpg",
+            Self::Png => "png",
+            Self::Pdf => "pdf",
+        }
+    }
+
+    pub const fn folder_suffix(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpg | Self::Pdf => "JPG",
+        }
+    }
+}
+
+/// Returns the folder name for image exports: `<stem>_JPG` or `<stem>_PNG`.
+pub fn export_folder_name(stem: &str, format: Format) -> String {
+    let suffix = format.folder_suffix();
+    let stem = stem.trim();
+    if stem.is_empty() {
+        suffix.into()
+    } else {
+        format!("{stem}_{suffix}")
+    }
+}
+
+/// Returns the zero-padding width for 1-based page numbers: at least 2 digits,
+/// growing to 3 digits for 100–999 pages, 4 digits for 1000–9999 pages, etc.
+pub fn page_number_width(total_pages: u32) -> usize {
+    let digits = if total_pages == 0 {
+        1
+    } else {
+        (total_pages.ilog10() + 1) as usize
+    };
+    digits.max(2)
+}
+
+/// Returns the exported image file name: `01_<stem>.jpg`, `001_<stem>.png`, etc.
+pub fn page_filename(stem: &str, index: u32, total_pages: u32, format: Format) -> String {
+    let width = page_number_width(total_pages);
+    let page = index + 1;
+    let extension = format.extension();
+    let stem = stem.trim();
+    if stem.is_empty() {
+        format!("{page:0width$}.{extension}")
+    } else {
+        format!("{page:0width$}_{stem}.{extension}")
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
     pub format: Format,
@@ -195,10 +247,10 @@ impl<'p> Output<'p> {
                 .map(Self::Pdf)
                 .map_err(|e| e.to_string());
         }
-        if dest.exists() {
+        if dest.exists() && !dest.is_dir() {
             return Err(crate::i18n::pick(
-                "导出文件夹已存在，请选择新名称",
-                "Export folder already exists; please choose a new name",
+                "目标位置存在同名文件，无法创建导出文件夹",
+                "A file already exists at the export folder path",
             )
             .into());
         }
@@ -232,21 +284,19 @@ impl<'p> Output<'p> {
 
     pub fn add(
         &mut self,
+        stem: &str,
         index: u32,
+        total_pages: u32,
         size: PageSize,
         image: &RgbImage,
         settings: Settings,
     ) -> Result<(), String> {
         match self {
             Self::Images(output) => {
-                let extension = if settings.format == Format::Png {
-                    "png"
-                } else {
-                    "jpg"
-                };
-                let path = output
-                    .stage
-                    .join(crate::i18n::current().raster_page_filename(index, extension));
+                let path =
+                    output
+                        .stage
+                        .join(page_filename(stem, index, total_pages, settings.format));
                 output.files.push(path.clone());
                 let mut file = fs::File::create(&path).map_err(|e| e.to_string())?;
                 if settings.format == Format::Png {
@@ -288,18 +338,31 @@ impl<'p> Output<'p> {
         Ok(())
     }
 
-    pub fn publish_images(&self, dest: &Path) -> Result<(), String> {
+    pub fn publish_images(&mut self, dest: &Path) -> Result<(), String> {
         let Self::Images(output) = self else {
             return Err(crate::i18n::pick("导出类型无效", "Invalid export type").into());
         };
-        if dest.exists() {
+        if !dest.exists() {
+            fs::rename(&output.stage, dest).map_err(|e| e.to_string())?;
+            output.files.clear();
+            return Ok(());
+        }
+        if !dest.is_dir() {
             return Err(crate::i18n::pick(
-                "导出文件夹已存在，未覆盖已有文件",
-                "Export folder already exists; existing files were not overwritten",
+                "目标位置存在同名文件，未覆盖已有文件",
+                "A file already exists at the export folder path; existing files were not overwritten",
             )
             .into());
         }
-        fs::rename(&output.stage, dest).map_err(|e| e.to_string())
+        for src in std::mem::take(&mut output.files) {
+            let Some(name) = src.file_name() else {
+                continue;
+            };
+            let target = dest.join(name);
+            fs::rename(&src, &target).map_err(|e| e.to_string())?;
+        }
+        let _ = fs::remove_dir(&output.stage);
+        Ok(())
     }
 }
 
@@ -343,6 +406,29 @@ mod tests {
             }
             .dimensions(size)
             .is_err()
+        );
+    }
+
+    #[test]
+    fn export_folder_and_page_filenames_follow_dynamic_digit_width() {
+        assert_eq!(export_folder_name("报告", Format::Jpg), "报告_JPG");
+        assert_eq!(export_folder_name("report", Format::Png), "report_PNG");
+
+        assert_eq!(page_number_width(1), 2);
+        assert_eq!(page_number_width(9), 2);
+        assert_eq!(page_number_width(99), 2);
+        assert_eq!(page_number_width(100), 3);
+        assert_eq!(page_number_width(999), 3);
+        assert_eq!(page_number_width(1000), 4);
+        assert_eq!(page_number_width(9999), 4);
+        assert_eq!(page_number_width(10000), 5);
+
+        assert_eq!(page_filename("年报", 0, 12, Format::Jpg), "01_年报.jpg");
+        assert_eq!(page_filename("年报", 98, 99, Format::Png), "99_年报.png");
+        assert_eq!(page_filename("book", 0, 100, Format::Png), "001_book.png");
+        assert_eq!(
+            page_filename("manual", 999, 1000, Format::Jpg),
+            "1000_manual.jpg"
         );
     }
 }

@@ -111,6 +111,7 @@ pub enum WindowAction {
 #[derive(Debug, Clone)]
 enum LeaveAction {
     Open(PathBuf),
+    CloseDocument,
     Close,
 }
 
@@ -249,6 +250,7 @@ pub enum Message {
     },
     Save,
     SaveAs,
+    CloseDocument,
     SaveTo {
         doc: u64,
         serial: u64,
@@ -260,6 +262,7 @@ pub enum Message {
     DialogIgnore,
     DialogConfirm,
     DialogFormat(dialog::ExportFormat),
+    DialogScope(dialog::ExportScope),
     DialogScale(f32),
     DialogImagePdf(bool),
     DialogDpi(f32),
@@ -268,6 +271,7 @@ pub enum Message {
         doc: u64,
         serial: u64,
         operation: dialog::Operation,
+        pages: Option<Vec<u32>>,
         path: Option<PathBuf>,
     },
     ToggleMore,
@@ -557,6 +561,7 @@ pub struct App {
     reading_store: crate::reading::Store,
     reading_path: Option<PathBuf>,
     reading_suppressed: bool,
+    export_prefs: crate::preferences::ExportPreferences,
     pub external_drop: file_drop::State,
     pub dialog: Option<dialog::State>,
     pub dialog_motion: Tween,
@@ -680,6 +685,11 @@ impl App {
                 crate::preferences::directory().map(|p| p.join("reading.json"))
             },
             reading_suppressed: false,
+            export_prefs: if cfg!(test) {
+                crate::preferences::ExportPreferences::default()
+            } else {
+                crate::preferences::load_export_preferences()
+            },
             external_drop: file_drop::State::default(),
             dialog: None,
             dialog_motion: Tween::new(0.0),
@@ -1189,6 +1199,7 @@ impl App {
                 self.open(path);
                 Task::none()
             }
+            LeaveAction::CloseDocument => self.close_current_document(),
             LeaveAction::Close => {
                 self.save_reading();
                 crate::instance::unregister_current_window();
@@ -1197,6 +1208,59 @@ impl App {
                     .discard()
             }
         }
+    }
+
+    /// Closes the currently active document without exiting the application.
+    ///
+    /// In single-document windows this releases the engine session and returns
+    /// to the welcome screen; future multi-tab builds can remove only the
+    /// active tab and activate a remaining tab here when one exists.
+    fn close_current_document(&mut self) -> Task<Message> {
+        if self.document().is_none() {
+            return Task::none();
+        }
+        self.save_reading();
+        self.engine.close();
+        self.viewer.clear_document();
+        self.sidebar.clear_document();
+        self.organizer.set_document(0);
+        if self.view_mode == ViewMode::Organizer {
+            self.view_mode = ViewMode::Reader;
+            self.sidebar.open = self.reader_sidebar_open;
+            self.motion.set_sidebar(self.sidebar.open);
+        }
+        self.immersive = false;
+        self.presentation = None;
+        self.view_transition = None;
+        self.order = PageOrder::default();
+        self.edits = EditHistory::default();
+        self.viewer_order = PageOrder::default();
+        self.page_input.clear();
+        self.find = Find {
+            id: self.find.id,
+            ..Find::default()
+        };
+        self.toast = None;
+        self.opening = None;
+        self.more_open = false;
+        self.reading_suppressed = false;
+        self.external_drop = file_drop::State::default();
+        self.dialog = None;
+        self.dialog_motion = Tween::new(0.0);
+        self.dialog_serial += 1;
+        self.estimate_revision += 1;
+        self.leave_action = None;
+        self.leave_after_save = false;
+        self.pending_edit = None;
+        self.pending_job = None;
+        self.pending_print = None;
+        self.edit_animation = None;
+        self.sidebar_animating = false;
+        self.organizer_animating = false;
+        self.last_wanted = None;
+        self.sync_reader_viewport();
+        self.sync_instance_documents();
+        sidebar::reset_scroll()
     }
 
     fn document(&self) -> Option<&Arc<DocInfo>> {
@@ -2250,6 +2314,13 @@ impl App {
                     path: doc.path.clone(),
                 });
             }
+            Message::CloseDocument => {
+                self.more_open = false;
+                if self.document().is_none() {
+                    return Task::none();
+                }
+                return self.request_leave(LeaveAction::CloseDocument);
+            }
             Message::SaveAs => {
                 let Some(doc) = self.document().cloned() else {
                     return Task::none();
@@ -2338,6 +2409,7 @@ impl App {
             Message::DialogIgnore => {}
             Message::DialogClose => self.dialog_close(),
             Message::DialogFormat(format) => self.dialog_format(format),
+            Message::DialogScope(scope) => self.dialog_scope(scope),
             Message::DialogScale(scale) => self.dialog_scale(scale),
             Message::DialogImagePdf(value) => self.dialog_image_pdf(value),
             Message::DialogDpi(dpi) => self.dialog_dpi(dpi),
@@ -2347,8 +2419,9 @@ impl App {
                 doc,
                 serial,
                 operation,
+                pages,
                 path,
-            } => self.dialog_destination(doc, serial, operation, path),
+            } => self.dialog_destination(doc, serial, operation, pages, path),
             Message::ToggleMore => self.more_open = !self.more_open,
             Message::ShowSettings => self.show_dialog(dialog::Kind::Settings),
             Message::ShowAbout => self.show_dialog(dialog::Kind::About),
@@ -4856,6 +4929,7 @@ mod tests {
             doc,
             serial,
             operation: dialog::Operation::Markdown,
+            pages: None,
             path: Some(PathBuf::from("must-not-be-written.md")),
         });
         assert!(!app.document_busy());
@@ -6482,6 +6556,102 @@ mod tests {
         assert!(ui.find("Pages").is_ok());
         assert!(ui.find("Bookmarks").is_ok());
         assert!(ui.find("Settings…").is_ok());
+        assert!(ui.find("Close Document").is_ok());
         assert!(ui.find("Export").is_ok());
+    }
+
+    #[test]
+    fn close_document_menu_item_closes_active_document_without_exiting() {
+        let size = Size::new(1360.0, 870.0);
+
+        // 1. With no document open, Close Document is visible in the menu but disabled.
+        let (mut app, _) = App::boot(Options::default());
+        app.more_open = true;
+        {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings {
+                    default_font: ui::font(),
+                    ..iced::Settings::default()
+                },
+                size,
+                app.view(),
+            );
+            assert!(ui.find("关闭当前文档").is_ok());
+            ui.click("关闭当前文档").unwrap();
+            let messages: Vec<_> = ui.into_messages().collect();
+            assert!(
+                !messages
+                    .iter()
+                    .any(|message| matches!(message, Message::CloseDocument)),
+                "disabled menu item must not emit CloseDocument"
+            );
+        }
+
+        // 2. Open a disposable PDF, verify Close Document emits Message::CloseDocument,
+        // closes cleanly, releases the file handle, and allows opening another document.
+        let path = std::env::temp_dir().join(format!(
+            "folio-close-doc-{}-{}.pdf",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::copy(fixture_path(), &path).unwrap();
+        let (mut app, _) = App::boot(Options {
+            file: Some(path.clone()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| app.document().is_some());
+        app.more_open = true;
+        {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings {
+                    default_font: ui::font(),
+                    ..iced::Settings::default()
+                },
+                size,
+                app.view(),
+            );
+            ui.click("关闭当前文档").unwrap();
+            let messages: Vec<_> = ui.into_messages().collect();
+            assert!(
+                messages
+                    .iter()
+                    .any(|message| matches!(message, Message::CloseDocument))
+            );
+        }
+
+        let _ = app.update(Message::CloseDocument);
+        assert!(app.document().is_none());
+        assert_eq!(app.title(), "Folio Flow");
+        assert!(!app.more_open);
+        assert!(app.page_input.is_empty());
+
+        // Worker drops the PDFium session so the file can be removed on Windows.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::fs::remove_file(&path).is_err() {
+            assert!(
+                Instant::now() < deadline,
+                "closing document should release underlying PDF file handle"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // 3. Can open another document after closing, and unsaved edits prompt before closing.
+        let _ = app.update(Message::Open(Some(fixture_path())));
+        settle(&mut app, |app| app.document().is_some());
+        let _ = app.update(Message::Rotate(1));
+        settle(&mut app, |app| !app.document_busy() && app.edits.dirty());
+
+        let _ = app.update(Message::CloseDocument);
+        assert!(app.document().is_some());
+        assert_eq!(
+            app.dialog.as_ref().map(|dialog| dialog.kind),
+            Some(dialog::Kind::Leave)
+        );
+        let _ = app.update(Message::LeaveChoice(LeaveChoice::Discard));
+        assert!(app.document().is_none());
+        assert!(!app.edits.dirty());
     }
 }

@@ -432,6 +432,12 @@ fn more_menu(app: &App) -> Element<'_, Message> {
                 ready.then_some(Message::SaveAs),
                 palette
             ),
+            menu_item(
+                lang.pick("关闭当前文档", "Close Document"),
+                "",
+                ready.then_some(Message::CloseDocument),
+                palette
+            ),
             rule(),
             menu_item(
                 lang.pick("导出…", "Export…"),

@@ -29,7 +29,7 @@ SetCompressor /SOLID lzma
 ; The file type Folio offers itself for. It is added to the "Open with" list
 ; for .pdf; whichever program currently opens PDFs keeps doing so until the
 ; user chooses otherwise.
-!define PROGID "FolioFlow.Document"
+!define PROGID "FolioFlow.PDF"
 
 Name "${NAME}"
 OutFile "${OUTFILE}"
@@ -118,10 +118,13 @@ Section "Install"
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" "$0"
 
   ; The document type, with Open and Print verbs.
-  WriteRegStr HKCU "${CLASSES}\${PROGID}" "" "PDF Document"
+  WriteRegStr HKCU "${CLASSES}\${PROGID}" "" "Folio Flow PDF"
   WriteRegStr HKCU "${CLASSES}\${PROGID}\DefaultIcon" "" "$INSTDIR\folio.ico"
   WriteRegStr HKCU "${CLASSES}\${PROGID}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
   WriteRegStr HKCU "${CLASSES}\${PROGID}\shell\print\command" "" '"$INSTDIR\${EXE}" "%1" --print'
+  WriteRegStr HKCU "${CLASSES}\${PROGID}\Application" "ApplicationName" "${NAME}"
+  WriteRegStr HKCU "${CLASSES}\${PROGID}\Application" "ApplicationDescription" "${DESCRIPTION}"
+  WriteRegStr HKCU "${CLASSES}\${PROGID}\Application" "ApplicationIcon" "$INSTDIR\folio.ico"
 
   ; Offer it for .pdf without taking the association over.
   WriteRegStr HKCU "${CLASSES}\.pdf\OpenWithProgids" "${PROGID}" ""
@@ -129,10 +132,12 @@ Section "Install"
   WriteRegStr HKCU "${CLASSES}\Applications\${EXE}\DefaultIcon" "" "$INSTDIR\folio.ico"
   WriteRegStr HKCU "${CLASSES}\Applications\${EXE}\SupportedTypes" ".pdf" ""
   WriteRegStr HKCU "${CLASSES}\Applications\${EXE}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE}\shell\print\command" "" '"$INSTDIR\${EXE}" "%1" --print'
 
   ; Lets Settings > Default apps list Folio as a choice for PDF.
   WriteRegStr HKCU "${SETTINGS_KEY}\Capabilities" "ApplicationName" "${NAME}"
   WriteRegStr HKCU "${SETTINGS_KEY}\Capabilities" "ApplicationDescription" "${DESCRIPTION}"
+  WriteRegStr HKCU "${SETTINGS_KEY}\Capabilities" "ApplicationIcon" "$INSTDIR\folio.ico"
   WriteRegStr HKCU "${SETTINGS_KEY}\Capabilities\FileAssociations" ".pdf" "${PROGID}"
   WriteRegStr HKCU "Software\RegisteredApplications" "${NAME}" "${SETTINGS_KEY}\Capabilities"
 

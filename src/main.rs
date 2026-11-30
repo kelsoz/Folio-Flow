@@ -123,6 +123,10 @@ fn main() -> iced::Result {
         return Ok(());
     }
 
+    if !cfg!(debug_assertions) && options.screenshot.is_none() && options.scroll_test.is_none() {
+        web::repair_pdf_association_if_needed();
+    }
+
     options.scale_factor = display_scale_factor();
 
     graphics::select();

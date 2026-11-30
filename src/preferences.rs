@@ -1,7 +1,55 @@
 //! Per-user preferences, independent of the portable executable location.
 use std::{io, path::PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::i18n::Language;
+use crate::ui::dialog::ExportFormat;
+
+const VALID_EXPORT_SCALES: [f32; 4] = [1.0, 1.5, 2.0, 3.0];
+const VALID_EXPORT_QUALITIES: [u8; 3] = [60, 75, 90];
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportPreferences {
+    pub format: ExportFormat,
+    pub jpg_scale: f32,
+    pub jpg_quality: u8,
+    pub png_scale: f32,
+}
+
+impl Default for ExportPreferences {
+    fn default() -> Self {
+        Self {
+            format: ExportFormat::Markdown,
+            jpg_scale: 1.0,
+            jpg_quality: 75,
+            png_scale: 1.0,
+        }
+    }
+}
+
+impl ExportPreferences {
+    pub fn scale_for(self, format: ExportFormat) -> f32 {
+        match format {
+            ExportFormat::Png => self.png_scale,
+            ExportFormat::Jpg | ExportFormat::Markdown => self.jpg_scale,
+        }
+    }
+
+    fn sanitized(mut self) -> Self {
+        if !VALID_EXPORT_SCALES.contains(&self.jpg_scale) {
+            self.jpg_scale = 1.0;
+        }
+        if !VALID_EXPORT_QUALITIES.contains(&self.jpg_quality) {
+            self.jpg_quality = 75;
+        }
+        if !VALID_EXPORT_SCALES.contains(&self.png_scale) {
+            self.png_scale = 1.0;
+        }
+        self
+    }
+}
 
 pub fn directory() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
@@ -103,9 +151,38 @@ fn write_language(path: &std::path::Path, language: Language) -> io::Result<()> 
     std::fs::write(path, format!("{}\n", language.code()))
 }
 
+pub fn load_export_preferences() -> ExportPreferences {
+    directory()
+        .map(|p| p.join("export.json"))
+        .and_then(|path| read_export_preferences(&path))
+        .unwrap_or_default()
+}
+
+pub fn save_export_preferences(prefs: ExportPreferences) -> io::Result<()> {
+    let path = directory()
+        .map(|p| p.join("export.json"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No user config directory"))?;
+    write_export_preferences(&path, prefs)
+}
+
+fn read_export_preferences(path: &std::path::Path) -> Option<ExportPreferences> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<ExportPreferences>(&raw)
+        .ok()
+        .map(ExportPreferences::sanitized)
+}
+
+fn write_export_preferences(path: &std::path::Path, prefs: ExportPreferences) -> io::Result<()> {
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let bytes = serde_json::to_vec_pretty(&prefs.sanitized())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    std::fs::write(path, bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::i18n::Language;
+    use crate::ui::dialog::ExportFormat;
 
     #[test]
     fn theme_survives_reopening_and_can_be_replaced() {
@@ -142,6 +219,38 @@ mod tests {
         assert_eq!(super::read_language(&path), Some(Language::Zh));
         std::fs::write(&path, "unexpected\n").unwrap();
         assert_eq!(super::read_language(&path), Some(Language::Zh));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn export_preferences_roundtrip_and_sanitize_invalid_values() {
+        let root = std::env::temp_dir().join(format!("folio-export-prefs-{}", std::process::id()));
+        let path = root.join("export.json");
+        assert_eq!(super::read_export_preferences(&path), None);
+
+        let prefs = super::ExportPreferences {
+            format: ExportFormat::Png,
+            jpg_scale: 2.0,
+            jpg_quality: 90,
+            png_scale: 3.0,
+        };
+        super::write_export_preferences(&path, prefs).unwrap();
+        assert_eq!(super::read_export_preferences(&path), Some(prefs));
+
+        std::fs::write(
+            &path,
+            r#"{"format":"jpg","jpg_scale":9.0,"jpg_quality":42,"png_scale":-1.0}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::read_export_preferences(&path),
+            Some(super::ExportPreferences {
+                format: ExportFormat::Jpg,
+                jpg_scale: 1.0,
+                jpg_quality: 75,
+                png_scale: 1.0,
+            })
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 }

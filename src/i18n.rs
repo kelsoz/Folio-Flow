@@ -66,6 +66,55 @@ impl Language {
         }
     }
 
+    pub fn export_selected_summary(self, pages: &[u32]) -> String {
+        if pages.is_empty() {
+            return self.pick("未选择页面", "No pages selected").into();
+        }
+        if pages.len() == 1 {
+            let page = pages[0] + 1;
+            return match self {
+                Self::Zh => format!("已选：第 {page} 页"),
+                Self::En => format!("Selected: Page {page}"),
+            };
+        }
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        for &page in pages {
+            let number = page + 1;
+            match ranges.last_mut() {
+                Some((_, end)) if number == *end + 1 => *end = number,
+                _ => ranges.push((number, number)),
+            }
+        }
+        const MAX_SEGMENTS: usize = 4;
+        let truncated = ranges.len() > MAX_SEGMENTS;
+        let parts: Vec<String> = ranges
+            .iter()
+            .take(MAX_SEGMENTS)
+            .map(|&(start, end)| {
+                if start == end {
+                    start.to_string()
+                } else {
+                    format!("{start}–{end}")
+                }
+            })
+            .collect();
+        let joined = parts.join(", ");
+        let suffix = if truncated { "…" } else { "" };
+        let count = pages.len();
+        match self {
+            Self::Zh => format!("已选：第 {joined}{suffix} 页（{count} 页）"),
+            Self::En => format!("Selected: Pages {joined}{suffix} ({count})"),
+        }
+    }
+
+    pub fn export_selected_meta(self, count: usize) -> String {
+        match self {
+            Self::Zh => format!("选定 {count} 页"),
+            Self::En if count == 1 => "1 selected page".into(),
+            Self::En => format!("{count} selected pages"),
+        }
+    }
+
     pub fn opening_file(self, name: &str) -> String {
         match self {
             Self::Zh => format!("正在打开 {name}…"),
@@ -208,10 +257,12 @@ impl Language {
         }
     }
 
-    pub fn export_images_folder(self, stem: &str, stamp: u128) -> String {
+    pub fn overwrite_export_folder(self, folder: &str) -> String {
         match self {
-            Self::Zh => format!("{stem}-图片-{stamp}"),
-            Self::En => format!("{stem}-images-{stamp}"),
+            Self::Zh => format!("文件夹“{folder}”已存在。是否继续导出并覆盖其中的同名图片？"),
+            Self::En => format!(
+                "Folder \"{folder}\" already exists. Continue and overwrite images with the same names?"
+            ),
         }
     }
 
@@ -226,13 +277,6 @@ impl Language {
         match self {
             Self::Zh => format!("{stem}-纯图.pdf"),
             Self::En => format!("{stem}-image-only.pdf"),
-        }
-    }
-
-    pub fn raster_page_filename(self, index: u32, extension: &str) -> String {
-        match self {
-            Self::Zh => format!("第{:04}页.{extension}", index + 1),
-            Self::En => format!("page-{:04}.{extension}", index + 1),
         }
     }
 }
@@ -301,5 +345,35 @@ mod tests {
         assert_eq!(Language::Zh.selected_pages(2), "已选 2 页");
         assert_eq!(Language::En.selected_pages(0), "0 selected");
         assert_eq!(Language::En.selected_pages(2), "2 selected");
+
+        assert_eq!(Language::Zh.export_selected_summary(&[]), "未选择页面");
+        assert_eq!(
+            Language::En.export_selected_summary(&[]),
+            "No pages selected"
+        );
+        assert_eq!(Language::Zh.export_selected_summary(&[2]), "已选：第 3 页");
+        assert_eq!(
+            Language::En.export_selected_summary(&[2]),
+            "Selected: Page 3"
+        );
+        assert_eq!(
+            Language::Zh.export_selected_summary(&[0, 2, 3, 4]),
+            "已选：第 1, 3–5 页（4 页）"
+        );
+        assert_eq!(
+            Language::En.export_selected_summary(&[0, 2, 3, 4]),
+            "Selected: Pages 1, 3–5 (4)"
+        );
+        assert_eq!(
+            Language::Zh.export_selected_summary(&[0, 2, 4, 6, 8, 10]),
+            "已选：第 1, 3, 5, 7… 页（6 页）"
+        );
+        assert_eq!(
+            Language::En.export_selected_summary(&[0, 2, 4, 6, 8, 10]),
+            "Selected: Pages 1, 3, 5, 7… (6)"
+        );
+        assert_eq!(Language::Zh.export_selected_meta(1), "选定 1 页");
+        assert_eq!(Language::En.export_selected_meta(1), "1 selected page");
+        assert_eq!(Language::En.export_selected_meta(3), "3 selected pages");
     }
 }

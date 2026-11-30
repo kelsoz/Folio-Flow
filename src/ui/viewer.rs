@@ -407,11 +407,29 @@ impl Viewer {
     }
 
     pub fn reading_position(&self) -> crate::reading::Position {
-        let page = self.page_at(self.scroll_y);
+        let probe = if self.presenting {
+            self.scroll_y
+        } else {
+            self.scroll_y + GAP.min(MARGIN) as f64
+        };
+        let page = self.page_at(probe);
+        self.reading_position_at(page, self.scroll_y)
+    }
+
+    /// Logical reading position: when a smooth jump is in flight, returns its
+    /// destination rather than an arbitrary mid-animation frame.
+    pub fn navigation_position(&self) -> crate::reading::Position {
+        if let Some(navigation) = &self.page_scroll {
+            self.reading_position_at(navigation.page, navigation.to.1)
+        } else {
+            self.reading_position()
+        }
+    }
+
+    fn reading_position_at(&self, page: u32, scroll_y: f64) -> crate::reading::Position {
         crate::reading::Position {
             page,
-            top: ((self.scroll_y - self.page_top(page) + GAP.min(MARGIN) as f64) / self.ppp())
-                as f32,
+            top: ((scroll_y - self.page_top(page) + GAP.min(MARGIN) as f64) / self.ppp()) as f32,
             zoom: self.zoom,
             fit: match self.fit {
                 Fit::Width => 0,
@@ -723,23 +741,32 @@ impl Viewer {
     }
 
     /// Moves forward or backward by one page (or one spread in double-page mode).
+    /// Animates smoothly in Reader single-page and double-page layouts.
     pub fn step_page(&mut self, direction: i32) {
         let count = self.page_count();
         if count == 0 || direction == 0 {
             return;
         }
-        self.page_scroll = None;
-        self.wheel = None;
         let stride = self.columns();
-        let current_row = self.current_page() / stride;
+        let base_page = self
+            .page_scroll
+            .as_ref()
+            .map_or_else(|| self.current_page(), |navigation| navigation.page);
+        let current_row = base_page / stride;
         let max_row = (count - 1) / stride;
         let next_row =
             (current_row as i64 + direction.signum() as i64).clamp(0, max_row as i64) as u32;
         if next_row == current_row && direction > 0 {
             return;
         }
+        let target = (next_row * stride).min(count - 1);
         self.heading = direction.signum() as f64;
-        self.go_to_page((next_row * stride).min(count - 1));
+        if self.presenting {
+            self.go_to_page(target);
+        } else {
+            let to = self.scroll_target(target, None);
+            self.start_page_scroll(target, to, std::time::Duration::from_millis(280));
+        }
     }
 
     pub fn present_page(&mut self, page: u32) {
@@ -760,38 +787,125 @@ impl Viewer {
         self.go_to_page(page);
     }
 
-    pub fn animate_to_page(&mut self, page: u32) {
-        if self.page_count() == 0 {
-            return;
+    /// Resolves a PDF internal link's vertical anchor into an effective top
+    /// offset. When aligning to the top of the page already shows the entire
+    /// page or places the anchor in the upper portion of the viewport, returns
+    /// `None` so the top of the page is not clipped off.
+    pub fn resolve_link_top(&self, page: u32, top: Option<f32>) -> Option<f32> {
+        let top = top?;
+        if self.page_count() == 0 || self.presenting {
+            return None;
         }
         let page = page.min(self.page_count() - 1);
-        if self
-            .page_scroll
-            .as_ref()
-            .is_some_and(|navigation| navigation.page == page)
-        {
-            return;
+        let size = self.size(page);
+        let ppp = self.ppp();
+        let top_gap = GAP.min(MARGIN) as f64;
+        let viewport_height = self.viewport.height as f64;
+        if viewport_height > 0.0 {
+            let page_height = size.height as f64 * ppp;
+            if page_height + top_gap <= viewport_height {
+                return None;
+            }
+            let anchor_y = top.clamp(0.0, size.height) as f64 * ppp;
+            if top_gap + anchor_y <= viewport_height * 0.35 {
+                return None;
+            }
         }
+        Some(top)
+    }
+
+    #[cfg(test)]
+    pub fn animate_to_page(&mut self, page: u32) {
+        self.animate_to(page, None);
+    }
+
+    pub fn animate_to(&mut self, page: u32, top: Option<f32>) -> bool {
+        if self.page_count() == 0 {
+            return false;
+        }
+        let page = page.min(self.page_count() - 1);
+        let to = self.scroll_target(page, top);
+        self.start_page_scroll(page, to, std::time::Duration::from_millis(420))
+    }
+
+    pub fn animate_to_start(&mut self) -> bool {
+        if self.page_count() == 0 {
+            return false;
+        }
+        self.start_page_scroll(
+            0,
+            (self.scroll_x, 0.0),
+            std::time::Duration::from_millis(420),
+        )
+    }
+
+    pub fn animate_to_end(&mut self) -> bool {
+        let Some(last) = self.page_count().checked_sub(1) else {
+            return false;
+        };
+        let to = (self.scroll_x, self.max_scroll().1);
+        self.start_page_scroll(last, to, std::time::Duration::from_millis(420))
+    }
+
+    fn scroll_target(&self, page: u32, top: Option<f32>) -> (f64, f64) {
+        let page = page.min(self.page_count().saturating_sub(1));
+        let mut x = self.scroll_x;
+        if self.double_page {
+            let centre = self.page_left(page) + self.size(page).width as f64 * self.ppp() / 2.0;
+            x = centre - self.viewport.width as f64 / 2.0;
+        }
+        let down = top.map_or(0.0, |top| top.clamp(0.0, self.size(page).height) as f64);
+        let y = if self.presenting {
+            (page / self.columns()) as f64 * (self.viewport.height as f64 + GAP as f64)
+                + down * self.ppp()
+        } else {
+            // Leave the gap above the page in view, so it reads as a page top.
+            self.page_top(page) + down * self.ppp() - GAP.min(MARGIN) as f64
+        };
+        let (max_x, max_y) = self.max_scroll();
+        (x.clamp(0.0, max_x), y.clamp(0.0, max_y))
+    }
+
+    fn start_page_scroll(
+        &mut self,
+        page: u32,
+        target: (f64, f64),
+        duration: std::time::Duration,
+    ) -> bool {
+        if self.page_count() == 0 {
+            return false;
+        }
+        let page = page.min(self.page_count() - 1);
+        let (max_x, max_y) = self.max_scroll();
+        let to = (target.0.clamp(0.0, max_x), target.1.clamp(0.0, max_y));
         let from = (self.scroll_x, self.scroll_y);
-        // Reuse direct navigation's clamping and double-page positioning.
-        self.go_to_page(page);
-        let to = (self.scroll_x, self.scroll_y);
-        if from == to {
-            return;
+        if self.page_scroll.as_ref().is_some_and(|navigation| {
+            navigation.page == page
+                && (navigation.to.0 - to.0).abs() < 0.5
+                && (navigation.to.1 - to.1).abs() < 0.5
+        }) {
+            return false;
         }
-        self.scroll_x = from.0;
-        self.scroll_y = from.1;
+        self.wheel = None;
+        if (from.0 - to.0).abs() < 0.5 && (from.1 - to.1).abs() < 0.5 {
+            self.page_scroll = None;
+            self.reading_page = Some(page);
+            self.scroll_x = to.0;
+            self.scroll_y = to.1;
+            return false;
+        }
         if from.1 != to.1 {
             self.heading = (to.1 - from.1).signum();
         }
         let mut progress = crate::motion::Tween::new(0.0);
-        progress.start(1.0, std::time::Duration::from_millis(420));
+        progress.start(1.0, duration);
         self.page_scroll = Some(PageScroll {
             from,
             to,
             page,
             progress,
         });
+        true
     }
 
     /// Brings a place on a page, `top` points down it, to the top of the
@@ -802,24 +916,14 @@ impl Viewer {
         }
 
         let page = page.min(self.page_count() - 1);
+        let (x, y) = self.scroll_target(page, top);
         self.reading_page = Some(page);
-        if self.double_page {
-            let centre = self.page_left(page) + self.size(page).width as f64 * self.ppp() / 2.0;
-            self.scroll_x = centre - self.viewport.width as f64 / 2.0;
-        }
-        let down = top.map_or(0.0, |top| top.clamp(0.0, self.size(page).height) as f64);
-
-        if self.presenting {
-            self.scroll_y = (page / self.columns()) as f64
-                * (self.viewport.height as f64 + GAP as f64)
-                + down * self.ppp();
-        } else {
-            // Leave the gap above the page in view, so it reads as a page top.
-            self.scroll_y = self.page_top(page) + down * self.ppp() - GAP.min(MARGIN) as f64;
-        }
+        self.scroll_x = x;
+        self.scroll_y = y;
         self.clamp();
     }
 
+    #[cfg(test)]
     pub fn go_to_start(&mut self) {
         self.page_scroll = None;
         self.reading_page = None;
@@ -827,6 +931,7 @@ impl Viewer {
         self.scroll_y = 0.0;
     }
 
+    #[cfg(test)]
     pub fn go_to_end(&mut self) {
         self.page_scroll = None;
         self.reading_page = self.page_count().checked_sub(1);
@@ -3604,6 +3709,36 @@ pub(crate) mod tests {
         let foot = on_screen(&viewer, 2, 0.0, LETTER.height);
 
         assert!((foot.y - GAP).abs() < 1.0, "{foot:?}");
+    }
+
+    #[test]
+    fn resolve_link_top_avoids_clipping_page_top_while_revealing_deep_anchors() {
+        // Landscape slide/manual page that fits completely in the viewport.
+        let mut landscape = Viewer::default();
+        landscape.set_viewport(Size::new(1000.0, 760.0));
+        landscape.set_document(Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                PageSize {
+                    width: 1133.86,
+                    height: 637.79,
+                };
+                5
+            ],
+            outline: Vec::new(),
+        }));
+        landscape.set_fit(Fit::Width);
+        assert_eq!(landscape.resolve_link_top(2, Some(117.28)), None);
+        assert_eq!(landscape.resolve_link_top(2, Some(400.0)), None);
+
+        // Tall portrait page: near-top heading keeps page top intact, deep anchor scrolls.
+        let mut portrait = viewer(5);
+        portrait.set_viewport(Size::new(1000.0, 760.0));
+        portrait.set_fit(Fit::Width);
+        assert_eq!(portrait.resolve_link_top(2, Some(52.0)), None);
+        assert_eq!(portrait.resolve_link_top(2, Some(420.0)), Some(420.0));
     }
 
     #[test]

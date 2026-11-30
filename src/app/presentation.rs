@@ -87,6 +87,7 @@ impl App {
         self.navigate(navigation::Request {
             destination,
             effect: navigation::Effect::Present,
+            record: false,
         });
         self.refresh_page_input();
         self.sync();
@@ -149,6 +150,7 @@ impl App {
         self.navigate(navigation::Request {
             destination: navigation::Destination::LoadedSlot { page, top: None },
             effect: navigation::Effect::Present,
+            record: false,
         });
         self.refresh_page_input();
         self.sync();
@@ -173,6 +175,7 @@ impl App {
                 self.navigate(navigation::Request {
                     destination: navigation::Destination::LoadedSlot { page: 0, top: None },
                     effect: navigation::Effect::Present,
+                    record: false,
                 });
                 Task::none()
             }
@@ -183,6 +186,7 @@ impl App {
                         top: None,
                     },
                     effect: navigation::Effect::Present,
+                    record: false,
                 });
                 Task::none()
             }

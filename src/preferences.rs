@@ -59,23 +59,91 @@ pub fn directory() -> Option<PathBuf> {
         .map(|root| root.join("Folio Flow"))
 }
 
-pub fn load_light() -> bool {
-    directory()
-        .map(|p| p.join("theme.txt"))
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .is_some_and(|value| value.trim() == "light")
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemeMode {
+    Light,
+    #[default]
+    Dark,
+    System,
 }
 
-pub fn save_light(light: bool) -> io::Result<()> {
+impl ThemeMode {
+    pub fn from_code(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "light" => Self::Light,
+            "system" => Self::System,
+            _ => Self::Dark,
+        }
+    }
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::System => "system",
+        }
+    }
+}
+
+pub fn load_theme() -> ThemeMode {
+    directory()
+        .map(|p| p.join("theme.txt"))
+        .and_then(|path| read_theme(&path))
+        .unwrap_or_default()
+}
+
+pub fn save_theme(mode: ThemeMode) -> io::Result<()> {
     let path = directory()
         .map(|p| p.join("theme.txt"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No user config directory"))?;
-    write_theme(&path, light)
+    write_theme(&path, mode)
 }
 
-fn write_theme(path: &std::path::Path, light: bool) -> io::Result<()> {
+fn read_theme(path: &std::path::Path) -> Option<ThemeMode> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|raw| ThemeMode::from_code(&raw))
+}
+
+fn write_theme(path: &std::path::Path, mode: ThemeMode) -> io::Result<()> {
     std::fs::create_dir_all(path.parent().unwrap())?;
-    std::fs::write(path, if light { "light\n" } else { "dark\n" })
+    std::fs::write(path, format!("{}\n", mode.code()))
+}
+
+/// Queries the current OS app theme (`Some(true)` for light, `Some(false)` for
+/// dark) without spawning threads or polling.
+pub fn system_is_light() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+        use windows::core::w;
+
+        let mut value: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: `value` is a valid stack u32 matching `size` and `RRF_RT_REG_DWORD`.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("AppsUseLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&mut value as *mut u32).cast::<c_void>()),
+                Some(&mut size),
+            )
+        };
+        if status.is_ok() {
+            Some(value != 0)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 pub fn load_remember() -> bool {
@@ -188,10 +256,14 @@ mod tests {
     fn theme_survives_reopening_and_can_be_replaced() {
         let root = std::env::temp_dir().join(format!("folio-theme-{}", std::process::id()));
         let path = root.join("theme.txt");
-        super::write_theme(&path, true).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "light");
-        super::write_theme(&path, false).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "dark");
+        super::write_theme(&path, super::ThemeMode::Light).unwrap();
+        assert_eq!(super::read_theme(&path), Some(super::ThemeMode::Light));
+        super::write_theme(&path, super::ThemeMode::System).unwrap();
+        assert_eq!(super::read_theme(&path), Some(super::ThemeMode::System));
+        super::write_theme(&path, super::ThemeMode::Dark).unwrap();
+        assert_eq!(super::read_theme(&path), Some(super::ThemeMode::Dark));
+        std::fs::write(&path, "unexpected\n").unwrap();
+        assert_eq!(super::read_theme(&path), Some(super::ThemeMode::Dark));
         std::fs::remove_dir_all(root).unwrap();
     }
 

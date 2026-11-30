@@ -25,7 +25,7 @@ use iced::{
 };
 
 use crate::app::ViewMode;
-use crate::app::{App, Find, Message, Tone};
+use crate::app::{App, Find, Message, Tone, ToolbarControl};
 use crate::graphics;
 use icon::Icon;
 use theme::Palette;
@@ -284,6 +284,25 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         layers = layers.push(chrome::view(app, size.width));
     }
 
+    if !app.presenting()
+        && app.view_mode == ViewMode::Reader
+        && app.viewer.document().is_some()
+        && (app.can_navigate_back() || app.can_navigate_forward())
+    {
+        layers = layers.push(
+            container(navigation_capsule(app))
+                .width(Fill)
+                .height(Fill)
+                .align_x(iced::Right)
+                .align_bottom(Fill)
+                .padding(Padding {
+                    right: theme::edge(size.width) + 12.0,
+                    bottom: theme::edge(size.width),
+                    ..Padding::ZERO
+                }),
+        );
+    }
+
     if app.more_open && !app.immersive {
         layers =
             layers.push(mouse_area(space().width(Fill).height(Fill)).on_press(Message::Escape));
@@ -368,10 +387,100 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for FrameMark {
     }
 }
 
-pub(crate) fn hint<'a>(palette: Palette, label: &'a str) -> Element<'a, Message> {
+pub(crate) fn hint<'a>(
+    palette: Palette,
+    label: impl iced::widget::text::IntoFragment<'a>,
+) -> Element<'a, Message> {
     container(text(label).size(theme::TEXT_SMALL))
         .padding([5, 9])
         .style(move |_| theme::popover(palette))
+        .into()
+}
+
+/// Adaptive bottom-right floating capsule for Back / Forward jump history.
+fn navigation_capsule(app: &App) -> Element<'_, Message> {
+    let palette = app.palette;
+    let lang = app.language;
+    let back_page = app.navigation_back_page();
+    let forward_page = app.navigation_forward_page();
+
+    let capsule = container(
+        row![
+            navigation_tool(
+                app,
+                ToolbarControl::NavBack,
+                Icon::ArrowLeft,
+                lang.navigate_back_hint(back_page),
+                back_page.is_some().then_some(Message::NavigateBack),
+            ),
+            navigation_tool(
+                app,
+                ToolbarControl::NavForward,
+                Icon::ArrowRight,
+                lang.navigate_forward_hint(forward_page),
+                forward_page.is_some().then_some(Message::NavigateForward),
+            ),
+        ]
+        .spacing(2)
+        .align_y(Center),
+    )
+    .padding([5, 6])
+    .style(move |_| theme::capsule(palette));
+
+    mouse_area(capsule)
+        .on_press(Message::DialogIgnore)
+        .interaction(mouse::Interaction::Idle)
+        .into()
+}
+
+fn navigation_tool<'a>(
+    app: &'a App,
+    control: ToolbarControl,
+    icon: Icon,
+    label: String,
+    message: Option<Message>,
+) -> Element<'a, Message> {
+    let palette = app.palette;
+    let enabled = message.is_some();
+    let hover = if enabled {
+        app.toolbar_hover(control)
+    } else {
+        0.0
+    };
+    let color = if enabled {
+        palette.text
+    } else {
+        Color {
+            a: 0.38,
+            ..palette.faint
+        }
+    };
+
+    let btn: Element<'a, Message> =
+        button(container(icon.view(16.0, color)).center(theme::CONTROL))
+            .padding(0)
+            .on_press_maybe(message)
+            .style(move |_, status| theme::ghost_button_motion(palette, status, false, hover))
+            .into();
+
+    let content: Element<'a, Message> = if enabled {
+        mouse_area(btn)
+            .on_enter(Message::ToolbarHover {
+                control,
+                hovered: true,
+            })
+            .on_exit(Message::ToolbarHover {
+                control,
+                hovered: false,
+            })
+            .into()
+    } else {
+        btn
+    };
+
+    tooltip(content, hint(palette, label), tooltip::Position::Top)
+        .gap(8)
+        .delay(Duration::from_millis(450))
         .into()
 }
 

@@ -22,6 +22,7 @@ use iced::{Element, Point, Rectangle, Size, Subscription, Task, Vector};
 use crate::engine::{self, DocInfo, Engine, JobKind, Target, print};
 use crate::i18n::Language;
 use crate::motion::{Motion, Tween};
+use crate::preferences::ThemeMode;
 use crate::trace;
 use crate::ui::order::{EditHistory, EditState, PageOrder};
 use crate::ui::theme::{self, Palette};
@@ -168,6 +169,8 @@ pub enum ToolbarControl {
     Minimize,
     Maximize,
     Close,
+    NavBack,
+    NavForward,
 }
 
 #[derive(Debug, Clone)]
@@ -231,6 +234,8 @@ pub enum Message {
     ShowTab(sidebar::Tab),
     ToggleOutline(usize),
     GoTo(u32),
+    NavigateBack,
+    NavigateForward,
     SidebarScrolled(scrollable::Viewport),
     PageInput(String),
     PageSubmit,
@@ -287,7 +292,8 @@ pub enum Message {
         serial: u64,
         target: Once<Result<Option<print::Target>, String>>,
     },
-    ToggleTheme,
+    SetTheme(ThemeMode),
+    SystemThemeChanged(iced::theme::Mode),
     SetLanguage(Language),
     ShowSettings,
     ShowAbout,
@@ -539,11 +545,14 @@ pub struct App {
     pub edits: EditHistory,
     /// Physical source order currently loaded in the viewer.
     pub(crate) viewer_order: PageOrder,
+    pub(super) navigation: navigation::History,
     pub organizer: organizer::State,
     pub sidebar: sidebar::State,
     sidebar_resize_origin: Option<Option<f32>>,
     reader_sidebar_open: bool,
     pub palette: Palette,
+    pub theme_mode: ThemeMode,
+    system_theme_light: Option<bool>,
     pub language: Language,
     pub motion: Motion,
     pub immersive: bool,
@@ -638,6 +647,19 @@ impl App {
             lang
         };
 
+        let theme_mode = if options.light {
+            ThemeMode::Light
+        } else if cfg!(test) {
+            ThemeMode::Dark
+        } else {
+            crate::preferences::load_theme()
+        };
+        let system_theme_light = if cfg!(test) {
+            None
+        } else {
+            crate::preferences::system_is_light()
+        };
+        let palette = resolve_palette(theme_mode, system_theme_light);
         let mut app = Self {
             engine,
             events,
@@ -649,15 +671,14 @@ impl App {
             order: PageOrder::default(),
             edits: EditHistory::default(),
             viewer_order: PageOrder::default(),
+            navigation: navigation::History::default(),
             organizer: organizer::State::default(),
             sidebar: sidebar::State::default(),
             sidebar_resize_origin: None,
             reader_sidebar_open: true,
-            palette: if options.light || crate::preferences::load_light() {
-                Palette::LIGHT
-            } else {
-                Palette::DARK
-            },
+            palette,
+            theme_mode,
+            system_theme_light,
             language,
             motion: Motion::default(),
             immersive: false,
@@ -765,8 +786,16 @@ impl App {
             .and_then(window::scale_factor)
             .map(Message::ScaleFactor);
         let maximized = maximized_state_task(app.window_state_revision);
+        let system_theme = if !cfg!(test) && app.theme_mode == ThemeMode::System {
+            iced::system::theme().map(Message::SystemThemeChanged)
+        } else {
+            Task::none()
+        };
 
-        (app, Task::batch([events, activations, scale, maximized]))
+        (
+            app,
+            Task::batch([events, activations, scale, maximized, system_theme]),
+        )
     }
 
     pub fn title(&self) -> String {
@@ -865,6 +894,10 @@ impl App {
             iced::event::listen_with(window_event),
         ];
 
+        if self.theme_mode == ThemeMode::System {
+            subscriptions.push(iced::system::theme_changes().map(Message::SystemThemeChanged));
+        }
+
         if self.presenting() {
             subscriptions.push(iced::event::listen_with(|event, _, _| match event {
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => {
@@ -925,7 +958,7 @@ impl App {
         }
         let Some(doc) = self.document() else { return };
         let path = doc.path.clone();
-        let position = self.viewer.reading_position();
+        let position = self.viewer.navigation_position();
         if let Some(record_path) = &self.reading_path {
             self.reading_store = crate::reading::Store::load(record_path);
         }
@@ -1073,28 +1106,27 @@ impl App {
 
     /// Goes where a link leads.
     fn follow(&mut self, target: Target) {
-        self.set_view(ViewMode::Reader);
         // What the press that clicked the link began to select.
         self.viewer.clear_selection();
 
         match target {
-            Target::Page { page, top } => self.navigate(navigation::Request {
-                destination: navigation::Destination::LoadedSlot { page, top },
-                effect: navigation::Effect::Immediate,
-            }),
-            Target::Uri(uri) => match web::Address::parse(&uri) {
-                Some(address) => {
-                    self.notify(self.language.opening_link(address.place()), Tone::Info);
-                    address.open();
-                }
-                None => self.notify(
-                    self.language.pick(
-                        "Folio Flow 仅支持打开网页和电子邮件链接。",
-                        "Folio Flow only supports opening web and email links.",
+            Target::Page { page, top } => self.jump(navigation::Destination::Link { page, top }),
+            Target::Uri(uri) => {
+                self.set_view(ViewMode::Reader);
+                match web::Address::parse(&uri) {
+                    Some(address) => {
+                        self.notify(self.language.opening_link(address.place()), Tone::Info);
+                        address.open();
+                    }
+                    None => self.notify(
+                        self.language.pick(
+                            "Folio Flow 仅支持打开网页和电子邮件链接。",
+                            "Folio Flow only supports opening web and email links.",
+                        ),
+                        Tone::Error,
                     ),
-                    Tone::Error,
-                ),
-            },
+                }
+            }
         }
     }
 
@@ -1235,6 +1267,7 @@ impl App {
         self.order = PageOrder::default();
         self.edits = EditHistory::default();
         self.viewer_order = PageOrder::default();
+        self.navigation.clear();
         self.page_input.clear();
         self.find = Find {
             id: self.find.id,
@@ -1507,6 +1540,7 @@ impl App {
             self.navigate(navigation::Request {
                 destination: navigation::Destination::LoadedSlot { page, top: None },
                 effect: navigation::Effect::Immediate,
+                record: false,
             });
         }
         if mode == ViewMode::Organizer
@@ -1922,6 +1956,7 @@ impl App {
                     self.navigate(navigation::Request {
                         destination: navigation::Destination::Source(source),
                         effect: navigation::Effect::Immediate,
+                        record: false,
                     });
                 } else {
                     self.organizer.select(source, modifiers, &self.order);
@@ -1960,19 +1995,7 @@ impl App {
                 );
             }
             Message::SidebarPageClicked { source } => {
-                if self.view_mode == ViewMode::Reader {
-                    self.view_transition = None;
-                    self.navigate(navigation::Request {
-                        destination: navigation::Destination::Source(source),
-                        effect: navigation::Effect::Smooth,
-                    });
-                } else {
-                    self.set_view(ViewMode::Reader);
-                    self.navigate(navigation::Request {
-                        destination: navigation::Destination::Source(source),
-                        effect: navigation::Effect::Immediate,
-                    });
-                }
+                self.jump(navigation::Destination::Source(source));
             }
             Message::SidebarPageDrag {
                 source,
@@ -2127,11 +2150,25 @@ impl App {
                 self.sidebar.toggle(doc.as_deref(), index);
             }
             Message::GoTo(page) => {
-                self.set_view(ViewMode::Reader);
-                self.navigate(navigation::Request {
-                    destination: navigation::Destination::LoadedSlot { page, top: None },
-                    effect: navigation::Effect::Immediate,
-                });
+                self.jump(navigation::Destination::LoadedSlot { page, top: None });
+            }
+            Message::NavigateBack => {
+                if self.dialog.is_none()
+                    && !self.presenting()
+                    && self.view_mode == ViewMode::Reader
+                    && self.document().is_some()
+                {
+                    self.navigate_back();
+                }
+            }
+            Message::NavigateForward => {
+                if self.dialog.is_none()
+                    && !self.presenting()
+                    && self.view_mode == ViewMode::Reader
+                    && self.document().is_some()
+                {
+                    self.navigate_forward();
+                }
             }
             Message::SidebarScrolled(viewport) => {
                 if !self.sidebar.scrolling() {
@@ -2144,13 +2181,9 @@ impl App {
             }
             Message::PageSubmit => {
                 if let Ok(page) = self.page_input.parse::<u32>() {
-                    self.set_view(ViewMode::Reader);
-                    self.navigate(navigation::Request {
-                        destination: navigation::Destination::LoadedSlot {
-                            page: page.saturating_sub(1),
-                            top: None,
-                        },
-                        effect: navigation::Effect::Immediate,
+                    self.jump(navigation::Destination::LoadedSlot {
+                        page: page.saturating_sub(1),
+                        top: None,
                     });
                 }
                 self.refresh_page_input();
@@ -2549,21 +2582,49 @@ impl App {
                 }
                 _ => {}
             },
-            Message::ToggleTheme => {
-                self.palette = if self.palette.is_dark {
-                    Palette::LIGHT
-                } else {
-                    Palette::DARK
-                };
-                if let Err(error) = crate::preferences::save_light(!self.palette.is_dark) {
+            Message::SetTheme(mode) => {
+                if self.theme_mode == mode {
+                    return Task::none();
+                }
+                self.theme_mode = mode;
+                if mode == ThemeMode::System && !cfg!(test) {
+                    self.system_theme_light =
+                        crate::preferences::system_is_light().or(self.system_theme_light);
+                }
+                self.palette = resolve_palette(self.theme_mode, self.system_theme_light);
+                if !cfg!(test)
+                    && let Err(error) = crate::preferences::save_theme(mode)
+                {
                     self.notify(
                         self.language.save_theme_error(&error.to_string()),
                         Tone::Error,
                     );
                 }
-                return native_window::shape_window_task(native_window::window_border_color(
+                let border = native_window::shape_window_task(native_window::window_border_color(
                     self.palette,
                 ));
+                let query = if mode == ThemeMode::System && !cfg!(test) {
+                    iced::system::theme().map(Message::SystemThemeChanged)
+                } else {
+                    Task::none()
+                };
+                return Task::batch([border, query]);
+            }
+            Message::SystemThemeChanged(mode) => {
+                match mode {
+                    iced::theme::Mode::Light => self.system_theme_light = Some(true),
+                    iced::theme::Mode::Dark => self.system_theme_light = Some(false),
+                    iced::theme::Mode::None => {}
+                }
+                if self.theme_mode == ThemeMode::System {
+                    let next = resolve_palette(self.theme_mode, self.system_theme_light);
+                    if next != self.palette {
+                        self.palette = next;
+                        return native_window::shape_window_task(
+                            native_window::window_border_color(self.palette),
+                        );
+                    }
+                }
             }
             Message::SetLanguage(language) => {
                 if self.language != language {
@@ -2838,6 +2899,7 @@ impl App {
                 self.order.reset(self.viewer.page_count());
                 self.edits.reset(self.viewer.page_count());
                 self.viewer_order.reset(self.viewer.page_count());
+                self.navigation.clear();
                 self.pending_edit = None;
                 self.pending_job = None;
                 self.pending_print = None;
@@ -3240,6 +3302,7 @@ impl App {
                             top: None,
                         },
                         effect: navigation::Effect::Immediate,
+                        record: false,
                     });
                 }
             }
@@ -3281,6 +3344,7 @@ impl App {
         self.viewer.update_document_info(info.clone());
         self.sync_instance_documents();
         self.sidebar.update_document(&info);
+        self.navigation.remap_after_save(&self.viewer_order);
         self.order.reset(self.viewer.page_count());
         self.edits.reset(self.viewer.page_count());
         self.viewer_order.reset(self.viewer.page_count());
@@ -3418,6 +3482,20 @@ impl App {
             Key::Character("0") if command => return self.handle(Message::ZoomReset),
             Key::Character("1") if command => self.viewer.set_fit(Fit::Width),
             Key::Character("2") if command => self.viewer.set_fit(Fit::Page),
+            Key::Named(Named::ArrowLeft) if modifiers.alt() && !command && !modifiers.shift() => {
+                return self.handle(Message::NavigateBack);
+            }
+            Key::Named(Named::ArrowRight) if modifiers.alt() && !command && !modifiers.shift() => {
+                return self.handle(Message::NavigateForward);
+            }
+            #[cfg(target_os = "macos")]
+            Key::Character("[") if command && !modifiers.alt() && !modifiers.shift() => {
+                return self.handle(Message::NavigateBack);
+            }
+            #[cfg(target_os = "macos")]
+            Key::Character("]") if command && !modifiers.alt() && !modifiers.shift() => {
+                return self.handle(Message::NavigateForward);
+            }
             Key::Named(Named::ArrowDown) => self.viewer.step_page(1),
             Key::Named(Named::ArrowUp) => self.viewer.step_page(-1),
             Key::Named(Named::ArrowRight) => self.viewer.scroll_by(56.0, 0.0),
@@ -3426,8 +3504,8 @@ impl App {
             Key::Named(Named::PageUp) => self.viewer.scroll_by_viewport(-1.0),
             Key::Named(Named::Space) if modifiers.shift() => self.viewer.scroll_by_viewport(-1.0),
             Key::Named(Named::Space) => self.viewer.scroll_by_viewport(1.0),
-            Key::Named(Named::Home) => self.viewer.go_to_start(),
-            Key::Named(Named::End) => self.viewer.go_to_end(),
+            Key::Named(Named::Home) => self.jump(navigation::Destination::Edge { end: false }),
+            Key::Named(Named::End) => self.jump(navigation::Destination::Edge { end: true }),
             _ => {}
         }
 
@@ -3501,6 +3579,7 @@ impl App {
                     self.navigate(navigation::Request {
                         destination: navigation::Destination::Source(source),
                         effect: navigation::Effect::Immediate,
+                        record: false,
                     });
                 }
             }
@@ -3509,6 +3588,15 @@ impl App {
 
         Task::none()
     }
+}
+
+fn resolve_palette(mode: ThemeMode, system_light: Option<bool>) -> Palette {
+    let light = match mode {
+        ThemeMode::Light => true,
+        ThemeMode::Dark => false,
+        ThemeMode::System => system_light.unwrap_or(false),
+    };
+    if light { Palette::LIGHT } else { Palette::DARK }
 }
 
 fn step_match(modifiers: &keyboard::Modifiers) -> i8 {
@@ -3666,7 +3754,7 @@ fn maximized_state_task(revision: u64) -> Task<Message> {
 /// for each step of dragging the window, which made the drag stutter.
 fn window_event(
     event: iced::Event,
-    _status: iced::event::Status,
+    status: iced::event::Status,
     _window: window::Id,
 ) -> Option<Message> {
     match event {
@@ -3681,6 +3769,16 @@ fn window_event(
         }
         iced::Event::Window(window::Event::Rescaled(scale_factor)) => {
             Some(Message::ScaleFactor(scale_factor))
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Back))
+            if status == iced::event::Status::Ignored =>
+        {
+            Some(Message::NavigateBack)
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Forward))
+            if status == iced::event::Status::Ignored =>
+        {
+            Some(Message::NavigateForward)
         }
         _ => None,
     }
@@ -3818,6 +3916,14 @@ mod tests {
 
             std::thread::sleep(Duration::from_millis(2));
             let _ = app.update(Message::Engine);
+        }
+    }
+
+    fn settle_scroll(app: &mut App) {
+        if app.viewer.scrolling() {
+            let _ = app.update(Message::Animate(
+                Instant::now() + Duration::from_millis(500),
+            ));
         }
     }
 
@@ -4066,6 +4172,7 @@ mod tests {
         app.navigate(navigation::Request {
             destination: navigation::Destination::Source(3),
             effect: navigation::Effect::Smooth,
+            record: false,
         });
         assert_eq!(app.current_page(), 0);
         assert!(app.viewer.scrolling());
@@ -4082,6 +4189,7 @@ mod tests {
                 top: Some(180.0),
             },
             effect: navigation::Effect::Immediate,
+            record: false,
         });
         assert_eq!(app.current_page(), 4);
         assert!((app.viewer.reading_position().top - 180.0).abs() < 0.01);
@@ -4089,6 +4197,7 @@ mod tests {
         app.navigate(navigation::Request {
             destination: navigation::Destination::Source(99),
             effect: navigation::Effect::Immediate,
+            record: false,
         });
         assert_eq!(app.current_page(), 4);
         assert_eq!(app.current_source(), 3);
@@ -5354,6 +5463,8 @@ mod tests {
             app.document().is_some() && app.viewer.is_complete()
         });
         let _ = app.update(Message::GoTo(1));
+        assert!(app.viewer.scrolling());
+        settle_scroll(&mut app);
         assert_eq!(app.viewer_source(1), 1);
 
         let before_delete = app.document().unwrap().id;
@@ -6324,21 +6435,34 @@ mod tests {
 
         settle(&mut app, |app| app.document().is_some());
 
-        // The second paragraph of the first page is a link to a place 52pt
-        // down the second.
+        // The second paragraph of the first page is a link to a heading 52pt
+        // down the second. Because 52pt is already in the upper portion of the
+        // viewport, the jump keeps the page top intact instead of clipping it.
         let link = |app: &App| on_screen(&app.viewer, 0, 100.0, 188.0);
 
         settle(&mut app, |app| app.viewer.link_at(link(app)).is_some());
 
         let at = link(&app);
         let _ = app.update(Message::Viewer(Interaction::Clicked { at }));
+        assert!(app.viewer.scrolling());
+        settle_scroll(&mut app);
 
         assert_eq!(app.viewer.current_page(), 1);
         assert_eq!(app.page_input, "2");
 
+        let page_top = on_screen(&app.viewer, 1, 0.0, 0.0);
         let place = on_screen(&app.viewer, 1, 0.0, 52.0);
+        assert!(page_top.y > 0.0 && page_top.y < 30.0, "{page_top:?}");
+        assert!(place.y > page_top.y && place.y < 260.0, "{place:?}");
 
-        assert!(place.y > 0.0 && place.y < 30.0, "{place:?}");
+        // A deep anchor further down a tall page still scrolls directly to it.
+        app.follow(Target::Page {
+            page: 1,
+            top: Some(500.0),
+        });
+        settle_scroll(&mut app);
+        let deep = on_screen(&app.viewer, 1, 0.0, 500.0);
+        assert!(deep.y > 0.0 && deep.y < 30.0, "{deep:?}");
 
         app.viewer.select_all();
         assert!(app.viewer.selection().is_some());
@@ -6481,14 +6605,26 @@ mod tests {
             }));
         };
 
-        // Single-page layout steps page by page.
+        // Single-page layout steps page by page with smooth scroll animation.
         assert_eq!(app.current_page(), 0);
         press(&mut app, Named::ArrowDown);
+        assert!(app.viewer.scrolling());
+        settle_scroll(&mut app);
         assert_eq!(app.current_page(), 1);
         assert_eq!(app.page_input, "2");
+        // Rapid consecutive ArrowDown presses retarget across multiple pages mid-flight.
         press(&mut app, Named::ArrowDown);
+        assert!(app.viewer.scrolling());
+        press(&mut app, Named::ArrowDown);
+        assert!(app.viewer.scrolling());
+        settle_scroll(&mut app);
+        assert_eq!(app.current_page(), 3);
+        press(&mut app, Named::ArrowUp);
+        assert!(app.viewer.scrolling());
+        settle_scroll(&mut app);
         assert_eq!(app.current_page(), 2);
         press(&mut app, Named::ArrowUp);
+        settle_scroll(&mut app);
         assert_eq!(app.current_page(), 1);
         assert_eq!(app.page_input, "2");
 
@@ -6497,21 +6633,44 @@ mod tests {
         app.viewer.scroll_by(0.0, 120.0);
         let bottom_y = app.viewer.page_rect(4).y;
         press(&mut app, Named::ArrowDown);
+        assert!(!app.viewer.scrolling());
         assert_eq!(app.current_page(), 4);
         assert_eq!(app.viewer.page_rect(4).y, bottom_y);
 
-        // Double-page layout steps spread by spread: [0,1] -> [2,3] -> [4].
+        // Double-page layout steps spread by spread with smooth scroll animation: [0,1] -> [2,3] -> [4].
         app.viewer.set_double_page(true);
         app.viewer.go_to_page(1);
         assert_eq!(app.current_page(), 1);
         press(&mut app, Named::ArrowDown);
+        assert!(app.viewer.scrolling());
+        settle_scroll(&mut app);
         assert_eq!(app.current_page(), 2);
         press(&mut app, Named::ArrowDown);
+        assert!(app.viewer.scrolling());
+        settle_scroll(&mut app);
         assert_eq!(app.current_page(), 4);
         press(&mut app, Named::ArrowUp);
+        assert!(app.viewer.scrolling());
+        settle_scroll(&mut app);
         assert_eq!(app.current_page(), 2);
         press(&mut app, Named::ArrowUp);
+        assert!(app.viewer.scrolling());
+        settle_scroll(&mut app);
         assert_eq!(app.current_page(), 0);
+
+        // Organizer keeps its own grid focus navigation without starting Reader scroll animation.
+        app.set_view(ViewMode::Organizer);
+        press(&mut app, Named::ArrowDown);
+        assert!(!app.viewer.scrolling());
+
+        // Presentation keeps its own immediate page stepping without Reader scroll animation.
+        app.set_view(ViewMode::Reader);
+        let _ = app.start_presentation(false);
+        assert!(!app.viewer.scrolling());
+        press(&mut app, Named::ArrowDown);
+        assert!(!app.viewer.scrolling());
+        assert_eq!(app.current_page(), 1);
+        let _ = app.stop_presentation();
     }
 
     #[test]
@@ -6653,5 +6812,198 @@ mod tests {
         let _ = app.update(Message::LeaveChoice(LeaveChoice::Discard));
         assert!(app.document().is_none());
         assert!(!app.edits.dirty());
+    }
+
+    #[test]
+    fn internal_link_jump_supports_back_forward_shortcuts_and_capsule() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            ..Options::default()
+        });
+        settle(&mut app, |app| app.document().is_some());
+
+        assert!(!app.can_navigate_back());
+        assert!(!app.can_navigate_forward());
+
+        // Start part-way down page 1, then follow an internal link to page 2.
+        app.viewer.go_to(0, Some(90.0));
+        let origin = app.viewer.reading_position();
+        app.follow(Target::Page {
+            page: 1,
+            top: Some(52.0),
+        });
+        assert!(app.viewer.scrolling());
+        settle_scroll(&mut app);
+        let jumped = app.viewer.reading_position();
+        assert_eq!(jumped.page, 1);
+        assert!(app.can_navigate_back());
+        assert_eq!(app.navigation_back_page(), Some(0));
+        assert!(!app.can_navigate_forward());
+
+        // Mouse side buttons map to NavigateBack / NavigateForward.
+        let back_mouse = window_event(
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Back)),
+            iced::event::Status::Ignored,
+            window::Id::unique(),
+        );
+        assert!(matches!(back_mouse, Some(Message::NavigateBack)));
+        let fwd_mouse = window_event(
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Forward,
+            )),
+            iced::event::Status::Ignored,
+            window::Id::unique(),
+        );
+        assert!(matches!(fwd_mouse, Some(Message::NavigateForward)));
+
+        // Bottom-right capsule: clicking enabled Back button emits NavigateBack,
+        // and clicking disabled Forward button does not leak to Viewer.
+        {
+            let size = Size::new(1360.0, 870.0);
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings {
+                    default_font: ui::font(),
+                    ..iced::Settings::default()
+                },
+                size,
+                app.view(),
+            );
+            // Capsule sits at right: edge(20) + 12 = 32, bottom: 20, width: 74, height: 40.
+            // Back button center: x = 1360 - 32 - 74 + 6 + 15 = 1275, y = 870 - 20 - 20 = 830.
+            // Forward button center: x = 1275 + 32 = 1307, y = 830.
+            let press =
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left));
+            let release = iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            ));
+            ui.point_at(Point::new(1307.0, 830.0));
+            ui.simulate([press.clone(), release.clone()]);
+            ui.point_at(Point::new(1275.0, 830.0));
+            ui.simulate([press, release]);
+            let messages: Vec<_> = ui.into_messages().collect();
+            assert!(
+                messages
+                    .iter()
+                    .any(|message| matches!(message, Message::NavigateBack)),
+                "expected NavigateBack from bottom-right capsule"
+            );
+            assert!(
+                !messages
+                    .iter()
+                    .any(|message| matches!(message, Message::Viewer(_))),
+                "disabled Forward button click should not leak to Viewer"
+            );
+        }
+
+        // Alt+Left goes back smoothly to the exact origin page & offset.
+        let _ = app.update(Message::Key(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::ArrowLeft),
+            modified_key: Key::Named(Named::ArrowLeft),
+            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::ArrowLeft),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::ALT,
+            text: None,
+            repeat: false,
+        }));
+        assert!(app.viewer.scrolling());
+        settle_scroll(&mut app);
+        let returned = app.viewer.reading_position();
+        assert_eq!(returned.page, origin.page);
+        assert!((returned.top - origin.top).abs() < 2.0);
+        assert!(!app.can_navigate_back());
+        assert!(app.can_navigate_forward());
+        assert_eq!(app.navigation_forward_page(), Some(1));
+
+        // Ignored in Organizer mode.
+        app.set_view(ViewMode::Organizer);
+        let _ = app.update(Message::NavigateForward);
+        assert!(app.can_navigate_forward());
+
+        // Works again in Reader mode (and in immersive mode) with smooth scroll animation.
+        app.set_view(ViewMode::Reader);
+        app.immersive = true;
+        let _ = app.update(Message::Key(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::ArrowRight),
+            modified_key: Key::Named(Named::ArrowRight),
+            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::ArrowRight),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::ALT,
+            text: None,
+            repeat: false,
+        }));
+        assert!(app.viewer.scrolling());
+        settle_scroll(&mut app);
+        let forward = app.viewer.reading_position();
+        assert_eq!(forward.page, jumped.page);
+        assert!((forward.top - jumped.top).abs() < 2.0);
+        assert!(app.can_navigate_back());
+        assert!(!app.can_navigate_forward());
+
+        // Closing the document clears navigation history.
+        let _ = app.update(Message::CloseDocument);
+        assert!(!app.can_navigate_back());
+        assert!(!app.can_navigate_forward());
+    }
+
+    #[test]
+    fn system_theme_option_follows_os_changes_only_when_selected() {
+        let (mut app, _) = App::boot(Options::default());
+        assert_eq!(app.theme_mode, ThemeMode::Dark);
+        assert!(app.palette.is_dark);
+
+        // Open Settings and verify "系统" button emits SetTheme(ThemeMode::System).
+        let _ = app.update(Message::ShowSettings);
+        app.dialog_motion = Tween::new(1.0);
+        {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings {
+                    default_font: ui::font(),
+                    ..iced::Settings::default()
+                },
+                Size::new(1000.0, 760.0),
+                app.view(),
+            );
+            assert!(ui.find("浅色").is_ok());
+            assert!(ui.find("深色").is_ok());
+            ui.click("系统").unwrap();
+            let messages: Vec<_> = ui.into_messages().collect();
+            assert!(
+                messages
+                    .iter()
+                    .any(|message| matches!(message, Message::SetTheme(ThemeMode::System)))
+            );
+        }
+
+        // Switching to System tracks OS theme changes in both directions.
+        let _ = app.update(Message::SetTheme(ThemeMode::System));
+        assert_eq!(app.theme_mode, ThemeMode::System);
+        let _ = app.update(Message::SystemThemeChanged(iced::theme::Mode::Light));
+        assert!(!app.palette.is_dark);
+        let _ = app.update(Message::SystemThemeChanged(iced::theme::Mode::Dark));
+        assert!(app.palette.is_dark);
+
+        // Pinning to Light ignores subsequent OS Dark events, then re-selecting System picks up Dark.
+        let _ = app.update(Message::SetTheme(ThemeMode::Light));
+        assert!(!app.palette.is_dark);
+        let _ = app.update(Message::SystemThemeChanged(iced::theme::Mode::Dark));
+        assert!(!app.palette.is_dark);
+        let _ = app.update(Message::SetTheme(ThemeMode::System));
+        assert!(app.palette.is_dark);
+
+        // English settings also render the System option.
+        let _ = app.update(Message::SetLanguage(Language::En));
+        {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings {
+                    default_font: ui::font(),
+                    ..iced::Settings::default()
+                },
+                Size::new(1000.0, 760.0),
+                app.view(),
+            );
+            assert!(ui.find("Light").is_ok());
+            assert!(ui.find("Dark").is_ok());
+            assert!(ui.find("System").is_ok());
+        }
     }
 }

@@ -47,6 +47,8 @@ icons! {
     Settings => "settings",
     ChevronRight => "chevron-right",
     ChevronDown => "chevron-down",
+    ArrowLeft => "arrow-left",
+    ArrowRight => "arrow-right",
     FitWidth => "move-horizontal",
     FitPage => "move-vertical",
     Document => "file-text",

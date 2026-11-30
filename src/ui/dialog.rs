@@ -246,30 +246,26 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
     let mut content = column![title(header, p)].spacing(20).width(Fill);
     match state.kind {
         Kind::Settings => {
+            use crate::preferences::ThemeMode;
+            let theme_choice = |label: &'static str, mode: ThemeMode| {
+                let active = app.theme_mode == mode;
+                choice(
+                    label,
+                    active,
+                    true,
+                    if active {
+                        Message::DialogIgnore
+                    } else {
+                        Message::SetTheme(mode)
+                    },
+                    p,
+                )
+            };
             let theme_options = segment(
                 vec![
-                    choice(
-                        lang.pick("浅色", "Light"),
-                        !p.is_dark,
-                        true,
-                        if p.is_dark {
-                            Message::ToggleTheme
-                        } else {
-                            Message::DialogIgnore
-                        },
-                        p,
-                    ),
-                    choice(
-                        lang.pick("深色", "Dark"),
-                        p.is_dark,
-                        true,
-                        if p.is_dark {
-                            Message::DialogIgnore
-                        } else {
-                            Message::ToggleTheme
-                        },
-                        p,
-                    ),
+                    theme_choice(lang.pick("浅色", "Light"), ThemeMode::Light),
+                    theme_choice(lang.pick("深色", "Dark"), ThemeMode::Dark),
+                    theme_choice(lang.pick("系统", "System"), ThemeMode::System),
                 ],
                 p,
             );
@@ -306,7 +302,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                     row![
                         text(lang.pick("外观", "Appearance")).size(13),
                         space().width(Fill),
-                        container(theme_options).width(160)
+                        container(theme_options).width(216)
                     ]
                     .align_y(Center),
                 )

@@ -279,6 +279,34 @@ impl Language {
             Self::En => format!("{stem}-image-only.pdf"),
         }
     }
+
+    pub fn navigate_back_hint(self, page: Option<u32>) -> String {
+        let key = if cfg!(target_os = "macos") {
+            "⌘["
+        } else {
+            "Alt+←"
+        };
+        match (self, page) {
+            (Self::Zh, Some(page)) => format!("返回第 {} 页  {key}", page + 1),
+            (Self::Zh, None) => format!("返回  {key}"),
+            (Self::En, Some(page)) => format!("Back to page {}  {key}", page + 1),
+            (Self::En, None) => format!("Back  {key}"),
+        }
+    }
+
+    pub fn navigate_forward_hint(self, page: Option<u32>) -> String {
+        let key = if cfg!(target_os = "macos") {
+            "⌘]"
+        } else {
+            "Alt+→"
+        };
+        match (self, page) {
+            (Self::Zh, Some(page)) => format!("前进至第 {} 页  {key}", page + 1),
+            (Self::Zh, None) => format!("前进  {key}"),
+            (Self::En, Some(page)) => format!("Forward to page {}  {key}", page + 1),
+            (Self::En, None) => format!("Forward  {key}"),
+        }
+    }
 }
 
 /// Returns the active language for worker/background modules that do not hold `App`.

@@ -24,5 +24,19 @@ fetch() {
     rm -rf "$tmp"
 }
 
-fetch pdfium-win-x64 x86_64-pc-windows-msvc bin/pdfium.dll
-fetch pdfium-linux-x64 x86_64-unknown-linux-gnu lib/libpdfium.so
+case "${1:-default}" in
+    macos)
+        fetch pdfium-mac-x64 x86_64-apple-darwin lib/libpdfium.dylib
+        fetch pdfium-mac-arm64 aarch64-apple-darwin lib/libpdfium.dylib
+        ;;
+    all)
+        fetch pdfium-win-x64 x86_64-pc-windows-msvc bin/pdfium.dll
+        fetch pdfium-linux-x64 x86_64-unknown-linux-gnu lib/libpdfium.so
+        fetch pdfium-mac-x64 x86_64-apple-darwin lib/libpdfium.dylib
+        fetch pdfium-mac-arm64 aarch64-apple-darwin lib/libpdfium.dylib
+        ;;
+    *)
+        fetch pdfium-win-x64 x86_64-pc-windows-msvc bin/pdfium.dll
+        fetch pdfium-linux-x64 x86_64-unknown-linux-gnu lib/libpdfium.so
+        ;;
+esac

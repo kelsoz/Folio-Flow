@@ -68,6 +68,7 @@ $MAKENSIS -V2 -INPUTCHARSET UTF8 \
     -DVERSION="$VERSION" \
     -DDIST="$OUT" \
     -DICON="$ROOT/assets/icon/folio.ico" \
+    -DPDF_ICON="$ROOT/assets/icon/pdf-doc.ico" \
     -DOUTFILE="$SETUP" \
     ${PUBLISHER:+"-DPUBLISHER=$PUBLISHER"} \
     "$ROOT/installer/folio.nsi"

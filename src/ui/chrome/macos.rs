@@ -1,66 +1,69 @@
 //! macOS Preview-inspired top chrome layout.
 //!
-//! Left: native traffic-light zone + sidebar toggle (anchored over the docked
-//! full-height sidebar when open, staying fixed at top-left when collapsed).
+//! Left: native traffic-light zone + outline/sidebar controls anchored cleanly
+//! inside the top of the floating inset sidebar card when open, and staying
+//! aligned at top-left when collapsed.
 //! Middle-left: two-line document title and page-count subtitle hugging the
-//! sidebar's right edge.
+//! sidebar card's right edge.
 //! Right: two right-aligned full-pill floating toolbars (reading/edit tools +
 //! document actions/settings).
 
-use iced::widget::{column, container, row, scrollable, space, text};
+use std::time::Duration;
+
+use iced::widget::{button, column, container, row, scrollable, space, text, tooltip};
 use iced::{Center, Element, Fill, Length, Padding};
 
-use crate::app::{App, Message, ToolbarControl};
+use crate::app::{App, Message};
 use crate::ui::icon::Icon;
 use crate::ui::theme::{self, Palette};
 
 use super::{
-    CAPSULE_PADDING_X, CAPSULE_PADDING_Y, action_tools, capsule, capsule_scroller, drag_area,
-    drag_space, read_tools, read_tools_content_width, tool,
+    CAPSULE_PADDING_X, action_tools, capsule, capsule_scroller, drag_area, drag_space, read_tools,
+    read_tools_content_width,
 };
 
-const COLLAPSED_LEFT_WIDTH: f32 = 122.0;
-const TRAFFIC_LIGHTS_WIDTH: f32 = 76.0;
+const COLLAPSED_LEFT_WIDTH: f32 = 114.0;
+const TRAFFIC_LIGHTS_WIDTH: f32 = 62.0;
 const CAPSULE_GAP: f32 = 8.0;
-const MIN_TITLE_WIDTH: f32 = 160.0;
+const MIN_TITLE_WIDTH: f32 = 156.0;
 const MAC_ACTION_WIDTH: f32 = 184.0;
+const MAC_CAPSULE_PADDING_Y: f32 = 5.0;
 
 pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
-    let top_edge = theme::EDGE;
-    let bar_height = theme::MAC_TITLEBAR_HEIGHT;
-    let capsule_height = theme::MAC_CHROME_HEIGHT;
-    let right_edge = theme::MAC_EDGE;
+    let layout = app.top_chrome_layout_at(width);
+    let edge = layout.top_edge;
+    let bar_height = layout.chrome_box_height();
+    let capsule_height = layout.primary_height;
 
     let sidebar_progress = app.motion.sidebar.value.clamp(0.0, 1.0);
     let sidebar_width = theme::effective_sidebar_width(width, app.sidebar.width);
     let left_width =
         COLLAPSED_LEFT_WIDTH + (sidebar_width - COLLAPSED_LEFT_WIDTH) * sidebar_progress;
 
-    let sidebar_toggle = tool(
-        app,
-        ToolbarControl::Sidebar,
+    let sidebar_toggle = header_icon_button(
+        palette,
         Icon::Sidebar,
         lang.pick("侧栏  ⌘B", "Sidebar  ⌘B"),
         Some(Message::ToggleSidebar),
-        app.sidebar.open,
+        false,
     );
 
-    let left_cluster = container(
-        row![traffic_lights(palette), space().width(Fill), sidebar_toggle]
-            .align_y(Center)
-            .width(Fill),
-    )
-    .width(left_width)
-    .height(capsule_height)
-    .padding(Padding {
-        top: 0.0,
-        right: 12.0,
-        bottom: 0.0,
-        left: 14.0,
-    })
-    .align_y(Center);
+    let left_controls = row![traffic_lights(palette), space().width(Fill), sidebar_toggle]
+        .align_y(Center)
+        .width(Fill);
+
+    let left_cluster = container(left_controls)
+        .width(left_width)
+        .height(capsule_height)
+        .padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 0.0,
+            left: 10.0,
+        })
+        .align_y(Center);
 
     let title_block = container(document_header(app))
         .width(Fill)
@@ -69,15 +72,21 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
             top: 0.0,
             right: 12.0,
             bottom: 0.0,
-            left: 16.0,
+            left: theme::MAC_SIDEBAR_GAP + 6.0,
         })
         .align_y(Center)
         .clip(true);
 
     let ideal_read_width = read_tools_content_width(app, false, false) + CAPSULE_PADDING_X * 2.0;
-    let max_read_width =
-        (width - left_width - MIN_TITLE_WIDTH - MAC_ACTION_WIDTH - CAPSULE_GAP - right_edge - 24.0)
-            .max(120.0);
+    let max_read_width = (width
+        - edge
+        - left_width
+        - MIN_TITLE_WIDTH
+        - MAC_ACTION_WIDTH
+        - CAPSULE_GAP
+        - edge
+        - 24.0)
+        .max(120.0);
 
     let read_capsule: Element<'_, Message> = if ideal_read_width <= max_read_width {
         capsule(
@@ -87,7 +96,7 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
             palette,
         )
     } else {
-        let inner_height = (capsule_height - CAPSULE_PADDING_Y * 2.0).max(1.0);
+        let inner_height = (capsule_height - MAC_CAPSULE_PADDING_Y * 2.0).max(1.0);
         let tools = container(read_tools(app, false, false))
             .width((max_read_width - CAPSULE_PADDING_X * 2.0).max(1.0))
             .height(inner_height)
@@ -117,7 +126,7 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
     .height(capsule_height)
     .padding(Padding {
         top: 0.0,
-        right: right_edge,
+        right: edge,
         bottom: 0.0,
         left: 0.0,
     })
@@ -125,6 +134,7 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
 
     let bar = container(
         row![
+            space().width(edge),
             left_cluster,
             title_block,
             drag_space(Length::Fixed(8.0), capsule_height),
@@ -137,13 +147,39 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
     .width(Fill)
     .height(bar_height)
     .padding(Padding {
-        top: top_edge,
+        top: edge,
         right: 0.0,
         bottom: 0.0,
         left: 0.0,
     });
 
     drag_area(bar)
+}
+
+fn header_icon_button<'a>(
+    palette: Palette,
+    icon: Icon,
+    label: &'a str,
+    message: Option<Message>,
+    highlighted: bool,
+) -> Element<'a, Message> {
+    let icon_color = match (&message, highlighted) {
+        (None, _) => palette.faint,
+        (_, true) => palette.text,
+        _ => palette.muted,
+    };
+
+    tooltip(
+        button(container(icon.view(15.0, icon_color)).center(28.0))
+            .padding(0)
+            .on_press_maybe(message)
+            .style(move |_, status| theme::macos_sidebar_button(palette, status, highlighted)),
+        crate::ui::hint(palette, label),
+        tooltip::Position::Bottom,
+    )
+    .gap(8)
+    .delay(Duration::from_millis(450))
+    .into()
 }
 
 fn document_header(app: &App) -> Element<'_, Message> {

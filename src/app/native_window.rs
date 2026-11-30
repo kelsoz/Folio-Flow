@@ -126,16 +126,588 @@ fn shape_window(window: &dyn window::Window, border_color: u32, canvas_color: u3
 
     #[cfg(target_os = "macos")]
     {
-        // With `decorations: true`, `titlebar_transparent: true`, and
-        // `fullsize_content_view: true`, AppKit provides native window corners,
-        // shadow, and traffic lights.
-        // TODO(macos): attach an empty unified `NSToolbar` (`NSWindowToolbarStyleUnified`)
-        // to vertically centre the traffic lights inside `theme::MAC_TITLEBAR_HEIGHT`.
-        let _ = (window, border_color, canvas_color, dark);
+        macos::configure_window(window, dark);
+        let _ = (border_color, canvas_color);
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (window, border_color, canvas_color, dark);
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn enter_macos_presentation_task() -> Task<Message> {
+    if cfg!(test) {
+        return Task::none();
+    }
+    window::oldest()
+        .and_then(|id| window::run(id, macos::enter_presentation))
+        .discard()
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn exit_macos_presentation_task() -> Task<Message> {
+    if cfg!(test) {
+        return Task::none();
+    }
+    window::oldest()
+        .and_then(|id| window::run(id, macos::exit_presentation))
+        .discard()
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::ffi::c_char;
+    use std::sync::{Mutex, OnceLock};
+
+    use iced::window;
+    use iced::window::raw_window_handle::RawWindowHandle;
+    use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Imp, Sel};
+    use objc2::{Encode, Encoding, msg_send, sel};
+
+    const NS_WINDOW_STYLE_MASK_BORDERLESS: usize = 0;
+    const NS_WINDOW_STYLE_MASK_FULL_SCREEN: usize = 1 << 14;
+    const NS_WINDOW_TITLE_HIDDEN: isize = 1;
+    const NS_WINDOW_TOOLBAR_STYLE_UNIFIED: isize = 3;
+    /// One level above `NSMainMenuWindowLevel` (24) so borderless presentation
+    /// cleanly covers both the menu bar and Dock on the current desktop Space.
+    const NS_PRESENTATION_WINDOW_LEVEL: isize = 25;
+    const NS_APP_PRESENTATION_HIDE_DOCK: usize = 1 << 1;
+    const NS_APP_PRESENTATION_HIDE_MENU_BAR: usize = 1 << 3;
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy)]
+    struct CGRect {
+        origin: CGPoint,
+        size: CGSize,
+    }
+
+    // SAFETY: `CGPoint`, `CGSize`, and `CGRect` match CoreGraphics 64-bit macOS
+    // ABI layouts (`double` fields) so `objc2::msg_send!` handles `objc_msgSend_stret`
+    // on `x86_64` and `objc_msgSend` on `arm64` accurately.
+    unsafe impl Encode for CGPoint {
+        const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+    }
+
+    unsafe impl Encode for CGSize {
+        const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+    }
+
+    unsafe impl Encode for CGRect {
+        const ENCODING: Encoding =
+            Encoding::Struct("CGRect", &[CGPoint::ENCODING, CGSize::ENCODING]);
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    struct PresentationRestore {
+        ns_window: usize,
+        was_native_fullscreen: bool,
+        frame: CGRect,
+        style_mask: usize,
+        level: isize,
+        has_shadow: bool,
+        presentation_options: usize,
+    }
+
+    struct ObserverPtr(*mut AnyObject);
+    // SAFETY: accessed only on the AppKit main thread.
+    unsafe impl Send for ObserverPtr {}
+    unsafe impl Sync for ObserverPtr {}
+
+    static WINDOW_OBSERVER: OnceLock<ObserverPtr> = OnceLock::new();
+    static OBSERVED_WINDOWS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    static APP_OBSERVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static CONSTRAIN_HOOKED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    static ORIG_CONSTRAIN_IMP: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    static PRESENTATION_STATE: Mutex<Option<PresentationRestore>> = Mutex::new(None);
+
+    fn is_presenting_borderless() -> bool {
+        PRESENTATION_STATE
+            .lock()
+            .ok()
+            .and_then(|guard| *guard)
+            .is_some_and(|state| !state.was_native_fullscreen)
+    }
+
+    extern "C" fn constrain_frame_rect(
+        this: *mut AnyObject,
+        cmd: Sel,
+        frame_rect: CGRect,
+        screen: *mut AnyObject,
+    ) -> CGRect {
+        // Bypass AppKit's default menu-bar clamping while in Keynote-style
+        // borderless presentation so the window truly fills (0, 0, W, H).
+        if is_presenting_borderless() {
+            return frame_rect;
+        }
+        let orig = ORIG_CONSTRAIN_IMP.load(std::sync::atomic::Ordering::Acquire);
+        if orig != 0 {
+            let f: extern "C" fn(*mut AnyObject, Sel, CGRect, *mut AnyObject) -> CGRect =
+                unsafe { std::mem::transmute(orig) };
+            f(this, cmd, frame_rect, screen)
+        } else {
+            frame_rect
+        }
+    }
+
+    /// Hooks `-[WinitWindow constrainFrameRect:toScreen:]` once so borderless
+    /// presentation is never clamped below the menu bar by AppKit.
+    unsafe fn ensure_constrain_hook(ns_window: *mut AnyObject) {
+        if CONSTRAIN_HOOKED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        unsafe {
+            let cls = objc2::ffi::object_getClass(ns_window) as *mut AnyClass;
+            if cls.is_null() {
+                return;
+            }
+            let super_cls = objc2::ffi::class_getSuperclass(cls);
+            if !super_cls.is_null()
+                && let Some(method) =
+                    (*super_cls).instance_method(sel!(constrainFrameRect:toScreen:))
+            {
+                ORIG_CONSTRAIN_IMP.store(
+                    method.implementation() as usize,
+                    std::sync::atomic::Ordering::Release,
+                );
+            }
+            let imp: Imp = std::mem::transmute::<
+                extern "C" fn(*mut AnyObject, Sel, CGRect, *mut AnyObject) -> CGRect,
+                Imp,
+            >(constrain_frame_rect);
+            let _ = objc2::ffi::class_addMethod(
+                cls,
+                sel!(constrainFrameRect:toScreen:),
+                imp,
+                c"{CGRect={CGPoint=dd}{CGSize=dd}}@:{CGRect={CGPoint=dd}{CGSize=dd}}@".as_ptr(),
+            );
+        }
+    }
+
+    unsafe fn ns_window_from(window: &dyn window::Window) -> Option<*mut AnyObject> {
+        let handle = window.window_handle().ok()?;
+        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+            return None;
+        };
+        let ns_view = appkit.ns_view.as_ptr().cast::<AnyObject>();
+        if ns_view.is_null() {
+            return None;
+        }
+        let ns_window: *mut AnyObject = unsafe { msg_send![ns_view, window] };
+        (!ns_window.is_null()).then_some(ns_window)
+    }
+
+    unsafe fn shared_ns_app() -> Option<*mut AnyObject> {
+        let app_cls = AnyClass::get(c"NSApplication")?;
+        let ns_app: *mut AnyObject = unsafe { msg_send![app_cls, sharedApplication] };
+        (!ns_app.is_null()).then_some(ns_app)
+    }
+
+    unsafe fn attach_unified_toolbar(ns_window: *mut AnyObject) {
+        if ns_window.is_null() {
+            return;
+        }
+        unsafe {
+            let existing_toolbar: *mut AnyObject = msg_send![ns_window, toolbar];
+            if existing_toolbar.is_null()
+                && let (Some(toolbar_cls), Some(string_cls)) =
+                    (AnyClass::get(c"NSToolbar"), AnyClass::get(c"NSString"))
+            {
+                let id_ptr: *const c_char = c"FolioFlowUnifiedToolbar".as_ptr();
+                let identifier: *mut AnyObject =
+                    msg_send![string_cls, stringWithUTF8String: id_ptr];
+                if !identifier.is_null() {
+                    let alloc: *mut AnyObject = msg_send![toolbar_cls, alloc];
+                    let toolbar: *mut AnyObject = msg_send![alloc, initWithIdentifier: identifier];
+                    if !toolbar.is_null() {
+                        let _: () = msg_send![toolbar, setShowsBaselineSeparator: Bool::NO];
+                        let _: () = msg_send![ns_window, setToolbar: toolbar];
+                        let _: () = msg_send![toolbar, release];
+                    }
+                }
+            }
+            let _: () = msg_send![ns_window, setToolbarStyle: NS_WINDOW_TOOLBAR_STYLE_UNIFIED];
+            let _: () = msg_send![ns_window, setTitlebarAppearsTransparent: Bool::YES];
+            let _: () = msg_send![ns_window, setTitleVisibility: NS_WINDOW_TITLE_HIDDEN];
+        }
+    }
+
+    unsafe fn detach_toolbar(ns_window: *mut AnyObject) {
+        if ns_window.is_null() {
+            return;
+        }
+        unsafe {
+            let existing_toolbar: *mut AnyObject = msg_send![ns_window, toolbar];
+            if !existing_toolbar.is_null() {
+                let nil: *mut AnyObject = std::ptr::null_mut();
+                let _: () = msg_send![ns_window, setToolbar: nil];
+            }
+            let _: () = msg_send![ns_window, setTitlebarAppearsTransparent: Bool::YES];
+        }
+    }
+
+    extern "C" fn on_will_enter_fullscreen(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        notification: *mut AnyObject,
+    ) {
+        if notification.is_null() {
+            return;
+        }
+        // SAFETY: `notification` is an `NSNotification` whose object is the `NSWindow`.
+        unsafe {
+            let ns_window: *mut AnyObject = msg_send![notification, object];
+            // Detach the empty unified `NSToolbar` before entering macOS native
+            // full screen so AppKit does not spawn an empty `NSToolbarFullScreenWindow`
+            // bar that covers our top chrome.
+            detach_toolbar(ns_window);
+        }
+    }
+
+    extern "C" fn on_did_exit_fullscreen(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        notification: *mut AnyObject,
+    ) {
+        if notification.is_null() || is_presenting_borderless() {
+            return;
+        }
+        // SAFETY: `notification` is an `NSNotification` whose object is the `NSWindow`.
+        unsafe {
+            let ns_window: *mut AnyObject = msg_send![notification, object];
+            attach_unified_toolbar(ns_window);
+        }
+    }
+
+    extern "C" fn on_app_will_resign_active(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        _notification: *mut AnyObject,
+    ) {
+        let Some(state) = PRESENTATION_STATE.lock().ok().and_then(|guard| *guard) else {
+            return;
+        };
+        if state.was_native_fullscreen {
+            return;
+        }
+        // SAFETY: main-thread AppKit notification; lower the borderless
+        // presentation window so `Cmd+Tab` cleanly reveals the newly active app.
+        unsafe {
+            let ns_window = state.ns_window as *mut AnyObject;
+            if !ns_window.is_null() {
+                let _: () = msg_send![ns_window, setLevel: state.level];
+            }
+            if let Some(ns_app) = shared_ns_app() {
+                let _: () = msg_send![ns_app, setPresentationOptions: state.presentation_options];
+            }
+        }
+    }
+
+    extern "C" fn on_app_did_become_active(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        _notification: *mut AnyObject,
+    ) {
+        let Some(state) = PRESENTATION_STATE.lock().ok().and_then(|guard| *guard) else {
+            return;
+        };
+        if state.was_native_fullscreen {
+            return;
+        }
+        // SAFETY: main-thread AppKit notification; raise the presentation window
+        // back above the menu bar and Dock when the user switches back.
+        unsafe {
+            let ns_window = state.ns_window as *mut AnyObject;
+            if let Some(ns_app) = shared_ns_app() {
+                let opts = NS_APP_PRESENTATION_HIDE_DOCK | NS_APP_PRESENTATION_HIDE_MENU_BAR;
+                let _: () = msg_send![ns_app, setPresentationOptions: opts];
+            }
+            if !ns_window.is_null() {
+                let _: () = msg_send![ns_window, setLevel: NS_PRESENTATION_WINDOW_LEVEL];
+                let nil: *mut AnyObject = std::ptr::null_mut();
+                let _: () = msg_send![ns_window, makeKeyAndOrderFront: nil];
+            }
+        }
+    }
+
+    unsafe fn observer_instance() -> *mut AnyObject {
+        WINDOW_OBSERVER
+            .get_or_init(|| unsafe {
+                let cls = if let Some(existing) = AnyClass::get(c"FolioFlowWindowObserver") {
+                    existing
+                } else {
+                    let super_cls = AnyClass::get(c"NSObject").expect("NSObject class");
+                    let mut builder = ClassBuilder::new(c"FolioFlowWindowObserver", super_cls)
+                        .expect("FolioFlowWindowObserver class builder");
+                    let enter_imp: extern "C" fn(*mut AnyObject, Sel, *mut AnyObject) =
+                        on_will_enter_fullscreen;
+                    let exit_imp: extern "C" fn(*mut AnyObject, Sel, *mut AnyObject) =
+                        on_did_exit_fullscreen;
+                    let resign_imp: extern "C" fn(*mut AnyObject, Sel, *mut AnyObject) =
+                        on_app_will_resign_active;
+                    let active_imp: extern "C" fn(*mut AnyObject, Sel, *mut AnyObject) =
+                        on_app_did_become_active;
+                    builder.add_method(sel!(windowWillEnterFullScreen:), enter_imp);
+                    builder.add_method(sel!(windowDidExitFullScreen:), exit_imp);
+                    builder.add_method(sel!(applicationWillResignActive:), resign_imp);
+                    builder.add_method(sel!(applicationDidBecomeActive:), active_imp);
+                    builder.register()
+                };
+                let obj: *mut AnyObject = msg_send![cls, new];
+                ObserverPtr(obj)
+            })
+            .0
+    }
+
+    unsafe fn ensure_observers(ns_window: *mut AnyObject) {
+        let observer = unsafe { observer_instance() };
+        let (Some(center_cls), Some(string_cls)) = (
+            AnyClass::get(c"NSNotificationCenter"),
+            AnyClass::get(c"NSString"),
+        ) else {
+            return;
+        };
+        let center: *mut AnyObject = unsafe { msg_send![center_cls, defaultCenter] };
+        if center.is_null() {
+            return;
+        }
+
+        let key = ns_window as usize;
+        let register_window = OBSERVED_WINDOWS
+            .lock()
+            .map(|mut observed| {
+                if observed.contains(&key) {
+                    false
+                } else {
+                    observed.push(key);
+                    true
+                }
+            })
+            .unwrap_or(false);
+
+        if register_window {
+            unsafe {
+                let enter_name: *mut AnyObject = msg_send![
+                    string_cls,
+                    stringWithUTF8String: c"NSWindowWillEnterFullScreenNotification".as_ptr()
+                ];
+                let exit_name: *mut AnyObject = msg_send![
+                    string_cls,
+                    stringWithUTF8String: c"NSWindowDidExitFullScreenNotification".as_ptr()
+                ];
+                let _: () = msg_send![
+                    center,
+                    addObserver: observer,
+                    selector: sel!(windowWillEnterFullScreen:),
+                    name: enter_name,
+                    object: ns_window
+                ];
+                let _: () = msg_send![
+                    center,
+                    addObserver: observer,
+                    selector: sel!(windowDidExitFullScreen:),
+                    name: exit_name,
+                    object: ns_window
+                ];
+            }
+        }
+
+        if !APP_OBSERVED.swap(true, std::sync::atomic::Ordering::AcqRel)
+            && let Some(ns_app) = unsafe { shared_ns_app() }
+        {
+            unsafe {
+                let resign_name: *mut AnyObject = msg_send![
+                    string_cls,
+                    stringWithUTF8String: c"NSApplicationWillResignActiveNotification".as_ptr()
+                ];
+                let active_name: *mut AnyObject = msg_send![
+                    string_cls,
+                    stringWithUTF8String: c"NSApplicationDidBecomeActiveNotification".as_ptr()
+                ];
+                let _: () = msg_send![
+                    center,
+                    addObserver: observer,
+                    selector: sel!(applicationWillResignActive:),
+                    name: resign_name,
+                    object: ns_app
+                ];
+                let _: () = msg_send![
+                    center,
+                    addObserver: observer,
+                    selector: sel!(applicationDidBecomeActive:),
+                    name: active_name,
+                    object: ns_app
+                ];
+            }
+        }
+    }
+
+    /// Keynote-style same-Space borderless presentation: covers the current
+    /// screen instantaneously without creating a new Mission Control Space or
+    /// triggering the macOS slide-over transition.
+    pub fn enter_presentation(window: &dyn window::Window) {
+        let Some(ns_window) = (unsafe { ns_window_from(window) }) else {
+            return;
+        };
+        let Some(ns_app) = (unsafe { shared_ns_app() }) else {
+            return;
+        };
+        if PRESENTATION_STATE
+            .lock()
+            .ok()
+            .is_some_and(|guard| guard.is_some())
+        {
+            return;
+        }
+
+        unsafe {
+            ensure_observers(ns_window);
+            ensure_constrain_hook(ns_window);
+
+            let style_mask: usize = msg_send![ns_window, styleMask];
+            let was_native_fullscreen = (style_mask & NS_WINDOW_STYLE_MASK_FULL_SCREEN) != 0;
+            let frame: CGRect = msg_send![ns_window, frame];
+            let level: isize = msg_send![ns_window, level];
+            let has_shadow: Bool = msg_send![ns_window, hasShadow];
+            let presentation_options: usize = msg_send![ns_app, presentationOptions];
+
+            if let Ok(mut guard) = PRESENTATION_STATE.lock() {
+                *guard = Some(PresentationRestore {
+                    ns_window: ns_window as usize,
+                    was_native_fullscreen,
+                    frame,
+                    style_mask,
+                    level,
+                    has_shadow: has_shadow.as_bool(),
+                    presentation_options,
+                });
+            }
+
+            if was_native_fullscreen {
+                // Already filling its Space with toolbar detached; stay in place
+                // so exiting presentation keeps the user in native full screen.
+                return;
+            }
+
+            let mut screen: *mut AnyObject = msg_send![ns_window, screen];
+            if screen.is_null()
+                && let Some(screen_cls) = AnyClass::get(c"NSScreen")
+            {
+                screen = msg_send![screen_cls, mainScreen];
+            }
+            if screen.is_null() {
+                return;
+            }
+            let screen_frame: CGRect = msg_send![screen, frame];
+
+            detach_toolbar(ns_window);
+            let _: () = msg_send![ns_window, setStyleMask: NS_WINDOW_STYLE_MASK_BORDERLESS];
+            let _: () = msg_send![ns_window, setHasShadow: Bool::NO];
+            let _: () = msg_send![ns_window, setMovable: Bool::NO];
+            let opts = NS_APP_PRESENTATION_HIDE_DOCK | NS_APP_PRESENTATION_HIDE_MENU_BAR;
+            let _: () = msg_send![ns_app, setPresentationOptions: opts];
+            let _: () = msg_send![ns_window, setLevel: NS_PRESENTATION_WINDOW_LEVEL];
+            let _: () = msg_send![
+                ns_window,
+                setFrame: screen_frame,
+                display: Bool::YES,
+                animate: Bool::NO
+            ];
+            let nil: *mut AnyObject = std::ptr::null_mut();
+            let _: () = msg_send![ns_window, makeKeyAndOrderFront: nil];
+        }
+    }
+
+    pub fn exit_presentation(window: &dyn window::Window) {
+        let saved = PRESENTATION_STATE
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        let Some(saved) = saved else {
+            return;
+        };
+        if saved.was_native_fullscreen {
+            return;
+        }
+        let ns_window =
+            unsafe { ns_window_from(window) }.unwrap_or(saved.ns_window as *mut AnyObject);
+        if ns_window.is_null() {
+            return;
+        }
+
+        unsafe {
+            if let Some(ns_app) = shared_ns_app() {
+                let _: () = msg_send![ns_app, setPresentationOptions: saved.presentation_options];
+            }
+            let _: () = msg_send![ns_window, setLevel: saved.level];
+            let _: () = msg_send![ns_window, setHasShadow: Bool::new(saved.has_shadow)];
+            let _: () = msg_send![ns_window, setMovable: Bool::YES];
+            let _: () = msg_send![ns_window, setStyleMask: saved.style_mask];
+            // Changing `styleMask` back from borderless resets titlebar visibility
+            // flags and detaches the toolbar, so restore our unified chrome settings.
+            attach_unified_toolbar(ns_window);
+            let _: () = msg_send![
+                ns_window,
+                setFrame: saved.frame,
+                display: Bool::YES,
+                animate: Bool::NO
+            ];
+            let nil: *mut AnyObject = std::ptr::null_mut();
+            let _: () = msg_send![ns_window, makeKeyAndOrderFront: nil];
+        }
+    }
+
+    pub fn configure_window(window: &dyn window::Window, dark: bool) {
+        let Some(ns_window) = (unsafe { ns_window_from(window) }) else {
+            return;
+        };
+
+        // SAFETY: `ns_window` is a live `NSWindow` on the main thread.
+        unsafe {
+            ensure_observers(ns_window);
+            ensure_constrain_hook(ns_window);
+
+            let style_mask: usize = msg_send![ns_window, styleMask];
+            if (style_mask & NS_WINDOW_STYLE_MASK_FULL_SCREEN) != 0 || is_presenting_borderless() {
+                detach_toolbar(ns_window);
+            } else {
+                attach_unified_toolbar(ns_window);
+            }
+
+            if let (Some(appearance_cls), Some(string_cls)) =
+                (AnyClass::get(c"NSAppearance"), AnyClass::get(c"NSString"))
+            {
+                let name_ptr: *const c_char = if dark {
+                    c"NSAppearanceNameDarkAqua".as_ptr()
+                } else {
+                    c"NSAppearanceNameAqua".as_ptr()
+                };
+                let name: *mut AnyObject = msg_send![string_cls, stringWithUTF8String: name_ptr];
+                if !name.is_null() {
+                    let appearance: *mut AnyObject =
+                        msg_send![appearance_cls, appearanceNamed: name];
+                    if !appearance.is_null() {
+                        let _: () = msg_send![ns_window, setAppearance: appearance];
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(windows)]

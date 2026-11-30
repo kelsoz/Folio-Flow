@@ -90,35 +90,18 @@ fn capsule<'a>(
     height: f32,
     palette: Palette,
 ) -> Element<'a, Message> {
-    if palette.chrome == ChromeStyle::Windows {
-        return drag_area(
-            container(content)
-                .width(width)
-                .height(height)
-                .padding([CAPSULE_PADDING_Y, CAPSULE_PADDING_X])
-                .align_y(Center)
-                .style(move |_| theme::capsule(palette)),
-        );
-    }
-
-    let rim = 1.5;
-    let body = container(content)
-        .width(Fill)
-        .height(Fill)
-        .padding([
-            (CAPSULE_PADDING_Y - rim).max(0.0),
-            (CAPSULE_PADDING_X - rim).max(0.0),
-        ])
-        .align_y(Center)
-        .style(move |_| theme::capsule_body(palette));
-
+    let pad_y = if palette.chrome == ChromeStyle::MacOs {
+        5.0
+    } else {
+        CAPSULE_PADDING_Y
+    };
     drag_area(
-        container(body)
+        container(content)
             .width(width)
             .height(height)
-            .padding(rim)
+            .padding([pad_y, CAPSULE_PADDING_X])
             .align_y(Center)
-            .style(move |_| theme::capsule_rim(palette)),
+            .style(move |_| theme::capsule(palette)),
     )
 }
 

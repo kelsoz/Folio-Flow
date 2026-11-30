@@ -1,5 +1,5 @@
 //! Match pages by stable document identity while switching reading layouts and the grid.
-use super::{theme, viewer::PageSnapshot};
+use super::viewer::PageSnapshot;
 use crate::app::{App, Message, ViewMode};
 use crate::motion::Tween;
 use iced::advanced::image;
@@ -12,27 +12,40 @@ pub(crate) struct Transition {
     from: HashMap<u32, Rectangle>,
     images: HashMap<u32, PageSnapshot>,
     from_opacity: HashMap<u32, f32>,
+    from_clip_top: f32,
     pub progress: Tween,
 }
 
 pub(crate) fn origin(app: &App) -> Vector {
+    origin_at(app, app.window_size.width)
+}
+
+pub(crate) fn origin_at(app: &App, width: f32) -> Vector {
     if app.immersive {
         return Vector::ZERO;
     }
     match app.view_mode {
         ViewMode::Reader => {
-            let padding = theme::reader_insets(
-                app.window_size.width,
-                app.motion.sidebar.value,
-                app.sidebar.width,
-            );
+            let padding = app.reader_insets_at(width);
             Vector::new(padding.left, padding.top)
         }
-        ViewMode::Organizer => Vector::new(0.0, theme::content_top(app.window_size.width)),
+        ViewMode::Organizer => Vector::new(0.0, app.top_chrome_layout_at(width).content_top),
     }
 }
 
+pub(crate) fn clip_top(app: &App, transition: &Transition, width: f32) -> f32 {
+    if app.immersive {
+        return 0.0;
+    }
+    let to_top = origin_at(app, width).y;
+    transition.from_clip_top + (to_top - transition.from_clip_top) * transition.progress.value
+}
+
 fn target(app: &App, source: u32) -> Option<Rectangle> {
+    target_at(app, source, app.window_size.width)
+}
+
+fn target_at(app: &App, source: u32, width: f32) -> Option<Rectangle> {
     let slot = app.viewer_order.slot_of(source)?;
     let rect = match app.view_mode {
         ViewMode::Reader => app.viewer.page_rect(slot),
@@ -41,7 +54,7 @@ fn target(app: &App, source: u32) -> Option<Rectangle> {
             app.viewer.document()?.pages[slot as usize],
         ),
     };
-    Some(rect + origin(app))
+    Some(rect + origin_at(app, width))
 }
 
 fn visible(app: &App) -> Vec<u32> {
@@ -94,8 +107,10 @@ impl Transition {
                 images.insert(source, snapshot);
             }
         }
+        let mut from_clip_top = origin(app).y;
         // Continue from the last displayed geometry when interrupted, rather than restarting at an endpoint.
         if let Some(previous) = &app.view_transition {
+            from_clip_top = clip_top(app, previous, app.window_size.width);
             for (source, old) in &previous.from {
                 if let Some(to) = target(app, *source) {
                     from.insert(*source, mix(*old, to, previous.progress.value));
@@ -112,6 +127,7 @@ impl Transition {
             from,
             images,
             from_opacity,
+            from_clip_top,
             progress,
         })
     }
@@ -139,16 +155,25 @@ impl Transition {
     }
 }
 
-pub(crate) fn view<'a>(app: &'a App, transition: &'a Transition) -> Element<'a, Message> {
-    canvas::Canvas::new(Overlay { app, transition })
-        .width(Fill)
-        .height(Fill)
-        .into()
+pub(crate) fn view<'a>(
+    app: &'a App,
+    transition: &'a Transition,
+    clip_top: f32,
+) -> Element<'a, Message> {
+    canvas::Canvas::new(Overlay {
+        app,
+        transition,
+        clip_top,
+    })
+    .width(Fill)
+    .height(Fill)
+    .into()
 }
 
 struct Overlay<'a> {
     app: &'a App,
     transition: &'a Transition,
+    clip_top: f32,
 }
 
 impl canvas::Program<Message> for Overlay<'_> {
@@ -163,7 +188,9 @@ impl canvas::Program<Message> for Overlay<'_> {
     ) -> Vec<Geometry<iced::Renderer>> {
         let mut frame = Frame::new(renderer, bounds.size());
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.app.palette.canvas);
+        let clip_offset = Vector::new(0.0, self.clip_top);
         let viewport = Rectangle::new(Point::ORIGIN, bounds.size());
+        let window_viewport = Rectangle::new(Point::ORIGIN, self.app.window_size);
         let sources: BTreeSet<_> = self
             .transition
             .images
@@ -172,14 +199,15 @@ impl canvas::Program<Message> for Overlay<'_> {
             .chain(visible(self.app))
             .collect();
         for source in sources {
-            let Some(to) = target(self.app, source) else {
+            let Some(to) = target_at(self.app, source, bounds.width) else {
                 continue;
             };
-            let rect = self.transition.rect(source, to);
+            let world_rect = self.transition.rect(source, to);
+            let rect = world_rect - clip_offset;
             if !rect.intersects(&viewport) {
                 continue;
             }
-            let opacity = self.transition.opacity(source, to, viewport);
+            let opacity = self.transition.opacity(source, to, window_viewport);
             let current = if self.transition.images.contains_key(&source) {
                 None
             } else {
@@ -344,5 +372,58 @@ mod tests {
         switch(&mut app, 2);
         let _ = app.update(Message::WindowSize(iced::Size::new(1100.0, 800.0)));
         assert!(app.view_transition.is_none());
+    }
+
+    #[test]
+    fn transition_origin_and_clip_top_match_both_chrome_styles() {
+        for style in [
+            crate::ui::theme::ChromeStyle::Windows,
+            crate::ui::theme::ChromeStyle::MacOs,
+        ] {
+            let (mut app, _) = App::boot(Options {
+                sidebar: Some("pages".into()),
+                chrome: Some(style),
+                ..Options::default()
+            });
+            app.viewer.set_document(Arc::new(DocInfo {
+                id: 1,
+                path: PathBuf::new(),
+                title: String::new(),
+                pages: vec![
+                    PageSize {
+                        width: 612.0,
+                        height: 792.0,
+                    };
+                    20
+                ],
+                outline: Vec::new(),
+            }));
+            app.order.reset(20);
+            app.viewer_order.reset(20);
+            app.organizer.set_document(20);
+
+            let reader_insets = app.reader_insets_at(app.window_size.width);
+            assert_eq!(
+                origin(&app),
+                Vector::new(reader_insets.left, reader_insets.top)
+            );
+
+            // Switch to double-page: clip_top stays locked to the reader top bar.
+            switch(&mut app, 1);
+            let transition = app.view_transition.as_ref().expect("reader transition");
+            assert_eq!(
+                clip_top(&app, transition, app.window_size.width),
+                reader_insets.top
+            );
+
+            // Switch to organizer: clip_top interpolates cleanly to content_top.
+            switch(&mut app, 2);
+            let mut transition = app.view_transition.take().expect("organizer transition");
+            let end_top = app.top_chrome_layout().content_top;
+            assert_eq!(origin(&app), Vector::new(0.0, end_top));
+            let start = transition.progress.started;
+            transition.advance(start + Duration::from_millis(500));
+            assert_eq!(clip_top(&app, &transition, app.window_size.width), end_top);
+        }
     }
 }

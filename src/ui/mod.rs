@@ -161,6 +161,7 @@ pub(crate) fn content_wheel_step(viewport_extent: f32) -> f32 {
 }
 
 /// The size the Reader gets in a window of the given size.
+#[cfg(test)]
 pub fn page_view_size(
     window: Size,
     sidebar_progress: f32,
@@ -174,6 +175,7 @@ pub fn page_view_size(
     )
 }
 
+#[cfg(test)]
 pub fn page_view_size_for(
     style: theme::ChromeStyle,
     window: Size,
@@ -198,6 +200,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     let palette = app.palette;
+    let top_layout = app.top_chrome_layout_at(size.width);
     let background = container(space())
         .width(Fill)
         .height(Fill)
@@ -226,14 +229,9 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
             Padding::ZERO
         } else {
             match app.view_mode {
-                ViewMode::Reader => theme::reader_insets_for(
-                    app.chrome_style,
-                    size.width,
-                    app.motion.sidebar.value,
-                    app.sidebar.width,
-                ),
+                ViewMode::Reader => app.reader_insets_at(size.width),
                 ViewMode::Organizer => Padding {
-                    top: theme::content_top_for(app.chrome_style, size.width),
+                    top: top_layout.content_top,
                     ..Padding::ZERO
                 },
             }
@@ -247,7 +245,20 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     }
 
     if let Some(transition) = &app.view_transition {
-        layers = layers.push(transition::view(app, transition));
+        let clip_top = transition::clip_top(app, transition, size.width);
+        let clipped = container(transition::view(app, transition, clip_top))
+            .width(Fill)
+            .height(Fill)
+            .clip(true);
+        layers = layers.push(
+            container(clipped)
+                .width(Fill)
+                .height(Fill)
+                .padding(Padding {
+                    top: clip_top,
+                    ..Padding::ZERO
+                }),
+        );
     }
 
     let veil = app.motion.view_veil();
@@ -270,11 +281,15 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     if !app.immersive && (app.sidebar.open || sidebar_progress > 0.001) {
         let width = theme::effective_sidebar_width(size.width, app.sidebar.width);
         let edge = theme::sidebar_edge_for(app.chrome_style, size.width);
-        let top = theme::sidebar_top_for(app.chrome_style, size.width);
+        let top = top_layout.sidebar_top;
         let bottom = theme::sidebar_bottom_for(app.chrome_style);
         let handle_top = match app.chrome_style {
             theme::ChromeStyle::Windows => top,
-            theme::ChromeStyle::MacOs => theme::MAC_TITLEBAR_HEIGHT,
+            theme::ChromeStyle::MacOs => top + theme::MAC_SIDEBAR_RADIUS,
+        };
+        let handle_bottom = match app.chrome_style {
+            theme::ChromeStyle::Windows => bottom,
+            theme::ChromeStyle::MacOs => bottom + theme::MAC_SIDEBAR_RADIUS,
         };
         layers = layers.push(
             container(sidebar::view(app, width))
@@ -300,7 +315,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                 .align_x(iced::Right)
                 .padding(Padding {
                     top: handle_top,
-                    bottom,
+                    bottom: handle_bottom,
                     ..Padding::ZERO
                 }),
             );
@@ -308,36 +323,6 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     }
 
     if !app.immersive {
-        if app.chrome_style == theme::ChromeStyle::MacOs
-            && app.view_mode == ViewMode::Reader
-            && app.viewer.document().is_some()
-        {
-            let insets = theme::reader_insets_for(
-                app.chrome_style,
-                size.width,
-                app.motion.sidebar.value,
-                app.sidebar.width,
-            );
-            let bar_height = insets.top;
-            if bar_height > 0.0 {
-                let pages = app
-                    .viewer
-                    .backdrop_pages(iced::Vector::new(insets.left, insets.top), bar_height);
-                if !pages.is_empty() {
-                    let left_pad = theme::effective_sidebar_width(size.width, app.sidebar.width)
-                        * sidebar_progress;
-                    layers = layers.push(
-                        container(frosted::top_bar(palette, pages, bar_height))
-                            .width(Fill)
-                            .height(bar_height)
-                            .padding(Padding {
-                                left: left_pad,
-                                ..Padding::ZERO
-                            }),
-                    );
-                }
-            }
-        }
         layers = layers.push(chrome::view(app, size.width));
     }
 
@@ -354,7 +339,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                 .align_x(iced::Right)
                 .align_bottom(Fill)
                 .padding(Padding {
-                    right: nav_edge + 12.0,
+                    right: nav_edge,
                     bottom: nav_edge,
                     ..Padding::ZERO
                 }),
@@ -371,9 +356,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                 .align_x(iced::Left)
                 .padding(Padding {
                     left: theme::edge_for(app.chrome_style, size.width),
-                    top: theme::edge_for(app.chrome_style, size.width)
-                        + theme::chrome_height_for(app.chrome_style, size.width)
-                        + 8.0,
+                    top: top_layout.primary_bottom + 8.0,
                     ..Padding::ZERO
                 }),
         );
@@ -388,7 +371,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                 .height(Fill)
                 .align_right(Fill)
                 .padding(Padding {
-                    top: theme::content_top_for(app.chrome_style, size.width) + 8.0,
+                    top: top_layout.content_top + 8.0,
                     right: theme::edge_for(app.chrome_style, size.width)
                         + (1.0 - find_progress) * 420.0,
                     ..Padding::ZERO
@@ -411,6 +394,19 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
 
     if app.dialog.is_some() {
         layers = layers.push(dialog::view(app, size));
+    }
+
+    if app.presentation_fade.value > 0.005 {
+        let alpha = app.presentation_fade.value.clamp(0.0, 1.0);
+        layers = layers.push(
+            container(space().width(Fill).height(Fill))
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Color::from_rgba(0.0, 0.0, 0.0, alpha).into()),
+                    ..container::Style::default()
+                }),
+        );
     }
 
     layers.into()
@@ -1066,7 +1062,8 @@ mod tests {
 
             assert_eq!(
                 sizes,
-                [page_view_size(
+                [page_view_size_for(
+                    app.chrome_style,
                     window,
                     app.motion.sidebar.value,
                     app.sidebar.width
@@ -1109,11 +1106,21 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(sizes, [page_view_size(window, 1.0, app.sidebar.width)]);
+        assert_eq!(
+            sizes,
+            [page_view_size_for(
+                app.chrome_style,
+                window,
+                1.0,
+                app.sidebar.width
+            )]
+        );
 
         // 2. Dragging the right edge emits Begin, Preview, and Commit without touching Viewer.
         app.sidebar.width = None;
-        let edge_x = theme::edge(window.width) + theme::sidebar_width(window.width) + 2.0;
+        let edge_x = theme::sidebar_edge_for(app.chrome_style, window.width)
+            + theme::sidebar_width(window.width)
+            + 2.0;
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
         ui.point_at(Point::new(edge_x, 400.0));
         ui.simulate([
@@ -1171,7 +1178,9 @@ mod tests {
         );
 
         // 4. Pressing inside the sidebar scrollbar area does not steal clicks for resize.
-        let scrollbar_x = theme::edge(window.width) + theme::sidebar_width(window.width) - 6.0;
+        let scrollbar_x = theme::sidebar_edge_for(app.chrome_style, window.width)
+            + theme::sidebar_width(window.width)
+            - 6.0;
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
         ui.point_at(Point::new(scrollbar_x, 400.0));
         ui.simulate([

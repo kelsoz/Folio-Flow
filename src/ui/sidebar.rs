@@ -36,7 +36,7 @@ pub const HEADER: f32 = 56.0;
 pub fn header_height(style: theme::ChromeStyle) -> f32 {
     match style {
         theme::ChromeStyle::Windows => HEADER,
-        theme::ChromeStyle::MacOs => theme::MAC_TITLEBAR_HEIGHT + HEADER,
+        theme::ChromeStyle::MacOs => theme::MAC_CHROME_HEIGHT + HEADER,
     }
 }
 pub const RESIZE_INSET: f32 = 2.0;
@@ -46,13 +46,18 @@ const TAB_GROUP_WIDTH: f32 = 192.0;
 const TAB_GROUP_HEIGHT: f32 = 42.0;
 const TAB_INSET: f32 = 4.0;
 const OUTLINE_ROW: f32 = 28.0;
-const PAGE_MAX_WIDTH: f32 = 128.0;
+const PAGE_MAX_WIDTH: f32 = 160.0;
 const PAGE_MAX_HEIGHT: f32 = 152.0;
-const PAGE_PADDING_Y: f32 = 6.0;
-const PAGE_NUMBER_GAP: f32 = 4.0;
+const LIST_TOP_PAD: f32 = 4.0;
+const LIST_BOTTOM_PAD: f32 = 12.0;
+const CARD_PAD_X: f32 = 7.0;
+const CARD_PAD_TOP: f32 = 6.0;
+const CARD_PAD_BOTTOM: f32 = 6.0;
+const PAGE_NUMBER_GAP: f32 = 5.0;
 const PAGE_NUMBER_HEIGHT: f32 = 14.0;
+const ROW_GAP: f32 = 8.0;
 const OVERSCAN: usize = 3;
-const SCROLLBAR_WIDTH: f32 = 8.0;
+const SCROLLBAR_WIDTH: f32 = 5.0;
 const SCROLLBAR_INSET: f32 = 10.0;
 const DRAG_SLACK: f32 = 6.0;
 const AUTO_SCROLL_EDGE: f32 = 26.0;
@@ -68,20 +73,28 @@ struct PageLayout {
 
 impl PageLayout {
     fn new(pages: &[PageSize], width: f32, order: &PageOrder, document_order: &PageOrder) -> Self {
-        let max_width = (width - 32.0).clamp(80.0, PAGE_MAX_WIDTH);
+        let max_width = (width - 36.0).clamp(88.0, PAGE_MAX_WIDTH);
         let mut rows = Vec::with_capacity(order.as_sources().len());
         let mut tops = Vec::with_capacity(order.as_sources().len());
-        let mut y = 0.0;
+        let mut y = LIST_TOP_PAD;
 
         for (slot, source) in order.as_sources().iter().copied().enumerate() {
             let document_slot = document_order.slot_of(source).unwrap_or(slot as u32) as usize;
             let row = pages.get(document_slot).map_or(0.0, |size| {
                 let (_, height) = fit_page(*size, max_width, PAGE_MAX_HEIGHT);
-                height + PAGE_PADDING_Y * 2.0 + PAGE_NUMBER_GAP + PAGE_NUMBER_HEIGHT
+                CARD_PAD_TOP
+                    + height
+                    + PAGE_NUMBER_GAP
+                    + PAGE_NUMBER_HEIGHT
+                    + CARD_PAD_BOTTOM
+                    + ROW_GAP
             });
             tops.push(y);
             rows.push(row);
             y += row;
+        }
+        if !rows.is_empty() {
+            y += LIST_BOTTOM_PAD;
         }
 
         Self {
@@ -217,18 +230,22 @@ impl State {
         self.rebuild(doc);
     }
 
+    fn page_layout(&self, order: &PageOrder, document_order: &PageOrder) -> PageLayout {
+        PageLayout::new(
+            &self.page_sizes,
+            self.pages_size.width,
+            order,
+            document_order,
+        )
+    }
+
     pub fn scroll_for_insertion(
         &mut self,
         delta: f32,
         order: &PageOrder,
         document_order: &PageOrder,
     ) {
-        let layout = PageLayout::new(
-            &self.page_sizes,
-            self.pages_size.width,
-            order,
-            document_order,
-        );
+        let layout = self.page_layout(order, document_order);
         self.offset = (self.offset + delta).clamp(
             0.0,
             (layout.height + EXTERNAL_GAP - self.pages_size.height).max(0.0),
@@ -242,12 +259,7 @@ impl State {
         document_order: &PageOrder,
         preview: Option<u32>,
     ) -> u32 {
-        let layout = PageLayout::new(
-            &self.page_sizes,
-            self.pages_size.width,
-            order,
-            document_order,
-        );
+        let layout = self.page_layout(order, document_order);
         let mut y = y + self.offset;
         if let Some(gap) = preview {
             let start = layout.slot_top(gap);
@@ -264,13 +276,7 @@ impl State {
     }
 
     pub(crate) fn page_tops(&self, order: &PageOrder, document_order: &PageOrder) -> Vec<f32> {
-        PageLayout::new(
-            &self.page_sizes,
-            self.pages_size.width,
-            order,
-            document_order,
-        )
-        .tops
+        self.page_layout(order, document_order).tops
     }
 
     pub fn show(&mut self, tab: Tab) {
@@ -344,12 +350,7 @@ impl State {
         let Some(slot) = order.slot_of(source) else {
             return;
         };
-        let layout = PageLayout::new(
-            &self.page_sizes,
-            self.pages_size.width,
-            order,
-            document_order,
-        );
+        let layout = self.page_layout(order, document_order);
         let top = layout.slot_top(slot);
         let row = layout.row_height(slot);
 
@@ -389,12 +390,7 @@ impl State {
 
     pub fn wheel_by(&mut self, delta: f32, order: &PageOrder, document_order: &PageOrder) {
         let maximum = if self.tab == Tab::Pages {
-            let layout = PageLayout::new(
-                &self.page_sizes,
-                self.pages_size.width,
-                order,
-                document_order,
-            );
+            let layout = self.page_layout(order, document_order);
             (layout.height - self.pages_size.height).max(0.0)
         } else {
             (self.rows.len() as f32 * OUTLINE_ROW + 8.0 - self.height).max(0.0)
@@ -432,12 +428,7 @@ impl State {
 
     pub fn clamp_pages(&mut self, order: &PageOrder, document_order: &PageOrder) {
         self.wheel = None;
-        let layout = PageLayout::new(
-            &self.page_sizes,
-            self.pages_size.width,
-            order,
-            document_order,
-        );
+        let layout = self.page_layout(order, document_order);
         self.offset = self
             .offset
             .clamp(0.0, (layout.height - self.pages_size.height).max(0.0));
@@ -455,12 +446,7 @@ impl State {
         order: &PageOrder,
         document_order: &PageOrder,
     ) -> Range<usize> {
-        let layout = PageLayout::new(
-            &self.page_sizes,
-            self.pages_size.width,
-            order,
-            document_order,
-        );
+        let layout = self.page_layout(order, document_order);
         let first = (layout.slot_at(self.offset) as usize).saturating_sub(OVERSCAN);
         let last = (layout.slot_at(self.offset + self.pages_size.height) as usize + OVERSCAN + 2)
             .min(layout.tops.len());
@@ -473,6 +459,23 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
     let state = &app.sidebar;
+
+    let body: Element<'_, Message> = match (app.viewer.document(), state.tab) {
+        (None, _) => empty(palette, lang.pick("尚未打开文档", "No document open")),
+        (Some(doc), Tab::Outline) if doc.outline.is_empty() => empty(
+            palette,
+            lang.pick("此文档没有书签", "No bookmarks in this document"),
+        ),
+        (Some(doc), Tab::Outline) => {
+            let active = state.active_row();
+
+            list(state, palette, state.rows.len(), |row| {
+                let index = state.rows[row];
+                outline_row(state, palette, doc, index, active == Some(index))
+            })
+        }
+        (Some(_), Tab::Pages) => pages_view(app, width),
+    };
 
     let group_width = (width - 24.0).clamp(1.0, TAB_GROUP_WIDTH);
     let tab_width = (group_width - TAB_INSET * 2.0) / 2.0;
@@ -520,49 +523,44 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
         ..container::Style::default()
     });
 
-    let top_inset = match palette.chrome {
-        theme::ChromeStyle::Windows => 14.0,
-        theme::ChromeStyle::MacOs => theme::MAC_TITLEBAR_HEIGHT + 14.0,
-    };
+    if palette.chrome == theme::ChromeStyle::MacOs {
+        let header = container(tabs)
+            .width(Fill)
+            .height(header_height(palette.chrome))
+            .padding(Padding {
+                top: theme::MAC_CHROME_HEIGHT + 6.0,
+                right: 12.0,
+                bottom: 8.0,
+                left: 12.0,
+            })
+            .align_x(Center);
+        let clipped_body = container(body)
+            .width(Fill)
+            .height(Fill)
+            .padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 10.0,
+                left: 0.0,
+            })
+            .clip(true);
+        return container(column![header, clipped_body])
+            .width(width)
+            .height(Fill)
+            .style(move |_| theme::macos_sidebar_panel(palette))
+            .into();
+    }
+
     let header = container(tabs)
         .width(Fill)
         .height(header_height(palette.chrome))
         .padding(Padding {
-            top: top_inset,
+            top: 14.0,
             right: 12.0,
             bottom: 0.0,
             left: 12.0,
         })
         .align_x(Center);
-
-    let body: Element<'_, Message> = match (app.viewer.document(), state.tab) {
-        (None, _) => empty(palette, lang.pick("尚未打开文档", "No document open")),
-        (Some(doc), Tab::Outline) if doc.outline.is_empty() => empty(
-            palette,
-            lang.pick("此文档没有书签", "No bookmarks in this document"),
-        ),
-        (Some(doc), Tab::Outline) => {
-            let active = state.active_row();
-
-            list(state, palette, state.rows.len(), |row| {
-                let index = state.rows[row];
-                outline_row(state, palette, doc, index, active == Some(index))
-            })
-        }
-        (Some(_), Tab::Pages) => pages_view(app, width),
-    };
-
-    if palette.chrome == theme::ChromeStyle::MacOs {
-        let content = container(column![header, body])
-            .width(Fill)
-            .height(Fill)
-            .style(move |_| theme::docked_sidebar(palette));
-        let edge_rule = container(space().width(1).height(Fill))
-            .width(1)
-            .height(Fill)
-            .style(move |_| theme::rule(palette));
-        return row![content, edge_rule].width(width).height(Fill).into();
-    }
 
     container(column![header, body])
         .width(width)
@@ -854,19 +852,26 @@ fn list<'a>(
 
     rows = rows.push(space().height((count - visible.end) as f32 * OUTLINE_ROW));
 
-    let content = scrollable(container(rows).padding(iced::Padding {
-        top: 0.0,
-        right: 12.0,
-        bottom: 8.0,
-        left: 8.0,
-    }))
-    .id(Tab::Outline.scroll_id())
-    .direction(scrollable::Direction::Vertical(
+    let is_macos = palette.chrome == theme::ChromeStyle::MacOs;
+    let scrollbar = if is_macos {
+        scrollable::Scrollbar::new()
+            .width(4)
+            .scroller_width(4)
+            .margin(3)
+    } else {
         scrollable::Scrollbar::new()
             .width(8)
             .scroller_width(8)
-            .margin(2),
-    ))
+            .margin(2)
+    };
+    let content = scrollable(container(rows).padding(iced::Padding {
+        top: if is_macos { 4.0 } else { 0.0 },
+        right: if is_macos { 10.0 } else { 12.0 },
+        bottom: if is_macos { 14.0 } else { 8.0 },
+        left: if is_macos { 10.0 } else { 8.0 },
+    }))
+    .id(Tab::Outline.scroll_id())
+    .direction(scrollable::Direction::Vertical(scrollbar))
     .on_scroll(Message::SidebarScrolled)
     .width(Fill)
     .height(Fill)
@@ -949,6 +954,7 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
         }
         layout.height += EXTERNAL_GAP;
     }
+
     canvas::Canvas::new(Canvas {
         external_slot,
         external_label: app.external_drop.label(app.language),
@@ -1002,6 +1008,8 @@ struct CanvasState {
     previous: Option<iced::advanced::mouse::click::Click>,
     scroll_drag: Option<ScrollDrag>,
     drag_target: Option<u32>,
+    hovered_source: Option<u32>,
+    hovered_scrollbar: bool,
     previous_doc: Option<u64>,
     previous_view: Option<ViewMode>,
     previous_order: Vec<u32>,
@@ -1176,6 +1184,29 @@ impl canvas::Program<Message> for Canvas<'_> {
                         .and_capture(),
                     );
                 }
+
+                let hovered_point = cursor.position_over(bounds).map(|p| local(p, bounds));
+                let hovered_scrollbar = hovered_point.is_some_and(|p| {
+                    scrollbar_rect(bounds.size(), self.state.offset, &self.layout)
+                        .is_some_and(|bar| bar.contains(p))
+                });
+                let hovered_source = hovered_point
+                    .filter(|_| !hovered_scrollbar)
+                    .and_then(|p| hit_slot(p, bounds.size(), self.state.offset, &self.layout))
+                    .map(|slot| self.order.source_at(slot));
+                if hovered_source != state.hovered_source
+                    || hovered_scrollbar != state.hovered_scrollbar
+                {
+                    state.hovered_source = hovered_source;
+                    state.hovered_scrollbar = hovered_scrollbar;
+                    return Some(Action::request_redraw());
+                }
+            }
+            iced::Event::Mouse(mouse::Event::CursorLeft) => {
+                if state.hovered_source.take().is_some() || state.hovered_scrollbar {
+                    state.hovered_scrollbar = false;
+                    return Some(Action::request_redraw());
+                }
             }
             iced::Event::Mouse(mouse::Event::ButtonReleased(button)) => {
                 let Some(position) = cursor.position() else {
@@ -1246,20 +1277,27 @@ impl canvas::Program<Message> for Canvas<'_> {
         });
         if let Some(doc) = self.viewer.document() {
             let current = self.current;
-            let hovered = cursor
-                .position_over(bounds)
-                .and_then(|position| {
-                    hit_slot(
-                        local(position, bounds),
-                        bounds.size(),
-                        self.state.offset,
-                        &self.layout,
-                    )
-                })
-                .map(|slot| self.order.source_at(slot));
+            let hovered = if state.hovered_scrollbar {
+                None
+            } else {
+                cursor
+                    .position_over(bounds)
+                    .and_then(|position| {
+                        hit_slot(
+                            local(position, bounds),
+                            bounds.size(),
+                            self.state.offset,
+                            &self.layout,
+                        )
+                    })
+                    .map(|slot| self.order.source_at(slot))
+            };
             let first = (layout.slot_at(self.state.offset) as usize).saturating_sub(OVERSCAN);
             let last = (layout.slot_at(self.state.offset + bounds.height) as usize + OVERSCAN + 2)
                 .min(page_count as usize);
+
+            let max_width = (bounds.width - 36.0).clamp(88.0, PAGE_MAX_WIDTH);
+            let center_x = bounds.width / 2.0;
 
             for slot in first.saturating_sub(1)..last.min(page_count as usize) {
                 let slot = slot as u32;
@@ -1283,50 +1321,47 @@ impl canvas::Program<Message> for Canvas<'_> {
                     .map(|slide| slide.offset().1)
                     .unwrap_or(0.0);
                 let y = layout.slot_top(slot) - self.state.offset + dy;
-                let row_height = layout.row_height(slot);
                 let selected = self
                     .selected
                     .is_some_and(|selected| selected.contains(&source));
                 let active = current == source;
 
+                let document_slot = self.document_order.slot_of(source).unwrap_or(slot);
+                let size = doc.pages[document_slot as usize];
+                let (width, height) = fit_page(size, max_width, PAGE_MAX_HEIGHT);
+                let picture = Rectangle {
+                    x: (center_x - width / 2.0).round(),
+                    y: (y + CARD_PAD_TOP).round(),
+                    width,
+                    height,
+                };
+
+                let card = Rectangle {
+                    x: picture.x - CARD_PAD_X,
+                    y: picture.y - CARD_PAD_TOP,
+                    width: picture.width + CARD_PAD_X * 2.0,
+                    height: CARD_PAD_TOP
+                        + picture.height
+                        + PAGE_NUMBER_GAP
+                        + PAGE_NUMBER_HEIGHT
+                        + CARD_PAD_BOTTOM,
+                };
                 if active || selected {
-                    let row = Rectangle {
-                        x: 4.0,
-                        y,
-                        width: bounds.width - SCROLLBAR_WIDTH - 12.0,
-                        height: row_height - 8.0,
-                    };
                     let path = canvas::Path::rounded_rectangle(
-                        row.position(),
-                        row.size(),
+                        card.position(),
+                        card.size(),
                         border::radius(self.palette.radii().sidebar_row),
                     );
                     frame.fill(&path, self.palette.accent_soft);
                 } else if hovered == Some(source) {
-                    let row = Rectangle {
-                        x: 4.0,
-                        y,
-                        width: bounds.width - SCROLLBAR_WIDTH - 12.0,
-                        height: row_height - 8.0,
-                    };
                     let path = canvas::Path::rounded_rectangle(
-                        row.position(),
-                        row.size(),
+                        card.position(),
+                        card.size(),
                         border::radius(self.palette.radii().sidebar_row),
                     );
                     frame.fill(&path, self.palette.hover);
                 }
 
-                let max_width = (bounds.width - 32.0).clamp(80.0, PAGE_MAX_WIDTH);
-                let document_slot = self.document_order.slot_of(source).unwrap_or(slot);
-                let size = doc.pages[document_slot as usize];
-                let (width, height) = fit_page(size, max_width, PAGE_MAX_HEIGHT);
-                let picture = Rectangle {
-                    x: (bounds.width - SCROLLBAR_WIDTH - width) / 2.0,
-                    y: y + PAGE_PADDING_Y,
-                    width,
-                    height,
-                };
                 if rotating.is_none() {
                     if let Some(handle) = self
                         .document_order
@@ -1341,11 +1376,8 @@ impl canvas::Program<Message> for Canvas<'_> {
 
                 frame.fill_text(canvas::Text {
                     content: (slot + 1).to_string(),
-                    position: Point::new(
-                        (bounds.width - SCROLLBAR_WIDTH) / 2.0,
-                        y + PAGE_PADDING_Y + height + PAGE_NUMBER_GAP,
-                    ),
-                    max_width: bounds.width - SCROLLBAR_WIDTH,
+                    position: Point::new(center_x, picture.y + picture.height + PAGE_NUMBER_GAP),
+                    max_width: bounds.width,
                     color: if active || selected {
                         self.palette.text
                     } else {
@@ -1362,20 +1394,15 @@ impl canvas::Program<Message> for Canvas<'_> {
 
             if let Some(slot) = self.external_slot {
                 let y = layout.slot_top(slot) - EXTERNAL_GAP - self.state.offset;
-                file_drop::marker(
-                    &mut frame,
-                    Rectangle {
-                        x: 4.0,
-                        y,
-                        width: bounds.width - SCROLLBAR_WIDTH - 12.0,
-                        height: EXTERNAL_GAP - 6.0,
-                    },
-                    self.external_label,
-                    self.palette,
-                );
+                let marker_rect = Rectangle {
+                    x: 12.0,
+                    y,
+                    width: (bounds.width - 24.0).max(1.0),
+                    height: EXTERNAL_GAP - 6.0,
+                };
+                file_drop::marker(&mut frame, marker_rect, self.external_label, self.palette);
             }
             if let Some(animation) = self.animation {
-                let max_width = (bounds.width - 32.0).clamp(80.0, PAGE_MAX_WIDTH);
                 for page in &animation.pages {
                     if page.snapshot.thumbnail.is_none() {
                         continue;
@@ -1387,8 +1414,8 @@ impl canvas::Program<Message> for Canvas<'_> {
                     let (old_width, old_height) =
                         fit_page(page.snapshot.size, max_width, PAGE_MAX_HEIGHT);
                     let old = Rectangle {
-                        x: (bounds.width - SCROLLBAR_WIDTH - old_width) / 2.0,
-                        y: old_y + PAGE_PADDING_Y,
+                        x: (center_x - old_width / 2.0).round(),
+                        y: (old_y + CARD_PAD_TOP).round(),
                         width: old_width,
                         height: old_height,
                     };
@@ -1404,8 +1431,8 @@ impl canvas::Program<Message> for Canvas<'_> {
                             let y = layout.slot_top(slot) - self.state.offset;
                             let (width, height) = fit_page(*size, max_width, PAGE_MAX_HEIGHT);
                             Rectangle {
-                                x: (bounds.width - SCROLLBAR_WIDTH - width) / 2.0,
-                                y: y + PAGE_PADDING_Y,
+                                x: (center_x - width / 2.0).round(),
+                                y: (y + CARD_PAD_TOP).round(),
                                 width,
                                 height,
                             }
@@ -1416,11 +1443,13 @@ impl canvas::Program<Message> for Canvas<'_> {
             }
 
             if dragging && let Some(target) = state.drag_target {
-                frame.fill_rectangle(
-                    Point::new(6.0, layout.slot_top(target) - self.state.offset),
-                    Size::new(3.0, (layout.row_height(target) - 10.0).max(1.0)),
-                    self.palette.accent,
+                let y = layout.slot_top(target) - self.state.offset - ROW_GAP / 2.0;
+                let path = canvas::Path::rounded_rectangle(
+                    Point::new(16.0, y),
+                    Size::new((bounds.width - 32.0).max(1.0), 2.5),
+                    border::radius(1.25),
                 );
+                frame.fill(&path, self.palette.accent);
             }
 
             if dragging
@@ -1432,7 +1461,7 @@ impl canvas::Program<Message> for Canvas<'_> {
                     .slot_of(pressed.source)
                     .unwrap_or(pressed.slot);
                 let size = doc.pages[document_slot as usize];
-                let (width, height) = fit_page(size, PAGE_MAX_WIDTH, PAGE_MAX_HEIGHT);
+                let (width, height) = fit_page(size, max_width, PAGE_MAX_HEIGHT);
                 let picture = Rectangle {
                     x: point.x - width / 2.0,
                     y: point.y - height / 2.0,
@@ -1452,12 +1481,21 @@ impl canvas::Program<Message> for Canvas<'_> {
 
             if let Some(scrollbar) = scrollbar_rect(bounds.size(), self.state.offset, &self.layout)
             {
+                let scrollbar_hovered = state.scroll_drag.is_some()
+                    || cursor
+                        .position_over(bounds)
+                        .is_some_and(|p| scrollbar.contains(local(p, bounds)));
+                let color = if scrollbar_hovered {
+                    iced::theme::palette::mix(self.palette.scrollbar, self.palette.text, 0.25)
+                } else {
+                    self.palette.scrollbar
+                };
                 let path = canvas::Path::rounded_rectangle(
                     scrollbar.position(),
                     scrollbar.size(),
-                    border::radius(theme::SCROLLBAR_RADIUS),
+                    border::radius(SCROLLBAR_WIDTH / 2.0),
                 );
-                frame.fill(&path, self.palette.scrollbar);
+                frame.fill(&path, color);
             }
         }
 
@@ -1516,7 +1554,7 @@ fn local(point: Point, bounds: Rectangle) -> Point {
 
 fn hit_slot(point: Point, size: Size, offset: f32, layout: &PageLayout) -> Option<u32> {
     if point.x < 0.0
-        || point.x > size.width - SCROLLBAR_WIDTH
+        || point.x > size.width - SCROLLBAR_WIDTH - 4.0
         || point.y < 0.0
         || point.y > size.height
         || layout.tops.is_empty()
@@ -1603,11 +1641,12 @@ mod tests {
         order.reset(2);
         let layout = PageLayout::new(&pages, 280.0, &order, &order);
 
-        assert_eq!(layout.row_height(0), 182.0);
-        assert_eq!(layout.row_height(1), 129.0);
-        assert_eq!(layout.slot_top(1), 182.0);
-        assert_eq!(layout.slot_at(181.0), 0);
-        assert_eq!(layout.slot_at(182.0), 1);
+        assert_eq!(layout.row_height(0), 191.0);
+        assert_eq!(layout.row_height(1), 163.0);
+        assert_eq!(layout.slot_top(0), LIST_TOP_PAD);
+        assert_eq!(layout.slot_top(1), LIST_TOP_PAD + 191.0);
+        assert_eq!(layout.slot_at(LIST_TOP_PAD + 190.0), 0);
+        assert_eq!(layout.slot_at(LIST_TOP_PAD + 191.0), 1);
     }
 
     #[test]
@@ -1629,8 +1668,8 @@ mod tests {
 
         let layout = PageLayout::new(&pages, 280.0, &preview, &document_order);
 
-        assert_eq!(layout.row_height(0), 129.0);
-        assert_eq!(layout.row_height(1), 182.0);
+        assert_eq!(layout.row_height(0), 163.0);
+        assert_eq!(layout.row_height(1), 191.0);
     }
 
     #[test]

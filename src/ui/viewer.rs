@@ -1534,6 +1534,7 @@ impl Viewer {
 
     /// Pages intersecting the top frosted-glass toolbar strip, expressed in
     /// window coordinates so the blurred backdrop tracks scrolling 1:1.
+    #[allow(dead_code)]
     pub(crate) fn backdrop_pages(
         &self,
         reader_origin: Vector,

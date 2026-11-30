@@ -4,6 +4,7 @@
 ;   VERSION   the version from Cargo.toml, e.g. 0.1.0
 ;   DIST      the directory holding Folio Flow.exe, pdfium.dll and the licences
 ;   ICON      the application icon (.ico)
+;   PDF_ICON  the associated PDF document icon (.ico)
 ;   OUTFILE   where to write the installer
 ;   PUBLISHER (optional) the name shown as publisher in Windows' app list
 ;
@@ -95,6 +96,7 @@ Section "Install"
   File "${DIST}\LICENSE.pdfium"
   File "${DIST}\LICENSE.lucide"
   File "/oname=folio.ico" "${ICON}"
+  File "/oname=pdf-doc.ico" "${PDF_ICON}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   WriteRegStr HKCU "${SETTINGS_KEY}" "InstallDir" "$INSTDIR"
@@ -119,7 +121,7 @@ Section "Install"
 
   ; The document type, with Open and Print verbs.
   WriteRegStr HKCU "${CLASSES}\${PROGID}" "" "Folio Flow PDF"
-  WriteRegStr HKCU "${CLASSES}\${PROGID}\DefaultIcon" "" "$INSTDIR\folio.ico"
+  WriteRegStr HKCU "${CLASSES}\${PROGID}\DefaultIcon" "" "$INSTDIR\pdf-doc.ico"
   WriteRegStr HKCU "${CLASSES}\${PROGID}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
   WriteRegStr HKCU "${CLASSES}\${PROGID}\shell\print\command" "" '"$INSTDIR\${EXE}" "%1" --print'
   WriteRegStr HKCU "${CLASSES}\${PROGID}\Application" "ApplicationName" "${NAME}"
@@ -129,7 +131,7 @@ Section "Install"
   ; Offer it for .pdf without taking the association over.
   WriteRegStr HKCU "${CLASSES}\.pdf\OpenWithProgids" "${PROGID}" ""
   WriteRegStr HKCU "${CLASSES}\Applications\${EXE}" "FriendlyAppName" "${NAME}"
-  WriteRegStr HKCU "${CLASSES}\Applications\${EXE}\DefaultIcon" "" "$INSTDIR\folio.ico"
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE}\DefaultIcon" "" "$INSTDIR\pdf-doc.ico"
   WriteRegStr HKCU "${CLASSES}\Applications\${EXE}\SupportedTypes" ".pdf" ""
   WriteRegStr HKCU "${CLASSES}\Applications\${EXE}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
   WriteRegStr HKCU "${CLASSES}\Applications\${EXE}\shell\print\command" "" '"$INSTDIR\${EXE}" "%1" --print'
@@ -157,6 +159,7 @@ Section "Uninstall"
   Delete "$INSTDIR\LICENSE.pdfium"
   Delete "$INSTDIR\LICENSE.lucide"
   Delete "$INSTDIR\folio.ico"
+  Delete "$INSTDIR\pdf-doc.ico"
   Delete "$INSTDIR\uninstall.exe"
   ; Only the files above are removed, and the directory only if that leaves
   ; it empty: it may be a folder the user chose that holds other things.

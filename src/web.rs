@@ -88,7 +88,10 @@ fn registration_entries(exe_path: &str) -> Vec<(String, String, String)> {
     let exe_name = exe_file_name(exe_path);
     let command = format!("\"{exe_path}\" \"%1\"");
     let print_command = format!("\"{exe_path}\" \"%1\" --print");
-    let icon = format!("\"{exe_path}\",0");
+    // Index 0 is the application icon (`folio.ico`); index 1 is the associated
+    // PDF document icon (`pdf-doc.ico`).
+    let app_icon = format!("\"{exe_path}\",0");
+    let doc_icon = format!("\"{exe_path}\",1");
     let progid_key = format!(r"Software\Classes\{PDF_PROGID}");
     let app_key = format!(r"Software\Classes\Applications\{exe_name}");
 
@@ -97,7 +100,7 @@ fn registration_entries(exe_path: &str) -> Vec<(String, String, String)> {
         (
             format!(r"{progid_key}\DefaultIcon"),
             String::new(),
-            icon.clone(),
+            doc_icon.clone(),
         ),
         (
             format!(r"{progid_key}\shell\open\command"),
@@ -122,7 +125,7 @@ fn registration_entries(exe_path: &str) -> Vec<(String, String, String)> {
         (
             format!(r"{progid_key}\Application"),
             "ApplicationIcon".into(),
-            icon.clone(),
+            app_icon.clone(),
         ),
         (
             r"Software\Classes\.pdf\OpenWithProgids".into(),
@@ -134,11 +137,7 @@ fn registration_entries(exe_path: &str) -> Vec<(String, String, String)> {
             "FriendlyAppName".into(),
             APP_DISPLAY_NAME.into(),
         ),
-        (
-            format!(r"{app_key}\DefaultIcon"),
-            String::new(),
-            icon.clone(),
-        ),
+        (format!(r"{app_key}\DefaultIcon"), String::new(), doc_icon),
         (
             format!(r"{app_key}\SupportedTypes"),
             ".pdf".into(),
@@ -164,7 +163,7 @@ fn registration_entries(exe_path: &str) -> Vec<(String, String, String)> {
             "ApplicationDescription".into(),
             APP_DESCRIPTION.into(),
         ),
-        (CAPABILITIES_KEY.into(), "ApplicationIcon".into(), icon),
+        (CAPABILITIES_KEY.into(), "ApplicationIcon".into(), app_icon),
         (
             format!(r"{CAPABILITIES_KEY}\FileAssociations"),
             ".pdf".into(),
@@ -594,11 +593,12 @@ mod tests {
         };
 
         let expected_cmd = format!("\"{exe}\" \"%1\"");
-        let expected_icon = format!("\"{exe}\",0");
+        let expected_app_icon = format!("\"{exe}\",0");
+        let expected_doc_icon = format!("\"{exe}\",1");
 
         assert_eq!(
             lookup(r"Software\Classes\FolioFlow.PDF\DefaultIcon", ""),
-            Some(expected_icon.as_str())
+            Some(expected_doc_icon.as_str())
         );
         assert_eq!(
             lookup(r"Software\Classes\FolioFlow.PDF\shell\open\command", ""),
@@ -609,7 +609,7 @@ mod tests {
                 r"Software\Classes\FolioFlow.PDF\Application",
                 "ApplicationIcon"
             ),
-            Some(expected_icon.as_str())
+            Some(expected_app_icon.as_str())
         );
         assert_eq!(
             lookup(r"Software\Classes\.pdf\OpenWithProgids", "FolioFlow.PDF"),
@@ -620,7 +620,7 @@ mod tests {
                 r"Software\Classes\Applications\Folio Flow Portable.exe\DefaultIcon",
                 ""
             ),
-            Some(expected_icon.as_str())
+            Some(expected_doc_icon.as_str())
         );
         assert_eq!(
             lookup(
@@ -631,7 +631,7 @@ mod tests {
         );
         assert_eq!(
             lookup(r"Software\Folio Flow\Capabilities", "ApplicationIcon"),
-            Some(expected_icon.as_str())
+            Some(expected_app_icon.as_str())
         );
         assert_eq!(
             lookup(r"Software\RegisteredApplications", "Folio Flow"),

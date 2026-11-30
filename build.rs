@@ -15,6 +15,10 @@ fn main() {
 
     if target.contains("windows") {
         embed_icon(&manifest_dir, &pkg_version, &display_version, build_number);
+    } else if target.contains("apple-darwin")
+        && std::env::var("PROFILE").as_deref() != Ok("release")
+    {
+        embed_macos_info_plist(&pkg_version, &display_version);
     }
 
     let library = if target.contains("windows") {
@@ -97,22 +101,62 @@ fn resolve_display_version(manifest_dir: &Path, pkg_version: &str) -> (String, u
     }
 }
 
-/// Links `assets/icon/folio.ico` and `VERSIONINFO` into the executable as its
-/// Windows resources.
+/// Embeds an `Info.plist` into the Mach-O `__TEXT,__info_plist` section for
+/// macOS builds so `NSBundle.mainBundle` reports "Folio Flow" even when running
+/// the bare binary outside a `.app` bundle during development.
+fn embed_macos_info_plist(pkg_version: &str, display_version: &str) {
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let plist_path = out_dir.join("Info.plist");
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Folio Flow</string>
+  <key>CFBundleDisplayName</key><string>Folio Flow</string>
+  <key>CFBundleIdentifier</key><string>com.kelsoz.folio-flow</string>
+  <key>CFBundleShortVersionString</key><string>{pkg_version}</string>
+  <key>CFBundleVersion</key><string>{display_version}</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+"#
+    );
+    std::fs::write(&plist_path, plist).expect("write Info.plist");
+    println!("cargo:rustc-link-arg-bin=folio=-Wl,-sectcreate,__TEXT,__info_plist");
+    println!(
+        "cargo:rustc-link-arg-bin=folio=-Wl,{}",
+        plist_path.display()
+    );
+}
+
+/// Links `assets/icon/folio.ico` (app icon, index 0), `assets/icon/pdf-doc.ico`
+/// (associated PDF document icon, index 1), and `VERSIONINFO` into the Windows
+/// executable as its resources.
 ///
 /// The resource file is written here rather than by a resource compiler,
 /// which the cross-build does not have: the linker takes a `.res` as it is.
 fn embed_icon(manifest_dir: &Path, pkg_version: &str, display_version: &str, build_number: u16) {
-    let icon = manifest_dir.join("assets/icon/folio.ico");
+    let app_icon = manifest_dir.join("assets/icon/folio.ico");
+    let pdf_icon = manifest_dir.join("assets/icon/pdf-doc.ico");
 
-    println!("cargo:rerun-if-changed={}", icon.display());
+    println!("cargo:rerun-if-changed={}", app_icon.display());
+    println!("cargo:rerun-if-changed={}", pdf_icon.display());
 
-    let ico = std::fs::read(&icon).expect("read folio.ico");
+    let app_ico = std::fs::read(&app_icon).expect("read folio.ico");
+    let pdf_ico = std::fs::read(&pdf_icon).expect("read pdf-doc.ico");
     let resource = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("icon.res");
 
     std::fs::write(
         &resource,
-        windows_resources(&ico, pkg_version, display_version, build_number),
+        windows_resources(
+            &app_ico,
+            &pdf_ico,
+            pkg_version,
+            display_version,
+            build_number,
+        ),
     )
     .expect("write icon.res");
 
@@ -120,40 +164,27 @@ fn embed_icon(manifest_dir: &Path, pkg_version: &str, display_version: &str, bui
     println!("cargo:rustc-link-arg-bins={}", resource.display());
 }
 
-/// A `.res` file holding the images of an `.ico` file, the group that lists
-/// them, and a `VERSIONINFO` resource for Explorer / Default Apps metadata.
-fn windows_resources(
-    ico: &[u8],
-    pkg_version: &str,
-    display_version: &str,
-    build_number: u16,
-) -> Vec<u8> {
+/// Appends one `.ico` file as an `RT_GROUP_ICON` resource (`group_id`) plus its
+/// individual `RT_ICON` images starting at `*next_icon_id`.
+fn push_icon_group(resource: &mut Vec<u8>, ico: &[u8], group_id: u16, next_icon_id: &mut u16) {
     const RT_ICON: u16 = 3;
     const RT_GROUP_ICON: u16 = 14;
-    const RT_VERSION: u16 = 16;
     const LANGUAGE_NEUTRAL: u16 = 0;
-    const LANGUAGE_EN_US: u16 = 0x0409;
     /// Size of the `.ico` header, and of each entry of its directory.
     const HEADER: usize = 6;
     const ENTRY: usize = 16;
 
     let count = usize::from(u16::from_le_bytes([ico[4], ico[5]]));
-
-    // Every .res file opens with an empty entry.
-    let mut resource = Vec::new();
-    push_resource(&mut resource, 0, 0, LANGUAGE_NEUTRAL, &[]);
-
-    // The group is the .ico directory again, with each image's offset in
-    // the file replaced by the identifier of its resource.
     let mut group = ico[..HEADER].to_vec();
 
-    for (index, entry) in ico[HEADER..].chunks_exact(ENTRY).take(count).enumerate() {
-        let id = u16::try_from(index + 1).unwrap();
+    for entry in ico[HEADER..].chunks_exact(ENTRY).take(count) {
+        let id = *next_icon_id;
+        *next_icon_id = id.checked_add(1).expect("icon resource id overflow");
         let size = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
         let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
 
         push_resource(
-            &mut resource,
+            resource,
             RT_ICON,
             id,
             LANGUAGE_NEUTRAL,
@@ -163,8 +194,31 @@ fn windows_resources(
         group.extend_from_slice(&id.to_le_bytes());
     }
 
-    // Explorer shows the group with the lowest identifier.
-    push_resource(&mut resource, RT_GROUP_ICON, 1, LANGUAGE_NEUTRAL, &group);
+    push_resource(resource, RT_GROUP_ICON, group_id, LANGUAGE_NEUTRAL, &group);
+}
+
+/// A `.res` file holding the app icon (group 1 / index 0), the associated PDF
+/// document icon (group 2 / index 1), and `VERSIONINFO` metadata.
+fn windows_resources(
+    app_ico: &[u8],
+    pdf_ico: &[u8],
+    pkg_version: &str,
+    display_version: &str,
+    build_number: u16,
+) -> Vec<u8> {
+    const RT_VERSION: u16 = 16;
+    const LANGUAGE_NEUTRAL: u16 = 0;
+    const LANGUAGE_EN_US: u16 = 0x0409;
+
+    // Every .res file opens with an empty entry.
+    let mut resource = Vec::new();
+    push_resource(&mut resource, 0, 0, LANGUAGE_NEUTRAL, &[]);
+
+    let mut next_icon_id = 1_u16;
+    // Explorer shows the group with the lowest identifier (index 0) for the exe.
+    push_icon_group(&mut resource, app_ico, 1, &mut next_icon_id);
+    // Index 1 (`Folio Flow.exe,1`) is referenced by PDF file associations.
+    push_icon_group(&mut resource, pdf_ico, 2, &mut next_icon_id);
 
     let version_info = build_version_info(pkg_version, display_version, build_number);
     push_resource(&mut resource, RT_VERSION, 1, LANGUAGE_EN_US, &version_info);

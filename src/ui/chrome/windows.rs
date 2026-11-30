@@ -4,7 +4,6 @@ use iced::widget::{container, row, scrollable};
 use iced::{Center, Element, Fill, Length, Padding};
 
 use crate::app::{App, Message};
-use crate::ui::theme;
 
 use super::{
     ACTION_WIDTH, CAPSULE_PADDING_X, CAPSULE_PADDING_Y, FILE_WIDTH, FULL_WIDTH, WIDE_ACTION_WIDTH,
@@ -13,8 +12,9 @@ use super::{
 };
 
 pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
-    let edge = theme::edge(width);
-    let height = theme::chrome_height(width);
+    let layout = app.top_chrome_layout_at(width);
+    let edge = layout.top_edge;
+    let height = layout.primary_height;
     let palette = app.palette;
 
     let content: Element<'_, Message> = if width < FULL_WIDTH {
@@ -68,7 +68,7 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
 
     let panel = container(content)
         .width(Fill)
-        .height(edge + height)
+        .height(layout.chrome_box_height())
         .padding(Padding {
             top: edge,
             right: edge,

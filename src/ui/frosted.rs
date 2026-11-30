@@ -51,6 +51,7 @@ impl BlurredThumbnail {
 }
 
 /// One PDF page intersecting the top frosted toolbar strip, in window coords.
+#[allow(dead_code)]
 pub(crate) struct BackdropPage {
     pub rect: Rectangle,
     pub blurred: Option<BlurredThumbnail>,
@@ -198,6 +199,7 @@ fn box_blur_vertical(
 
 /// Top frosted-glass backdrop strip rendered directly beneath the floating
 /// toolbar chrome.
+#[allow(dead_code)]
 pub(crate) fn top_bar<'a, Message: 'a>(
     palette: Palette,
     pages: Vec<BackdropPage>,

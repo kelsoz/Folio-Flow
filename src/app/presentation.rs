@@ -2,11 +2,11 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 use iced::keyboard::{self, Key, key::Named};
+#[cfg(not(target_os = "macos"))]
 use iced::window;
 
 use crate::motion::Tween;
 use crate::reading::Position;
-use crate::ui;
 
 use super::navigation;
 use super::{App, Message, ViewMode};
@@ -92,9 +92,19 @@ impl App {
         self.refresh_page_input();
         self.sync();
 
-        window::oldest()
-            .and_then(|id| window::set_mode::<Message>(id, window::Mode::Fullscreen))
-            .discard()
+        #[cfg(target_os = "macos")]
+        {
+            self.presentation_fade = Tween::new(1.0);
+            self.presentation_fade
+                .retarget(0.0, Duration::from_millis(240));
+            super::native_window::enter_macos_presentation_task()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            window::oldest()
+                .and_then(|id| window::set_mode::<Message>(id, window::Mode::Fullscreen))
+                .discard()
+        }
     }
 
     pub(super) fn stop_presentation(&mut self) -> Task<Message> {
@@ -115,11 +125,7 @@ impl App {
         self.viewer.set_viewport(if self.immersive {
             self.window_size
         } else {
-            ui::page_view_size(
-                self.window_size,
-                self.motion.sidebar.value,
-                self.sidebar.width,
-            )
+            self.page_view_size_at(self.window_size)
         });
         self.viewer.restore_reading_position(&reading);
         if session.restore.view_mode == ViewMode::Organizer {
@@ -135,9 +141,20 @@ impl App {
         super::native_window::set_frame_resize_enabled(true);
 
         let revision = self.next_window_state_revision();
-        window::oldest()
-            .and_then(|id| window::set_mode::<Message>(id, window::Mode::Windowed))
-            .then(move |_| super::maximized_state_task(revision))
+        #[cfg(target_os = "macos")]
+        {
+            self.presentation_fade = Tween::new(0.65);
+            self.presentation_fade
+                .retarget(0.0, Duration::from_millis(180));
+            super::native_window::exit_macos_presentation_task()
+                .chain(super::maximized_state_task(revision))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            window::oldest()
+                .and_then(|id| window::set_mode::<Message>(id, window::Mode::Windowed))
+                .then(move |_| super::maximized_state_task(revision))
+        }
     }
 
     pub(super) fn presentation_step(&mut self, direction: i32) -> Task<Message> {

@@ -1,6 +1,7 @@
 //! Application state and the message loop.
 
 mod file_dialog;
+mod macos_menu;
 pub(crate) mod native_window;
 mod navigation;
 mod presentation;
@@ -181,6 +182,8 @@ pub enum Message {
     Engine,
     /// Another launch asked this window to focus an already-open document.
     ExternalActivate(crate::instance::ActivationCommand),
+    /// Native macOS application menu bar action.
+    MenuCommand(macos_menu::MenuCommand),
     Viewer(Interaction),
     SetView(ViewMode),
     SetReadingLayout(bool),
@@ -565,6 +568,7 @@ pub struct App {
     pub window_maximized: bool,
     window_state_revision: u64,
     window_shown: bool,
+    last_menu_state: Option<macos_menu::MenuState>,
     pub page_input: String,
     pub find: Find,
     pub toast: Option<Toast>,
@@ -578,6 +582,7 @@ pub struct App {
     pub external_drop: file_drop::State,
     pub dialog: Option<dialog::State>,
     pub dialog_motion: Tween,
+    pub presentation_fade: Tween,
     dialog_serial: u64,
     estimate_revision: u64,
     leave_action: Option<LeaveAction>,
@@ -694,6 +699,7 @@ impl App {
             window_maximized: false,
             window_state_revision: 0,
             window_shown: !cfg!(windows) || cfg!(test),
+            last_menu_state: None,
             page_input: String::new(),
             find: Find::default(),
             toast: None,
@@ -711,6 +717,7 @@ impl App {
             external_drop: file_drop::State::default(),
             dialog: None,
             dialog_motion: Tween::new(0.0),
+            presentation_fade: Tween::new(0.0),
             dialog_serial: 0,
             estimate_revision: 0,
             leave_action: None,
@@ -748,18 +755,15 @@ impl App {
         app.motion.sidebar = crate::motion::Spring::new(if app.sidebar.open { 1.0 } else { 0.0 });
 
         let window_size = app.options.window_size.unwrap_or(WINDOW);
-        let view = ui::page_view_size_for(
-            app.chrome_style,
-            window_size,
-            app.motion.sidebar.value,
-            app.sidebar.width,
-        );
+        let top_layout = app.top_chrome_layout_at(window_size.width);
+        let view = app.page_view_size_at(window_size);
 
-        app.viewer
-            .set_frosted_backdrop(app.chrome_style == theme::ChromeStyle::MacOs);
+        // Frosted top-bar backdrop is kept off for now; it can be wired to a
+        // dedicated Settings toggle later.
+        app.viewer.set_frosted_backdrop(false);
         app.viewer.set_viewport(view);
         app.sidebar.height = (window_size.height
-            - theme::sidebar_top_for(app.chrome_style, window_size.width)
+            - top_layout.sidebar_top
             - theme::sidebar_bottom_for(app.chrome_style))
         .max(0.0)
             - sidebar::header_height(app.chrome_style);
@@ -787,6 +791,24 @@ impl App {
             }));
         }
         let activations = Task::stream(activate_rx.map(Message::ExternalActivate));
+        let menu_events = if cfg!(target_os = "macos") && !cfg!(test) {
+            let (menu_tx, menu_rx) = mpsc::unbounded();
+            macos_menu::install_sink(Box::new(move |command| {
+                let _ = menu_tx.unbounded_send(command);
+            }));
+            Task::stream(menu_rx.map(Message::MenuCommand))
+        } else {
+            Task::none()
+        };
+        let open_file_events = if cfg!(target_os = "macos") && !cfg!(test) {
+            let (open_tx, open_rx) = mpsc::unbounded();
+            macos_menu::install_open_file_handler(Box::new(move |path| {
+                let _ = open_tx.unbounded_send(path);
+            }));
+            Task::stream(open_rx.map(|path| Message::Open(Some(path))))
+        } else {
+            Task::none()
+        };
         let scale = window::oldest()
             .and_then(window::scale_factor)
             .map(Message::ScaleFactor);
@@ -799,7 +821,15 @@ impl App {
 
         (
             app,
-            Task::batch([events, activations, scale, maximized, system_theme]),
+            Task::batch([
+                events,
+                activations,
+                menu_events,
+                open_file_events,
+                scale,
+                maximized,
+                system_theme,
+            ]),
         )
     }
 
@@ -835,14 +865,45 @@ impl App {
         (clamped > min + 1.0).then_some(clamped.round())
     }
 
+    /// Height of the optional secondary toolbar row shown directly beneath the
+    /// primary toolbar (e.g. the upcoming annotation tools bar). Returns `0.0`
+    /// while hidden; wiring a toggle or tween here automatically shifts the
+    /// top chrome background, content viewports, transitions, find bar, and
+    /// Windows sidebar in lockstep.
+    pub(crate) fn secondary_toolbar_height(&self) -> f32 {
+        0.0
+    }
+
+    pub(crate) fn top_chrome_layout_at(&self, width: f32) -> theme::TopChromeLayout {
+        theme::top_chrome_layout(self.chrome_style, width, self.secondary_toolbar_height())
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn top_chrome_layout(&self) -> theme::TopChromeLayout {
+        self.top_chrome_layout_at(self.window_size.width)
+    }
+
+    pub(crate) fn reader_insets_at(&self, width: f32) -> iced::Padding {
+        theme::reader_insets_with_top(
+            self.chrome_style,
+            width,
+            self.motion.sidebar.value,
+            self.sidebar.width,
+            self.top_chrome_layout_at(width),
+        )
+    }
+
+    pub(crate) fn page_view_size_at(&self, window: Size) -> Size {
+        let insets = self.reader_insets_at(window.width);
+        Size::new(
+            (window.width - insets.left - insets.right).max(1.0),
+            (window.height - insets.top - insets.bottom).max(1.0),
+        )
+    }
+
     fn sync_reader_viewport(&mut self) {
         if !self.immersive && !self.presenting() && self.view_mode == ViewMode::Reader {
-            let view = ui::page_view_size_for(
-                self.chrome_style,
-                self.window_size,
-                self.motion.sidebar.value,
-                self.sidebar.width,
-            );
+            let view = self.page_view_size_at(self.window_size);
             self.viewer.set_viewport(view);
         }
     }
@@ -891,6 +952,7 @@ impl App {
 
     fn needs_animation_frames(&self, now: Instant) -> bool {
         self.dialog_motion.is_active(now)
+            || self.presentation_fade.is_active(now)
             || self.motion.is_active(now)
             || self.viewer.scrolling()
             || self.sidebar.scrolling()
@@ -1547,16 +1609,12 @@ impl App {
             self.viewer.set_double_page(double_page);
         }
         let size = self.window_size;
+        let top_layout = self.top_chrome_layout_at(size.width);
         match mode {
             ViewMode::Reader => self.viewer.set_viewport(if self.immersive {
                 size
             } else {
-                ui::page_view_size_for(
-                    self.chrome_style,
-                    size,
-                    self.motion.sidebar.value,
-                    self.sidebar.width,
-                )
+                self.page_view_size_at(size)
             }),
             ViewMode::Organizer => self.organizer.set_size(
                 Size::new(
@@ -1565,7 +1623,7 @@ impl App {
                         - if self.immersive {
                             0.0
                         } else {
-                            theme::content_top_for(self.chrome_style, size.width)
+                            top_layout.content_top
                         })
                     .max(0.0),
                 ),
@@ -1807,7 +1865,98 @@ impl App {
                 .reveal_source(self.viewer_source(page), &self.order, &self.viewer_order);
         }
 
-        Task::batch([produced, task])
+        let menu_sync = self.sync_menu_task();
+        Task::batch([produced, task, menu_sync])
+    }
+
+    fn menu_state(&self) -> macos_menu::MenuState {
+        let has_document = self.viewer.document().is_some() && self.opening.is_none();
+        let has_target = match self.view_mode {
+            ViewMode::Reader => has_document,
+            ViewMode::Organizer => has_document && !self.organizer.selected.is_empty(),
+        };
+        macos_menu::MenuState {
+            language: self.language,
+            has_document,
+            busy: self.document_busy(),
+            dirty: self.edits.dirty(),
+            can_undo: self.edits.can_undo(),
+            can_redo: self.edits.can_redo(),
+            can_extract: has_target,
+            can_delete: has_target && self.can_delete(),
+            can_find_step: self.find.open && self.viewer.match_count() > 0,
+            sidebar_open: self.sidebar.open,
+            view_mode: self.view_mode,
+            double_page: self.viewer.is_double_page(),
+            can_back: self.can_navigate_back(),
+            can_forward: self.can_navigate_forward(),
+            immersive: self.immersive,
+            presenting: self.presenting(),
+            dialog_open: self.dialog.is_some(),
+        }
+    }
+
+    fn sync_menu_task(&mut self) -> Task<Message> {
+        if !cfg!(target_os = "macos") || cfg!(test) {
+            return Task::none();
+        }
+        let state = self.menu_state();
+        if self.last_menu_state == Some(state) {
+            return Task::none();
+        }
+        self.last_menu_state = Some(state);
+        window::oldest()
+            .and_then(move |id| window::run(id, move |_| macos_menu::sync(state)))
+            .discard()
+    }
+
+    fn handle_menu_command(&mut self, command: macos_menu::MenuCommand) -> Task<Message> {
+        use macos_menu::MenuCommand;
+
+        match command {
+            MenuCommand::About => self.handle(Message::ShowAbout),
+            MenuCommand::Settings => self.handle(Message::ShowSettings),
+            MenuCommand::Quit => self.handle(Message::WindowAction(WindowAction::Close)),
+            MenuCommand::Open => self.handle(Message::OpenDialog),
+            MenuCommand::Save => self.handle(Message::Save),
+            MenuCommand::SaveAs => self.handle(Message::SaveAs),
+            MenuCommand::CloseDocument => self.handle(Message::CloseDocument),
+            MenuCommand::Export => self.handle(Message::Export),
+            MenuCommand::Compact => self.handle(Message::Compact),
+            MenuCommand::Print => self.handle(Message::Print),
+            MenuCommand::Undo => self.handle(Message::Undo),
+            MenuCommand::Redo => self.handle(Message::Redo),
+            MenuCommand::Find => self.handle(Message::Find),
+            MenuCommand::FindNext => self.handle(Message::FindStep(1)),
+            MenuCommand::FindPrev => self.handle(Message::FindStep(-1)),
+            MenuCommand::RotateLeft => self.handle(Message::Rotate(-1)),
+            MenuCommand::RotateRight => self.handle(Message::Rotate(1)),
+            MenuCommand::Extract => self.handle(Message::Extract),
+            MenuCommand::DeletePages => self.handle(Message::DeletePages),
+            MenuCommand::ToggleSidebar => self.handle(Message::ToggleSidebar),
+            MenuCommand::SinglePage => self.handle(Message::SetReadingLayout(false)),
+            MenuCommand::DoublePage => self.handle(Message::SetReadingLayout(true)),
+            MenuCommand::Organizer => self.handle(Message::SetView(ViewMode::Organizer)),
+            MenuCommand::ZoomIn => {
+                if self.view_mode == ViewMode::Reader && self.viewer.document().is_some() {
+                    self.viewer.zoom_step(1);
+                }
+                Task::none()
+            }
+            MenuCommand::ZoomOut => {
+                if self.view_mode == ViewMode::Reader && self.viewer.document().is_some() {
+                    self.viewer.zoom_step(-1);
+                }
+                Task::none()
+            }
+            MenuCommand::ZoomReset => self.handle(Message::ZoomReset),
+            MenuCommand::FitWidth => self.handle(Message::Fit(Fit::Width)),
+            MenuCommand::FitPage => self.handle(Message::Fit(Fit::Page)),
+            MenuCommand::NavigateBack => self.handle(Message::NavigateBack),
+            MenuCommand::NavigateForward => self.handle(Message::NavigateForward),
+            MenuCommand::ToggleImmersive => self.handle(Message::ToggleImmersive),
+            MenuCommand::StartPresentation => self.start_presentation(false),
+        }
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -1868,6 +2017,7 @@ impl App {
                 }
                 self.motion.advance(now);
                 self.dialog_motion.advance(now);
+                self.presentation_fade.advance(now);
                 if self.dialog_motion.value <= 0.001 && self.dialog_motion.to == 0.0 {
                     self.dialog = None;
                 }
@@ -1902,6 +2052,7 @@ impl App {
             Message::ExternalActivate(command) => {
                 let _ = self.focus_open_document(&command.document);
             }
+            Message::MenuCommand(command) => return self.handle_menu_command(command),
             Message::Viewer(interaction) => match interaction {
                 Interaction::Resized(size) => {
                     // Published while the first frame was being drawn.
@@ -3465,6 +3616,11 @@ impl App {
 
     fn document_shortcut(&self, key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
         if !modifiers.command() {
+            return None;
+        }
+        #[cfg(target_os = "macos")]
+        if modifiers.control() {
+            // Do not hijack macOS system shortcuts such as Ctrl+Cmd+F (native full screen).
             return None;
         }
 
@@ -6158,7 +6314,12 @@ mod tests {
         // There is no window, so no layout: the view is the size assumed.
         assert_eq!(
             app.viewer.viewport(),
-            ui::page_view_size(WINDOW, app.motion.sidebar.value, app.sidebar.width)
+            ui::page_view_size_for(
+                app.chrome_style,
+                WINDOW,
+                app.motion.sidebar.value,
+                app.sidebar.width
+            )
         );
         assert!(app.opening.is_some());
 
@@ -6616,7 +6777,7 @@ mod tests {
         app.motion.sidebar.value = 1.0;
         app.motion.sidebar.target = 1.0;
         app.find.open = true;
-        let initial_viewport = ui::page_view_size(WINDOW, 1.0, None);
+        let initial_viewport = ui::page_view_size_for(app.chrome_style, WINDOW, 1.0, None);
         app.viewer.set_viewport(initial_viewport);
 
         // Preview widens sidebar and narrows reader viewport.
@@ -6626,7 +6787,7 @@ mod tests {
         assert_eq!(app.sidebar.width, Some(400.0));
         assert_eq!(
             app.viewer.viewport(),
-            ui::page_view_size(WINDOW, 1.0, Some(400.0))
+            ui::page_view_size_for(app.chrome_style, WINDOW, 1.0, Some(400.0))
         );
         assert!(app.viewer.viewport().width < initial_viewport.width);
 
@@ -6819,7 +6980,7 @@ mod tests {
         assert!(ui.find("Bookmarks").is_ok());
         assert!(ui.find("Settings…").is_ok());
         assert!(ui.find("Close Document").is_ok());
-        assert!(ui.find("Export").is_ok());
+        assert!(ui.find("Export…").is_ok());
     }
 
     #[test]
@@ -6971,17 +7132,20 @@ mod tests {
                 size,
                 app.view(),
             );
-            // Capsule sits at right: edge(20) + 12 = 32, bottom: 20, width: 74, height: 40.
-            // Back button center: x = 1360 - 32 - 74 + 6 + 15 = 1275, y = 870 - 20 - 20 = 830.
-            // Forward button center: x = 1275 + 32 = 1307, y = 830.
+            // Capsule is right-aligned with the top-right toolbar (`right = edge`,
+            // `bottom = edge`, width 74, height 40).
+            let edge = theme::edge_for(app.chrome_style, size.width);
+            let back_x = size.width - edge - 74.0 + 6.0 + 15.0;
+            let forward_x = back_x + 32.0;
+            let capsule_y = size.height - edge - 20.0;
             let press =
                 iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left));
             let release = iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                 iced::mouse::Button::Left,
             ));
-            ui.point_at(Point::new(1307.0, 830.0));
+            ui.point_at(Point::new(forward_x, capsule_y));
             ui.simulate([press.clone(), release.clone()]);
-            ui.point_at(Point::new(1275.0, 830.0));
+            ui.point_at(Point::new(back_x, capsule_y));
             ui.simulate([press, release]);
             let messages: Vec<_> = ui.into_messages().collect();
             assert!(

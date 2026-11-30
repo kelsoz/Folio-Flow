@@ -9,9 +9,15 @@ use iced::{Background, Border, Color, Padding, Shadow, Vector, border, gradient}
 pub const EDGE: f32 = 20.0;
 pub const SIDEBAR_BOTTOM: f32 = 22.0;
 pub const CHROME_HEIGHT: f32 = 54.0;
-pub const MAC_EDGE: f32 = 20.0;
-pub const MAC_CHROME_HEIGHT: f32 = CHROME_HEIGHT;
-pub const MAC_TITLEBAR_HEIGHT: f32 = EDGE + CHROME_HEIGHT;
+pub const MAC_EDGE: f32 = 10.0;
+pub const MAC_SIDEBAR_GAP: f32 = 8.0;
+pub const MAC_SIDEBAR_RADIUS: f32 = 16.0;
+pub const MAC_CHROME_HEIGHT: f32 = 40.0;
+/// Reserved metrics for the upcoming secondary annotation toolbar row placed
+/// directly beneath the primary toolbar capsules.
+#[allow(dead_code)]
+pub const ANNOTATION_BAR_HEIGHT: f32 = 40.0;
+pub const ANNOTATION_BAR_GAP: f32 = 8.0;
 pub const SIDEBAR_WIDTH: f32 = 222.0;
 pub const SIDEBAR_MAX_RATIO: f32 = 0.45;
 pub const CONTROL: f32 = 30.0;
@@ -98,7 +104,7 @@ impl Radii {
         scrollbar: SCROLLBAR_RADIUS,
         row: 10.0,
         field: CONTROL / 2.0,
-        sidebar_row: 10.0,
+        sidebar_row: SIDEBAR_ROW_RADIUS,
         card: 12.0,
         segment: CONTROL / 2.0 + 3.0,
         tab: 17.0,
@@ -109,6 +115,101 @@ impl Radii {
         progress: 3.0,
         slider_handle: SLIDER_HANDLE_RADIUS,
     };
+}
+
+/// Single source of truth for the vertical geometry of the top chrome area
+/// (primary toolbar row + optional secondary row such as the upcoming
+/// annotation tools bar) and every region positioned beneath it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TopChromeLayout {
+    /// Outer top margin above the primary toolbar capsules.
+    pub top_edge: f32,
+    /// Height of the primary toolbar capsules.
+    pub primary_height: f32,
+    /// Bottom edge of the primary toolbar row (`top_edge + primary_height`).
+    pub primary_bottom: f32,
+    /// Top edge of an optional secondary toolbar row (e.g. annotation bar).
+    pub secondary_top: f32,
+    /// Height of the secondary toolbar row (`0.0` when hidden).
+    pub secondary_height: f32,
+    /// Bottom edge of the top chrome background band; page content and view
+    /// transition animations are clipped strictly below this line.
+    pub bar_height: f32,
+    /// Top edge of non-reader content (such as Organizer and the Find bar).
+    pub content_top: f32,
+    /// Top edge of the Reader viewport container.
+    pub reader_top: f32,
+    /// Top edge of the sidebar container.
+    pub sidebar_top: f32,
+}
+
+impl TopChromeLayout {
+    pub fn for_style(style: ChromeStyle, width: f32, secondary_height: f32) -> Self {
+        let secondary_height = if secondary_height.is_finite() {
+            secondary_height.max(0.0)
+        } else {
+            0.0
+        };
+        let extra = if secondary_height > 0.0 {
+            ANNOTATION_BAR_GAP + secondary_height
+        } else {
+            0.0
+        };
+
+        match style {
+            ChromeStyle::Windows => {
+                let top_edge = edge(width);
+                let primary_height = chrome_height(width);
+                let primary_bottom = top_edge + primary_height;
+                let secondary_top = primary_bottom + ANNOTATION_BAR_GAP;
+                let content_top = primary_bottom + 28.0 + extra;
+                let reader_top = (content_top + 6.0 - 20.0).max(0.0);
+                Self {
+                    top_edge,
+                    primary_height,
+                    primary_bottom,
+                    secondary_top,
+                    secondary_height,
+                    bar_height: reader_top,
+                    content_top,
+                    reader_top,
+                    sidebar_top: content_top,
+                }
+            }
+            ChromeStyle::MacOs => {
+                let top_edge = MAC_EDGE;
+                let primary_height = MAC_CHROME_HEIGHT;
+                let primary_bottom = top_edge + primary_height;
+                let secondary_top = primary_bottom + ANNOTATION_BAR_GAP;
+                let bar_height = primary_bottom + extra + MAC_EDGE;
+                Self {
+                    top_edge,
+                    primary_height,
+                    primary_bottom,
+                    secondary_top,
+                    secondary_height,
+                    bar_height,
+                    content_top: bar_height,
+                    reader_top: bar_height,
+                    sidebar_top: MAC_EDGE,
+                }
+            }
+        }
+    }
+
+    /// Total height occupied by the top chrome widget (primary row plus the
+    /// optional secondary row, excluding the bottom margin above the document).
+    pub fn chrome_box_height(self) -> f32 {
+        if self.secondary_height > 0.0 {
+            self.secondary_top + self.secondary_height
+        } else {
+            self.primary_bottom
+        }
+    }
+}
+
+pub fn top_chrome_layout(style: ChromeStyle, width: f32, secondary_height: f32) -> TopChromeLayout {
+    TopChromeLayout::for_style(style, width, secondary_height)
 }
 
 pub fn edge(_width: f32) -> f32 {
@@ -126,39 +227,27 @@ pub fn chrome_height(_width: f32) -> f32 {
     CHROME_HEIGHT
 }
 
-pub fn chrome_height_for(style: ChromeStyle, width: f32) -> f32 {
-    match style {
-        ChromeStyle::Windows => chrome_height(width),
-        ChromeStyle::MacOs => MAC_CHROME_HEIGHT,
-    }
+#[cfg(test)]
+pub fn content_top(width: f32) -> f32 {
+    top_chrome_layout(ChromeStyle::Windows, width, 0.0).content_top
 }
 
-pub fn content_top(_width: f32) -> f32 {
-    EDGE + CHROME_HEIGHT + 28.0
-}
-
-pub fn content_top_for(_style: ChromeStyle, width: f32) -> f32 {
-    content_top(width)
-}
-
+#[cfg(test)]
 pub fn sidebar_top_for(style: ChromeStyle, width: f32) -> f32 {
-    match style {
-        ChromeStyle::Windows => content_top(width),
-        ChromeStyle::MacOs => 0.0,
-    }
+    top_chrome_layout(style, width, 0.0).sidebar_top
 }
 
 pub fn sidebar_bottom_for(style: ChromeStyle) -> f32 {
     match style {
         ChromeStyle::Windows => SIDEBAR_BOTTOM,
-        ChromeStyle::MacOs => 0.0,
+        ChromeStyle::MacOs => MAC_EDGE,
     }
 }
 
 pub fn sidebar_edge_for(style: ChromeStyle, width: f32) -> f32 {
     match style {
         ChromeStyle::Windows => edge(width),
-        ChromeStyle::MacOs => 0.0,
+        ChromeStyle::MacOs => MAC_EDGE,
     }
 }
 
@@ -190,6 +279,7 @@ pub fn effective_sidebar_width(window_width: f32, custom_width: Option<f32>) -> 
 
 /// The viewer is centred inside its bounds. These insets place the paper at
 /// the V2 design coordinates and reserve space for the animated sidebar.
+#[cfg(test)]
 pub fn reader_insets(
     width: f32,
     sidebar_progress: f32,
@@ -203,19 +293,38 @@ pub fn reader_insets(
     )
 }
 
+#[cfg(test)]
 pub fn reader_insets_for(
     style: ChromeStyle,
     width: f32,
     sidebar_progress: f32,
     custom_sidebar_width: Option<f32>,
 ) -> Padding {
+    reader_insets_with_top(
+        style,
+        width,
+        sidebar_progress,
+        custom_sidebar_width,
+        top_chrome_layout(style, width, 0.0),
+    )
+}
+
+pub fn reader_insets_with_top(
+    style: ChromeStyle,
+    width: f32,
+    sidebar_progress: f32,
+    custom_sidebar_width: Option<f32>,
+    top_layout: TopChromeLayout,
+) -> Padding {
     if style == ChromeStyle::MacOs {
         let progress = sidebar_progress.clamp(0.0, 1.0);
-        let sidebar = effective_sidebar_width(width, custom_sidebar_width) * progress;
+        let sidebar =
+            (MAC_EDGE + effective_sidebar_width(width, custom_sidebar_width) + MAC_SIDEBAR_GAP)
+                * progress;
         return Padding {
             left: sidebar,
             right: 0.0,
-            top: (content_top(width) + 6.0 - 20.0).max(0.0),
+            top: top_layout.reader_top,
             bottom: 0.0,
         };
     }
@@ -235,7 +344,7 @@ pub fn reader_insets_for(
     Padding {
         left: (left - 24.0_f32).max(0.0),
         right: (right - 24.0_f32).max(0.0),
-        top: (content_top(width) + 6.0 - 20.0).max(0.0),
+        top: top_layout.reader_top,
         bottom: 0.0,
     }
 }
@@ -391,137 +500,29 @@ fn floating_shadow(palette: Palette) -> Shadow {
 }
 
 fn glass_background(palette: Palette) -> Background {
-    if palette.chrome == ChromeStyle::Windows {
-        if palette.is_dark {
-            return palette.toolbar.into();
-        }
-        let (top_alpha, bottom_alpha) = (0.82, 0.58);
-        let top = Color {
-            a: top_alpha,
-            ..palette.toolbar
-        };
-        let bottom = Color {
-            a: bottom_alpha,
-            ..palette.toolbar
-        };
-        let glass = gradient::Linear::new(90.0_f32.to_radians())
-            .add_stop(0.0, top)
-            .add_stop(
-                0.48,
-                Color {
-                    a: top_alpha * 0.82,
-                    ..palette.toolbar
-                },
-            )
-            .add_stop(1.0, bottom);
-        return Background::Gradient(glass.into());
+    if palette.is_dark {
+        return palette.toolbar.into();
     }
-
-    let (top, upper, lower, bottom) = if palette.is_dark {
-        (
-            Color {
-                a: 0.48,
-                ..iced::theme::palette::mix(palette.toolbar, Color::WHITE, 0.08)
-            },
-            Color {
-                a: 0.36,
-                ..palette.toolbar
-            },
-            Color {
-                a: 0.32,
-                ..palette.toolbar
-            },
-            Color {
-                a: 0.40,
-                ..iced::theme::palette::mix(palette.toolbar, Color::WHITE, 0.04)
-            },
-        )
-    } else {
-        (
-            Color {
-                a: 0.68,
-                ..Color::WHITE
-            },
-            Color {
-                a: 0.50,
-                ..palette.toolbar
-            },
-            Color {
-                a: 0.44,
-                ..palette.toolbar
-            },
-            Color {
-                a: 0.58,
-                ..Color::WHITE
-            },
-        )
+    let (top_alpha, bottom_alpha) = (0.82, 0.58);
+    let top = Color {
+        a: top_alpha,
+        ..palette.toolbar
     };
-    let glass = gradient::Linear::new(180.0_f32.to_radians())
+    let bottom = Color {
+        a: bottom_alpha,
+        ..palette.toolbar
+    };
+    let glass = gradient::Linear::new(90.0_f32.to_radians())
         .add_stop(0.0, top)
-        .add_stop(0.24, upper)
-        .add_stop(0.80, lower)
-        .add_stop(1.0, bottom);
-
-    Background::Gradient(glass.into())
-}
-
-/// Outer refractive specular bevel ring that gives floating glass capsules a
-/// tangible 3D rim thickness (bright overhead top lip, subtle side attenuation,
-/// and secondary bottom light bounce).
-pub fn capsule_rim(palette: Palette) -> container::Style {
-    let radius = palette.radii().capsule;
-    let rim = if palette.is_dark {
-        gradient::Linear::new(180.0_f32.to_radians())
-            .add_stop(0.0, rgba(0xffffff, 0.38))
-            .add_stop(0.22, rgba(0xffffff, 0.12))
-            .add_stop(0.78, rgba(0xffffff, 0.07))
-            .add_stop(1.0, rgba(0xffffff, 0.24))
-    } else {
-        gradient::Linear::new(180.0_f32.to_radians())
-            .add_stop(0.0, rgba(0xffffff, 0.96))
-            .add_stop(0.28, rgba(0xffffff, 0.58))
-            .add_stop(0.76, rgba(0xffffff, 0.46))
-            .add_stop(1.0, rgba(0xffffff, 0.84))
-    };
-    let outer_edge = if palette.is_dark {
-        rgba(0x000000, 0.38)
-    } else {
-        rgba(0x000000, 0.10)
-    };
-    container::Style {
-        background: Some(Background::Gradient(rim.into())),
-        text_color: Some(palette.text),
-        border: Border {
-            color: outer_edge,
-            width: 1.0,
-            radius: border::radius(radius),
-        },
-        shadow: Shadow {
-            color: Color {
-                a: if palette.is_dark { 0.34 } else { 0.14 },
-                ..palette.shadow
+        .add_stop(
+            0.48,
+            Color {
+                a: top_alpha * 0.82,
+                ..palette.toolbar
             },
-            offset: Vector::new(0.0, if palette.is_dark { 5.0 } else { 6.0 }),
-            blur_radius: if palette.is_dark { 22.0 } else { 20.0 },
-        },
-        snap: false,
-    }
-}
-
-/// Inner translucent glass fill nested concentrically inside [`capsule_rim`].
-pub fn capsule_body(palette: Palette) -> container::Style {
-    let radius = (palette.radii().capsule - 1.5).max(0.0);
-    container::Style {
-        background: Some(glass_background(palette)),
-        text_color: Some(palette.text),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: border::radius(radius),
-        },
-        shadow: Shadow::default(),
-        snap: false,
-    }
+        )
+        .add_stop(1.0, bottom);
+    Background::Gradient(glass.into())
 }
 
 fn floating_surface(palette: Palette, radius: f32) -> container::Style {
@@ -564,12 +565,37 @@ pub fn floating_panel(palette: Palette) -> container::Style {
     style
 }
 
-pub fn docked_sidebar(palette: Palette) -> container::Style {
-    container::Style {
-        background: Some(palette.surface.into()),
-        text_color: Some(palette.text),
-        border: Border::default(),
-        ..container::Style::default()
+/// Floating inset sidebar surface on macOS, sharing the solid palette,
+/// 1 px border, and shadow language of Windows floating panels.
+pub fn macos_sidebar_panel(palette: Palette) -> container::Style {
+    let mut style = floating_surface(palette, MAC_SIDEBAR_RADIUS);
+    style.background = Some(palette.surface.into());
+    style
+}
+
+/// Subtle, icon-only header button for macOS sidebar top controls, driven by
+/// shared [`Palette`] tokens.
+pub fn macos_sidebar_button(
+    palette: Palette,
+    status: button::Status,
+    highlighted: bool,
+) -> button::Style {
+    let bg = match status {
+        button::Status::Pressed => Some(palette.pressed),
+        button::Status::Hovered => Some(palette.hover),
+        _ if highlighted => Some(palette.accent_soft),
+        _ => None,
+    };
+
+    button::Style {
+        background: bg.map(Background::Color),
+        text_color: match status {
+            button::Status::Disabled => palette.faint,
+            _ if highlighted => palette.text,
+            _ => palette.muted,
+        },
+        border: border::rounded(palette.radii().sidebar_row),
+        ..button::Style::default()
     }
 }
 
@@ -881,22 +907,15 @@ mod tests {
     }
 
     #[test]
-    fn macos_toolbar_glass_is_translucent_in_both_themes() {
+    fn macos_floating_capsules_match_windows_surface_colors_and_edges() {
         for base in [Palette::DARK, Palette::LIGHT] {
-            let palette = base.with_chrome(ChromeStyle::MacOs);
-            let Some(Background::Gradient(gradient::Gradient::Linear(glass))) =
-                capsule_body(palette).background
-            else {
-                panic!("macOS toolbar glass should use a linear gradient");
-            };
+            let win = capsule(base.with_chrome(ChromeStyle::Windows));
+            let mac = capsule(base.with_chrome(ChromeStyle::MacOs));
 
-            assert!(
-                glass
-                    .stops
-                    .into_iter()
-                    .flatten()
-                    .all(|stop| stop.color.a < 1.0)
-            );
+            assert_eq!(mac.background, win.background);
+            assert_eq!(mac.border.color, win.border.color);
+            assert_eq!(mac.border.width, win.border.width);
+            assert_eq!(mac.shadow, win.shadow);
         }
     }
 
@@ -981,10 +1000,43 @@ mod tests {
             border::radius(CONTROL / 2.0)
         );
         assert!(mac.radii().panel > win.radii().panel);
-        assert_eq!(sidebar_top_for(ChromeStyle::MacOs, 1360.0), 0.0);
+        assert_eq!(sidebar_top_for(ChromeStyle::MacOs, 1360.0), MAC_EDGE);
+        assert_eq!(sidebar_edge_for(ChromeStyle::MacOs, 1360.0), MAC_EDGE);
+        assert_eq!(sidebar_bottom_for(ChromeStyle::MacOs), MAC_EDGE);
         assert_eq!(
             sidebar_top_for(ChromeStyle::Windows, 1360.0),
             content_top(1360.0)
         );
+    }
+
+    #[test]
+    fn top_chrome_layout_shifts_all_regions_for_secondary_annotation_bar() {
+        let delta = ANNOTATION_BAR_GAP + ANNOTATION_BAR_HEIGHT;
+
+        let win_base = top_chrome_layout(ChromeStyle::Windows, 1360.0, 0.0);
+        let win_ann = top_chrome_layout(ChromeStyle::Windows, 1360.0, ANNOTATION_BAR_HEIGHT);
+        assert_eq!(win_ann.primary_bottom, win_base.primary_bottom);
+        assert_eq!(
+            win_ann.chrome_box_height(),
+            win_base.chrome_box_height() + delta
+        );
+        assert_eq!(win_ann.bar_height, win_base.bar_height + delta);
+        assert_eq!(win_ann.reader_top, win_base.reader_top + delta);
+        assert_eq!(win_ann.content_top, win_base.content_top + delta);
+        assert_eq!(win_ann.sidebar_top, win_base.sidebar_top + delta);
+
+        let mac_base = top_chrome_layout(ChromeStyle::MacOs, 1360.0, 0.0);
+        let mac_ann = top_chrome_layout(ChromeStyle::MacOs, 1360.0, ANNOTATION_BAR_HEIGHT);
+        assert_eq!(mac_base.bar_height - mac_base.primary_bottom, MAC_EDGE);
+        assert_eq!(mac_ann.primary_bottom, mac_base.primary_bottom);
+        assert_eq!(
+            mac_ann.chrome_box_height(),
+            mac_base.chrome_box_height() + delta
+        );
+        assert_eq!(mac_ann.bar_height, mac_base.bar_height + delta);
+        assert_eq!(mac_ann.reader_top, mac_base.reader_top + delta);
+        assert_eq!(mac_ann.content_top, mac_base.content_top + delta);
+        // On macOS the floating inset sidebar remains full-height beside the annotation bar.
+        assert_eq!(mac_ann.sidebar_top, MAC_EDGE);
     }
 }

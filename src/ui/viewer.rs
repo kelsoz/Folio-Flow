@@ -2796,43 +2796,57 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
             if let Some(overlay) = self.annotations
                 && overlay.state.visible
             {
-                let mut frame = canvas::Frame::new(renderer, bounds.size());
                 let mut selected_to_draw = None;
                 let show_selection = overlay.state.mode_open && !viewer.presenting;
-
-                for page in pages.clone() {
-                    let target = viewer.page_rect(page);
-                    let rect = self
-                        .animation
-                        .map_or(target, |animation| animation.reader_rect(page, target));
-                    let source = overlay.order.source_at(page);
-                    let rotation = overlay.edits.rotation_of(source);
-                    let size = viewer.size(page);
-                    let page_points = Size::new(size.width, size.height);
-                    let tf = crate::annotation::geometry::PageTransform::new(rect, rotation);
-                    if let Some(selected) = crate::annotation::render::draw_page_annotations(
-                        &mut frame,
-                        overlay.state,
-                        source,
-                        tf,
-                        page_points,
-                        show_selection,
-                    ) {
-                        selected_to_draw = Some((selected, tf, page_points));
-                    }
-                }
-
-                if let Some((selected, tf, page_points)) = selected_to_draw {
-                    crate::annotation::render::draw_selection_overlay(
-                        &mut frame,
-                        selected,
-                        tf,
-                        page_points,
-                    );
-                }
+                let viewport_local = Rectangle::with_size(bounds.size());
 
                 renderer.with_translation(origin, |renderer| {
-                    renderer.draw_geometry(frame.into_geometry());
+                    for page in pages.clone() {
+                        let target = viewer.page_rect(page);
+                        let rect = self
+                            .animation
+                            .map_or(target, |animation| animation.reader_rect(page, target));
+                        // Skip pages outside the viewport (e.g. the previous page sitting
+                        // flush at `y + height == 0` after `go_to_page`, or an off-screen
+                        // column when zoomed horizontally). Submitting each visible page
+                        // and the selection overlay in its own `canvas::Frame` also isolates
+                        // their `triangle::Item::Group`s so a sub-pixel clipped mesh can
+                        // never hit `iced_wgpu 0.14.0`'s `index_offset` desync bug.
+                        if rect.intersection(&viewport_local).is_none() {
+                            continue;
+                        }
+                        let source = overlay.order.source_at(page);
+                        if !crate::annotation::render::page_has_content(overlay.state, source) {
+                            continue;
+                        }
+                        let rotation = overlay.edits.rotation_of(source);
+                        let size = viewer.size(page);
+                        let page_points = Size::new(size.width, size.height);
+                        let tf = crate::annotation::geometry::PageTransform::new(rect, rotation);
+                        let mut page_frame = canvas::Frame::new(renderer, bounds.size());
+                        if let Some(selected) = crate::annotation::render::draw_page_annotations(
+                            &mut page_frame,
+                            overlay.state,
+                            source,
+                            tf,
+                            page_points,
+                            show_selection,
+                        ) {
+                            selected_to_draw = Some((selected, tf, page_points));
+                        }
+                        renderer.draw_geometry(page_frame.into_geometry());
+                    }
+
+                    if let Some((selected, tf, page_points)) = selected_to_draw {
+                        let mut selection_frame = canvas::Frame::new(renderer, bounds.size());
+                        crate::annotation::render::draw_selection_overlay(
+                            &mut selection_frame,
+                            selected,
+                            tf,
+                            page_points,
+                        );
+                        renderer.draw_geometry(selection_frame.into_geometry());
+                    }
                 });
             }
 
@@ -4693,5 +4707,221 @@ pub(crate) mod tests {
         let after_back = viewer.wanted(0..0);
         assert!(viewer.is_complete(), "previous slide should still be sharp");
         assert!(!after_back.tiles.iter().any(|k| k.page == 0));
+    }
+
+    #[test]
+    fn offscreen_previous_page_annotations_do_not_corrupt_next_page_freehand_or_handles() {
+        use crate::annotation::geometry::{NormPoint, PageTransform, VisPoint};
+        use crate::annotation::model::{Annotation, AnnotationId, AnnotationStyle, Shape};
+        use crate::annotation::pdf_sync::LoadedDocumentAnnotations;
+        use crate::annotation::state::make_page_hit;
+        use crate::annotation::tool::ToolId;
+        use std::collections::HashMap;
+
+        // 3-page widescreen deck matching `demo.pdf` (960x540 pt) so page 2 is not clamped by max_scroll.
+        let mut viewer = Viewer::default();
+        viewer.set_viewport(Size::new(900.0, 600.0));
+        viewer.set_document(Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::from("deck.pdf"),
+            title: String::new(),
+            pages: vec![
+                PageSize {
+                    width: 960.0,
+                    height: 540.0,
+                },
+                PageSize {
+                    width: 960.0,
+                    height: 540.0,
+                },
+                PageSize {
+                    width: 960.0,
+                    height: 540.0,
+                },
+            ],
+            outline: Vec::new(),
+        }));
+        viewer.set_fit(Fit::Width);
+        // Clicking page 2 in the sidebar lands at `scroll_y == page_bottom(0)`,
+        // where `visible_pages()` still includes page 0 flush at `y + height == 0`.
+        viewer.go_to_page(1);
+        assert!(viewer.visible_pages().contains(&0));
+        assert!(viewer.visible_pages().contains(&1));
+
+        // Page 0 has a small freehand stroke; page 1 has a selected freehand wave.
+        let p0_pts = (0..4)
+            .map(|i| {
+                let t = i as f32 / 3.0;
+                (
+                    NormPoint::new(0.15 + 0.3 * t, 0.5 + 0.03 * (t * 6.0).sin()),
+                    0.5,
+                )
+            })
+            .collect();
+        let p1_pts = (0..120)
+            .map(|i| {
+                let t = i as f32 / 119.0;
+                (
+                    NormPoint::new(0.12 + 0.45 * t, 0.65 + 0.04 * (t * 9.0).sin()),
+                    0.5,
+                )
+            })
+            .collect();
+
+        let mut pages = HashMap::new();
+        pages.insert(
+            0,
+            vec![Annotation {
+                id: AnnotationId(1),
+                shape: Shape::Freehand { points: p0_pts },
+                style: AnnotationStyle::default_freehand(),
+            }],
+        );
+        pages.insert(
+            1,
+            vec![Annotation {
+                id: AnnotationId(2),
+                shape: Shape::Freehand { points: p1_pts },
+                style: AnnotationStyle::default_freehand(),
+            }],
+        );
+
+        let mut ann = AnnotationState::default();
+        ann.load_document_annotations(LoadedDocumentAnnotations {
+            pages,
+            visible: true,
+        });
+        ann.mode_open = true;
+        ann.active_tool = ToolId::Select;
+
+        // Verify both exact flush (`scroll_y == page_bottom(0)`) and sub-pixel sliver
+        // (`scroll_y` shifted up by 0.2 logical px so `rect.intersection` is `Some`
+        // while `Rectangle::snap()` may still drop the sliver mesh in `iced_wgpu`).
+        for (case_idx, nudge_y) in [0.0_f32, -0.2_f32].into_iter().enumerate() {
+            viewer.go_to_page(1);
+            if nudge_y != 0.0 {
+                viewer.scroll_by(0.0, nudge_y);
+            }
+            let p1_rect = viewer.page_rect(1);
+            let p1_size = Size::new(960.0, 540.0);
+            let tf1 = PageTransform::new(p1_rect, 0);
+            let click_at = tf1.norm_to_screen(NormPoint::new(0.12, 0.65));
+            let hit = make_page_hit(1, p1_rect, 0, p1_size, click_at);
+            let _ = ann.pointer_down(hit, false);
+            let _ = ann.pointer_up();
+            assert_eq!(ann.selected(), Some((1, AnnotationId(2))));
+
+            let mut order = PageOrder::default();
+            order.reset(3);
+            let edits = EditState::identity(3);
+            let overlay = AnnotationOverlay {
+                state: &ann,
+                order: &order,
+                edits: &edits,
+            };
+
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                Size::new(900.0, 600.0),
+                view_with_annotations(&viewer, Palette::DARK, None, Some(overlay), |i| i),
+            );
+            let snap = ui.snapshot(&iced::Theme::Dark).expect("viewer snapshot");
+
+            let stem = std::env::temp_dir().join(format!(
+                "folio_offscreen_spike_regression_{}_{}",
+                std::process::id(),
+                case_idx
+            ));
+            let wgpu_png = stem.with_file_name(format!(
+                "{}-wgpu.png",
+                stem.file_name().unwrap().to_string_lossy()
+            ));
+            let skia_png = stem.with_file_name(format!(
+                "{}-tiny-skia.png",
+                stem.file_name().unwrap().to_string_lossy()
+            ));
+            let _ = std::fs::remove_file(&wgpu_png);
+            let _ = std::fs::remove_file(&skia_png);
+            let _ = snap.matches_image(&stem);
+
+            let actual_path = if wgpu_png.exists() {
+                &wgpu_png
+            } else {
+                &skia_png
+            };
+            let img = ::image::open(actual_path)
+                .expect("decode rendered viewer PNG")
+                .to_rgba8();
+            let _ = std::fs::remove_file(&wgpu_png);
+            let _ = std::fs::remove_file(&skia_png);
+
+            // Simulator renders at scale_factor = 2.0.
+            let scale = 2.0_f32;
+            let sel_bounds = ann
+                .selected_annotation()
+                .unwrap()
+                .visual_bounds(tf1, p1_size);
+            let sel_tl = tf1.vis_to_screen(VisPoint::new(sel_bounds.x0, sel_bounds.y0));
+            let sel_br = tf1.vis_to_screen(VisPoint::new(sel_bounds.x1, sel_bounds.y1));
+
+            // 1. The white page area strictly above the selection box must have ZERO
+            //    blue spike pixels shooting toward `(0, 0)`.
+            let scan_x0 = ((p1_rect.x + 12.0) * scale) as u32;
+            let scan_x1 = ((p1_rect.x + p1_rect.width - 12.0) * scale) as u32;
+            let scan_y0 = ((p1_rect.y + 12.0) * scale) as u32;
+            let scan_y1 = ((sel_tl.y - 16.0) * scale) as u32;
+            let mut stray_blue = 0usize;
+            for y in scan_y0..scan_y1 {
+                for x in scan_x0..scan_x1 {
+                    let px = img.get_pixel(x, y).0;
+                    if px[2] as i32 - px[0] as i32 > 18 {
+                        stray_blue += 1;
+                    }
+                }
+            }
+            assert_eq!(
+                stray_blue, 0,
+                "case {case_idx}: found {stray_blue} stray blue spike pixels above selection box"
+            );
+
+            // 2. The bottom-right handle (Handle #4) must be rendered completely.
+            let hx = (sel_br.x * scale) as u32;
+            let hy = (sel_br.y * scale) as u32;
+            let mut br_handle_blue = 0usize;
+            for y in hy.saturating_sub(10)..=(hy + 10).min(img.height() - 1) {
+                for x in hx.saturating_sub(10)..=(hx + 10).min(img.width() - 1) {
+                    let px = img.get_pixel(x, y).0;
+                    if px[2] as i32 - px[0] as i32 > 40 {
+                        br_handle_blue += 1;
+                    }
+                }
+            }
+            let cx = img.get_pixel(hx, hy).0;
+            let br_handle_white_center = cx[0] > 240 && cx[1] > 240 && cx[2] > 240;
+            assert!(
+                br_handle_white_center && br_handle_blue >= 60,
+                "case {case_idx}: bottom-right selection handle missing (white_center={br_handle_white_center}, blue_px={br_handle_blue})"
+            );
+
+            // 3. The rightmost tail of the freehand stroke must reach the right edge
+            //    of its bounding box rather than terminating prematurely.
+            let tail_pt = tf1.norm_to_screen(NormPoint::new(0.57, 0.65 + 0.04 * 9.0_f32.sin()));
+            let tx = ((tail_pt.x - 6.0) * scale) as u32;
+            let ty = (tail_pt.y * scale) as u32;
+            let mut tail_ink = 0usize;
+            for y in ty.saturating_sub(12)..=(ty + 12).min(img.height() - 1) {
+                for x in tx.saturating_sub(6)..=(tx + 6).min(img.width() - 1) {
+                    let px = img.get_pixel(x, y).0;
+                    // Default freehand stroke is vivid blue/red/dark ink (far from white).
+                    if px[0] < 220 || px[1] < 220 || px[2] < 220 {
+                        tail_ink += 1;
+                    }
+                }
+            }
+            assert!(
+                tail_ink >= 10,
+                "case {case_idx}: right tail of freehand stroke was truncated (tail_ink={tail_ink})"
+            );
+        }
     }
 }

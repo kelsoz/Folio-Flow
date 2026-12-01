@@ -24,6 +24,22 @@ const TAIL_HANDLE_AMBER: Color = Color::from_rgb(0.961, 0.620, 0.043);
 const HANDLE_SIZE: f32 = 6.5;
 const TYPE_WIDGET_RADIUS: f32 = 4.0;
 
+/// Returns `true` when `source` has at least one annotation, live preview, or
+/// active bubble backdrop to render on screen.
+pub fn page_has_content(state: &AnnotationState, source: PageSourceId) -> bool {
+    if !state.visible {
+        return false;
+    }
+    state
+        .page_annotations(source)
+        .is_some_and(|list| !list.is_empty())
+        || state.preview_on(source).is_some()
+        || state.area_text_preview_on(source).is_some()
+        || state
+            .active_text_edit()
+            .is_some_and(|edit| edit.source == source)
+}
+
 /// Draws all visible annotations for a single page inside `frame`, clipped to
 /// `rect`, and returns the selected annotation on this page (if any) so its
 /// selection box & handles can be painted cleanly above the page clip.

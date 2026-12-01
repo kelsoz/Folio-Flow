@@ -132,31 +132,38 @@ fn embed_macos_info_plist(pkg_version: &str, display_version: &str) {
 }
 
 /// Links `assets/icon/folio.ico` (app icon, index 0), `assets/icon/pdf-doc.ico`
-/// (associated PDF document icon, index 1), and `VERSIONINFO` into the Windows
-/// executable as its resources.
+/// (associated PDF document icon, index 1), per-format macOS-style image icons
+/// (indices 2..=8), and `VERSIONINFO` into the Windows executable as resources.
 ///
 /// The resource file is written here rather than by a resource compiler,
 /// which the cross-build does not have: the linker takes a `.res` as it is.
 fn embed_icon(manifest_dir: &Path, pkg_version: &str, display_version: &str, build_number: u16) {
-    let app_icon = manifest_dir.join("assets/icon/folio.ico");
-    let pdf_icon = manifest_dir.join("assets/icon/pdf-doc.ico");
+    // Group order determines Windows shell icon indices (0..=8).
+    const ICON_FILES: [&str; 9] = [
+        "assets/icon/folio.ico",
+        "assets/icon/pdf-doc.ico",
+        "assets/icon/img-jpeg.ico",
+        "assets/icon/img-png.ico",
+        "assets/icon/img-tiff.ico",
+        "assets/icon/img-webp.ico",
+        "assets/icon/img-gif.ico",
+        "assets/icon/img-bmp.ico",
+        "assets/icon/img-generic.ico",
+    ];
 
-    println!("cargo:rerun-if-changed={}", app_icon.display());
-    println!("cargo:rerun-if-changed={}", pdf_icon.display());
-
-    let app_ico = std::fs::read(&app_icon).expect("read folio.ico");
-    let pdf_ico = std::fs::read(&pdf_icon).expect("read pdf-doc.ico");
+    let icons: Vec<Vec<u8>> = ICON_FILES
+        .iter()
+        .map(|relative| {
+            let path = manifest_dir.join(relative);
+            println!("cargo:rerun-if-changed={}", path.display());
+            std::fs::read(&path).unwrap_or_else(|e| panic!("read {relative}: {e}"))
+        })
+        .collect();
     let resource = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("icon.res");
 
     std::fs::write(
         &resource,
-        windows_resources(
-            &app_ico,
-            &pdf_ico,
-            pkg_version,
-            display_version,
-            build_number,
-        ),
+        windows_resources(&icons, pkg_version, display_version, build_number),
     )
     .expect("write icon.res");
 
@@ -198,10 +205,10 @@ fn push_icon_group(resource: &mut Vec<u8>, ico: &[u8], group_id: u16, next_icon_
 }
 
 /// A `.res` file holding the app icon (group 1 / index 0), the associated PDF
-/// document icon (group 2 / index 1), and `VERSIONINFO` metadata.
+/// document icon (group 2 / index 1), per-format image icons (groups 3..=9 /
+/// indices 2..=8), and `VERSIONINFO` metadata.
 fn windows_resources(
-    app_ico: &[u8],
-    pdf_ico: &[u8],
+    icons: &[Vec<u8>],
     pkg_version: &str,
     display_version: &str,
     build_number: u16,
@@ -215,10 +222,11 @@ fn windows_resources(
     push_resource(&mut resource, 0, 0, LANGUAGE_NEUTRAL, &[]);
 
     let mut next_icon_id = 1_u16;
-    // Explorer shows the group with the lowest identifier (index 0) for the exe.
-    push_icon_group(&mut resource, app_ico, 1, &mut next_icon_id);
-    // Index 1 (`Folio Flow.exe,1`) is referenced by PDF file associations.
-    push_icon_group(&mut resource, pdf_ico, 2, &mut next_icon_id);
+    // Explorer maps ascending RT_GROUP_ICON IDs to 0-based icon indices.
+    for (index, ico) in icons.iter().enumerate() {
+        let group_id = u16::try_from(index + 1).expect("icon group id fits in u16");
+        push_icon_group(&mut resource, ico, group_id, &mut next_icon_id);
+    }
 
     let version_info = build_version_info(pkg_version, display_version, build_number);
     push_resource(&mut resource, RT_VERSION, 1, LANGUAGE_EN_US, &version_info);

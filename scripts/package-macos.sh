@@ -42,6 +42,12 @@ install_name_tool -id "@executable_path/libpdfium.dylib" "$APP/Contents/MacOS/li
 cp "$ROOT/assets/icon/Assets.car" "$APP/Contents/Resources/Assets.car"
 cp "$ROOT/assets/icon/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/assets/icon/PdfDocIcon.icns" "$APP/Contents/Resources/PdfDocIcon.icns"
+cp "$ROOT/assets/icon/ImageJpegIcon.icns" "$APP/Contents/Resources/ImageJpegIcon.icns"
+cp "$ROOT/assets/icon/ImagePngIcon.icns" "$APP/Contents/Resources/ImagePngIcon.icns"
+cp "$ROOT/assets/icon/ImageTiffIcon.icns" "$APP/Contents/Resources/ImageTiffIcon.icns"
+cp "$ROOT/assets/icon/ImageWebpIcon.icns" "$APP/Contents/Resources/ImageWebpIcon.icns"
+cp "$ROOT/assets/icon/ImageGifIcon.icns" "$APP/Contents/Resources/ImageGifIcon.icns"
+cp "$ROOT/assets/icon/ImageBmpIcon.icns" "$APP/Contents/Resources/ImageBmpIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -75,11 +81,58 @@ cat > "$APP/Contents/Info.plist" <<EOF
             </array>
         </dict>
         <dict>
-            <key>CFBundleTypeName</key><string>Image</string>
+            <key>CFBundleTypeName</key><string>JPEG Image</string>
+            <key>CFBundleTypeIconFile</key><string>ImageJpegIcon</string>
+            <key>CFBundleTypeIconSystemGenerated</key><integer>0</integer>
             <key>CFBundleTypeRole</key><string>Viewer</string>
             <key>LSHandlerRank</key><string>Alternate</string>
-            <key>CFBundleTypeExtensions</key><array><string>png</string><string>jpg</string><string>jpeg</string><string>bmp</string><string>gif</string><string>tif</string><string>tiff</string><string>webp</string></array>
-            <key>LSItemContentTypes</key><array><string>public.jpeg</string><string>public.png</string><string>public.tiff</string><string>org.webmproject.webp</string><string>com.compuserve.gif</string><string>com.microsoft.bmp</string></array>
+            <key>CFBundleTypeExtensions</key><array><string>jpg</string><string>jpeg</string></array>
+            <key>LSItemContentTypes</key><array><string>public.jpeg</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>PNG Image</string>
+            <key>CFBundleTypeIconFile</key><string>ImagePngIcon</string>
+            <key>CFBundleTypeIconSystemGenerated</key><integer>0</integer>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key><array><string>png</string></array>
+            <key>LSItemContentTypes</key><array><string>public.png</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>TIFF Image</string>
+            <key>CFBundleTypeIconFile</key><string>ImageTiffIcon</string>
+            <key>CFBundleTypeIconSystemGenerated</key><integer>0</integer>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key><array><string>tif</string><string>tiff</string></array>
+            <key>LSItemContentTypes</key><array><string>public.tiff</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>WebP Image</string>
+            <key>CFBundleTypeIconFile</key><string>ImageWebpIcon</string>
+            <key>CFBundleTypeIconSystemGenerated</key><integer>0</integer>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key><array><string>webp</string></array>
+            <key>LSItemContentTypes</key><array><string>org.webmproject.webp</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>GIF Image</string>
+            <key>CFBundleTypeIconFile</key><string>ImageGifIcon</string>
+            <key>CFBundleTypeIconSystemGenerated</key><integer>0</integer>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key><array><string>gif</string></array>
+            <key>LSItemContentTypes</key><array><string>com.compuserve.gif</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>BMP Image</string>
+            <key>CFBundleTypeIconFile</key><string>ImageBmpIcon</string>
+            <key>CFBundleTypeIconSystemGenerated</key><integer>0</integer>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key><array><string>bmp</string></array>
+            <key>LSItemContentTypes</key><array><string>com.microsoft.bmp</string></array>
         </dict>
     </array>
     <key>CFBundleExecutable</key>

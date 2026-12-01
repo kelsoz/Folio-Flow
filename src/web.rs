@@ -52,10 +52,61 @@ pub fn repair_pdf_association_if_needed() {
 pub fn repair_pdf_association_if_needed() {}
 
 const PDF_PROGID: &str = "FolioFlow.PDF";
+const LEGACY_IMAGE_PROGID: &str = "FolioFlow.Image";
 const APP_DISPLAY_NAME: &str = "Folio Flow";
 const APP_DESCRIPTION: &str = "PDF reader and page editor";
 const DEFAULT_EXE_NAME: &str = "Folio Flow.exe";
 const CAPABILITIES_KEY: &str = r"Software\Folio Flow\Capabilities";
+
+/// Embedded Windows icon indices inside `Folio Flow.exe` (must match `build.rs`):
+/// 0 = app icon, 1 = PDF, 2 = JPEG, 3 = PNG, 4 = TIFF, 5 = WebP, 6 = GIF, 7 = BMP, 8 = generic image.
+#[cfg(any(windows, test))]
+struct ImageProgId {
+    progid: &'static str,
+    description: &'static str,
+    icon_index: u8,
+    extensions: &'static [&'static str],
+}
+
+#[cfg(any(windows, test))]
+const IMAGE_PROGIDS: &[ImageProgId] = &[
+    ImageProgId {
+        progid: "FolioFlow.JPEG",
+        description: "JPEG Image",
+        icon_index: 2,
+        extensions: &["jpg", "jpeg"],
+    },
+    ImageProgId {
+        progid: "FolioFlow.PNG",
+        description: "PNG Image",
+        icon_index: 3,
+        extensions: &["png"],
+    },
+    ImageProgId {
+        progid: "FolioFlow.TIFF",
+        description: "TIFF Image",
+        icon_index: 4,
+        extensions: &["tif", "tiff"],
+    },
+    ImageProgId {
+        progid: "FolioFlow.WEBP",
+        description: "WebP Image",
+        icon_index: 5,
+        extensions: &["webp"],
+    },
+    ImageProgId {
+        progid: "FolioFlow.GIF",
+        description: "GIF Image",
+        icon_index: 6,
+        extensions: &["gif"],
+    },
+    ImageProgId {
+        progid: "FolioFlow.BMP",
+        description: "BMP Image",
+        icon_index: 7,
+        extensions: &["bmp"],
+    },
+];
 
 #[cfg(any(windows, test))]
 fn normalize_exe_path(path: &std::path::Path) -> String {
@@ -146,7 +197,7 @@ fn registration_entries(exe_path: &str) -> Vec<(String, String, String)> {
         (
             format!(r"{app_key}\shell\open\command"),
             String::new(),
-            command,
+            command.clone(),
         ),
         (
             format!(r"{app_key}\shell\print\command"),
@@ -163,7 +214,11 @@ fn registration_entries(exe_path: &str) -> Vec<(String, String, String)> {
             "ApplicationDescription".into(),
             APP_DESCRIPTION.into(),
         ),
-        (CAPABILITIES_KEY.into(), "ApplicationIcon".into(), app_icon),
+        (
+            CAPABILITIES_KEY.into(),
+            "ApplicationIcon".into(),
+            app_icon.clone(),
+        ),
         (
             format!(r"{CAPABILITIES_KEY}\FileAssociations"),
             ".pdf".into(),
@@ -175,33 +230,81 @@ fn registration_entries(exe_path: &str) -> Vec<(String, String, String)> {
             CAPABILITIES_KEY.into(),
         ),
     ];
-    for ext in crate::formats::IMAGES {
-        let extension = format!(".{ext}");
+
+    for kind in IMAGE_PROGIDS {
+        let key = format!(r"Software\Classes\{}", kind.progid);
+        let icon = format!("\"{exe_path}\",{}", kind.icon_index);
+        entries.push((key.clone(), String::new(), kind.description.into()));
+        entries.push((format!(r"{key}\DefaultIcon"), String::new(), icon));
         entries.push((
-            format!(r"{app_key}\SupportedTypes"),
-            extension.clone(),
+            format!(r"{key}\shell\open\command"),
             String::new(),
+            command.clone(),
         ));
         entries.push((
-            format!(r"{CAPABILITIES_KEY}\FileAssociations"),
-            extension.clone(),
-            "FolioFlow.Image".into(),
+            format!(r"{key}\Application"),
+            "ApplicationName".into(),
+            APP_DISPLAY_NAME.into(),
         ));
         entries.push((
-            format!(r"Software\Classes\{extension}\OpenWithProgids"),
-            "FolioFlow.Image".into(),
-            String::new(),
+            format!(r"{key}\Application"),
+            "ApplicationDescription".into(),
+            APP_DESCRIPTION.into(),
         ));
+        entries.push((
+            format!(r"{key}\Application"),
+            "ApplicationIcon".into(),
+            app_icon.clone(),
+        ));
+        for ext in kind.extensions {
+            let extension = format!(".{ext}");
+            entries.push((
+                format!(r"{app_key}\SupportedTypes"),
+                extension.clone(),
+                String::new(),
+            ));
+            entries.push((
+                format!(r"{CAPABILITIES_KEY}\FileAssociations"),
+                extension.clone(),
+                kind.progid.into(),
+            ));
+            entries.push((
+                format!(r"Software\Classes\{extension}\OpenWithProgids"),
+                kind.progid.into(),
+                String::new(),
+            ));
+        }
     }
+
+    // Keep the legacy `FolioFlow.Image` ProgID valid with the generic macOS-style
+    // image sheet icon (index 8) so existing Windows `UserChoice` associations
+    // immediately stop displaying the application icon.
+    let legacy_key = format!(r"Software\Classes\{LEGACY_IMAGE_PROGID}");
+    entries.push((legacy_key.clone(), String::new(), "Image".into()));
     entries.push((
-        r"Software\Classes\FolioFlow.Image".into(),
+        format!(r"{legacy_key}\DefaultIcon"),
         String::new(),
-        "Image".into(),
+        format!("\"{exe_path}\",8"),
     ));
     entries.push((
-        r"Software\Classes\FolioFlow.Image\shell\open\command".into(),
+        format!(r"{legacy_key}\shell\open\command"),
         String::new(),
-        format!("\"{exe_path}\" \"%1\""),
+        command,
+    ));
+    entries.push((
+        format!(r"{legacy_key}\Application"),
+        "ApplicationName".into(),
+        APP_DISPLAY_NAME.into(),
+    ));
+    entries.push((
+        format!(r"{legacy_key}\Application"),
+        "ApplicationDescription".into(),
+        APP_DESCRIPTION.into(),
+    ));
+    entries.push((
+        format!(r"{legacy_key}\Application"),
+        "ApplicationIcon".into(),
+        app_icon,
     ));
     entries
 }
@@ -622,10 +725,42 @@ mod tests {
         };
 
         let expected_cmd = format!("\"{exe}\" \"%1\"");
-        for ext in crate::formats::IMAGES {
-            let key = format!(r"Software\Classes\.{ext}\OpenWithProgids");
-            assert_eq!(lookup(&key, "FolioFlow.Image"), Some(""));
+        let mut covered_exts = Vec::new();
+        for kind in IMAGE_PROGIDS {
+            let progid_key = format!(r"Software\Classes\{}", kind.progid);
+            let expected_icon = format!("\"{exe}\",{}", kind.icon_index);
+            assert_eq!(
+                lookup(&format!(r"{progid_key}\DefaultIcon"), ""),
+                Some(expected_icon.as_str())
+            );
+            assert_eq!(
+                lookup(&format!(r"{progid_key}\shell\open\command"), ""),
+                Some(expected_cmd.as_str())
+            );
+            for ext in kind.extensions {
+                covered_exts.push(*ext);
+                let key = format!(r"Software\Classes\.{ext}\OpenWithProgids");
+                assert_eq!(lookup(&key, kind.progid), Some(""));
+                assert_eq!(
+                    lookup(
+                        r"Software\Folio Flow\Capabilities\FileAssociations",
+                        &format!(".{ext}")
+                    ),
+                    Some(kind.progid)
+                );
+            }
         }
+        for ext in crate::formats::IMAGES {
+            assert!(
+                covered_exts.contains(ext),
+                "image extension .{ext} missing from IMAGE_PROGIDS"
+            );
+        }
+        let expected_legacy_icon = format!("\"{exe}\",8");
+        assert_eq!(
+            lookup(r"Software\Classes\FolioFlow.Image\DefaultIcon", ""),
+            Some(expected_legacy_icon.as_str())
+        );
         assert_eq!(
             lookup(r"Software\Classes\FolioFlow.Image\shell\open\command", ""),
             Some(expected_cmd.as_str())

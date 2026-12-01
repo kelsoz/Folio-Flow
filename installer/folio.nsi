@@ -30,12 +30,21 @@ SetCompressor /SOLID lzma
 ; The file type Folio offers itself for. It is added to the "Open with" list
 ; for .pdf; whichever program currently opens PDFs keeps doing so until the
 ; user chooses otherwise.
-!macro ImageType EXT
-  WriteRegStr HKCU "${CLASSES}\Applications\${EXE}\SupportedTypes" ".${EXT}" ""
-  WriteRegStr HKCU "${CLASSES}\.${EXT}\OpenWithProgids" "FolioFlow.Image" ""
-  WriteRegStr HKCU "${SETTINGS_KEY}\Capabilities\FileAssociations" ".${EXT}" "FolioFlow.Image"
+!macro ImageProgId PROGID DESC ICON_INDEX
+  WriteRegStr HKCU "${CLASSES}\${PROGID}" "" "${DESC}"
+  WriteRegStr HKCU "${CLASSES}\${PROGID}\DefaultIcon" "" '"$INSTDIR\${EXE}",${ICON_INDEX}'
+  WriteRegStr HKCU "${CLASSES}\${PROGID}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
+  WriteRegStr HKCU "${CLASSES}\${PROGID}\Application" "ApplicationName" "${NAME}"
+  WriteRegStr HKCU "${CLASSES}\${PROGID}\Application" "ApplicationDescription" "${DESCRIPTION}"
+  WriteRegStr HKCU "${CLASSES}\${PROGID}\Application" "ApplicationIcon" "$INSTDIR\folio.ico"
 !macroend
-!macro RemoveImageType EXT
+!macro ImageType EXT PROGID
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE}\SupportedTypes" ".${EXT}" ""
+  WriteRegStr HKCU "${CLASSES}\.${EXT}\OpenWithProgids" "${PROGID}" ""
+  WriteRegStr HKCU "${SETTINGS_KEY}\Capabilities\FileAssociations" ".${EXT}" "${PROGID}"
+!macroend
+!macro RemoveImageType EXT PROGID
+  DeleteRegValue HKCU "${CLASSES}\.${EXT}\OpenWithProgids" "${PROGID}"
   DeleteRegValue HKCU "${CLASSES}\.${EXT}\OpenWithProgids" "FolioFlow.Image"
 !macroend
 !define PROGID "FolioFlow.PDF"
@@ -136,16 +145,21 @@ Section "Install"
   WriteRegStr HKCU "${CLASSES}\${PROGID}\Application" "ApplicationDescription" "${DESCRIPTION}"
   WriteRegStr HKCU "${CLASSES}\${PROGID}\Application" "ApplicationIcon" "$INSTDIR\folio.ico"
 
-  WriteRegStr HKCU "${CLASSES}\FolioFlow.Image" "" "Image"
-  WriteRegStr HKCU "${CLASSES}\FolioFlow.Image\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
-  !insertmacro ImageType png
-  !insertmacro ImageType jpg
-  !insertmacro ImageType jpeg
-  !insertmacro ImageType bmp
-  !insertmacro ImageType gif
-  !insertmacro ImageType tif
-  !insertmacro ImageType tiff
-  !insertmacro ImageType webp
+  !insertmacro ImageProgId "FolioFlow.JPEG" "JPEG Image" 2
+  !insertmacro ImageProgId "FolioFlow.PNG" "PNG Image" 3
+  !insertmacro ImageProgId "FolioFlow.TIFF" "TIFF Image" 4
+  !insertmacro ImageProgId "FolioFlow.WEBP" "WebP Image" 5
+  !insertmacro ImageProgId "FolioFlow.GIF" "GIF Image" 6
+  !insertmacro ImageProgId "FolioFlow.BMP" "BMP Image" 7
+  !insertmacro ImageProgId "FolioFlow.Image" "Image" 8
+  !insertmacro ImageType png "FolioFlow.PNG"
+  !insertmacro ImageType jpg "FolioFlow.JPEG"
+  !insertmacro ImageType jpeg "FolioFlow.JPEG"
+  !insertmacro ImageType bmp "FolioFlow.BMP"
+  !insertmacro ImageType gif "FolioFlow.GIF"
+  !insertmacro ImageType tif "FolioFlow.TIFF"
+  !insertmacro ImageType tiff "FolioFlow.TIFF"
+  !insertmacro ImageType webp "FolioFlow.WEBP"
   ; Offer it for .pdf without taking the association over.
   WriteRegStr HKCU "${CLASSES}\.pdf\OpenWithProgids" "${PROGID}" ""
   WriteRegStr HKCU "${CLASSES}\Applications\${EXE}" "FriendlyAppName" "${NAME}"
@@ -188,15 +202,21 @@ Section "Uninstall"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   DeleteRegKey HKCU "${CLASSES}\${PROGID}"
   DeleteRegKey HKCU "${CLASSES}\Applications\${EXE}"
+  DeleteRegKey HKCU "${CLASSES}\FolioFlow.JPEG"
+  DeleteRegKey HKCU "${CLASSES}\FolioFlow.PNG"
+  DeleteRegKey HKCU "${CLASSES}\FolioFlow.TIFF"
+  DeleteRegKey HKCU "${CLASSES}\FolioFlow.WEBP"
+  DeleteRegKey HKCU "${CLASSES}\FolioFlow.GIF"
+  DeleteRegKey HKCU "${CLASSES}\FolioFlow.BMP"
   DeleteRegKey HKCU "${CLASSES}\FolioFlow.Image"
-  !insertmacro RemoveImageType png
-  !insertmacro RemoveImageType jpg
-  !insertmacro RemoveImageType jpeg
-  !insertmacro RemoveImageType bmp
-  !insertmacro RemoveImageType gif
-  !insertmacro RemoveImageType tif
-  !insertmacro RemoveImageType tiff
-  !insertmacro RemoveImageType webp
+  !insertmacro RemoveImageType png "FolioFlow.PNG"
+  !insertmacro RemoveImageType jpg "FolioFlow.JPEG"
+  !insertmacro RemoveImageType jpeg "FolioFlow.JPEG"
+  !insertmacro RemoveImageType bmp "FolioFlow.BMP"
+  !insertmacro RemoveImageType gif "FolioFlow.GIF"
+  !insertmacro RemoveImageType tif "FolioFlow.TIFF"
+  !insertmacro RemoveImageType tiff "FolioFlow.TIFF"
+  !insertmacro RemoveImageType webp "FolioFlow.WEBP"
   DeleteRegValue HKCU "${CLASSES}\.pdf\OpenWithProgids" "${PROGID}"
   ; Other programs register here too; these go only if nothing else is left.
   DeleteRegKey /ifempty HKCU "${CLASSES}\.pdf\OpenWithProgids"

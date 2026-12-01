@@ -179,6 +179,7 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
             emit: &emit,
             sent: VecDeque::new(),
             tiles_sent: 0,
+            lcd_text: shared.lcd_text.load(Ordering::Relaxed),
             copy: None,
             search: None,
             job: None,
@@ -516,6 +517,7 @@ struct Session<'s, 'p> {
     /// its place in the count of all sent. See [`Wanted::received`].
     sent: VecDeque<(TileKey, u64)>,
     tiles_sent: u64,
+    lcd_text: bool,
     copy: Option<Copy>,
     search: Option<Search>,
     job: Option<Active<'p>>,
@@ -715,6 +717,12 @@ impl<'p> Session<'_, 'p> {
     }
 
     fn tile(&mut self, key: TileKey, received: u64) {
+        let lcd_text = self.shared.lcd_text.load(Ordering::Relaxed);
+        if self.lcd_text != lcd_text {
+            self.lcd_text = lcd_text;
+            self.sent.clear();
+        }
+
         // What the UI had by the time it asked is no longer on its way; if
         // it asks for any of that, it has let go of it since.
         while self
@@ -750,11 +758,12 @@ impl<'p> Session<'_, 'p> {
             height: TILE.min(height - y),
         };
 
+        let lcd_text = self.lcd_text;
         let Some(page) = self.page(key.page) else {
             return;
         };
 
-        if let Some(bitmap) = render(page, region) {
+        if let Some(bitmap) = render(page, region, lcd_text) {
             trace::mark("engine: first tile rendered");
             self.tiles_sent += 1;
             self.sent.push_back((key, self.tiles_sent));
@@ -789,14 +798,14 @@ impl<'p> Session<'_, 'p> {
         // A thumbnail is all that is wanted of most pages it is asked for,
         // so the page is not kept for more: see `PAGE_CACHE`.
         let bitmap = match self.pages.iter().find(|(page, _)| *page == index) {
-            Some((_, page)) => render(page, region),
+            Some((_, page)) => render(page, region, false),
             None => {
                 self.parsed += 1;
                 self.document
                     .pages()
                     .get(index as PdfPageIndex)
                     .ok()
-                    .and_then(|page| render(&page, region))
+                    .and_then(|page| render(&page, region, false))
             }
         };
 
@@ -2078,7 +2087,7 @@ struct Region {
 
 /// Renders a region of a page straight into a buffer we own, so the pixels
 /// travel to the GPU without an intermediate copy.
-fn render(page: &PdfPage, region: Region) -> Option<Bitmap> {
+fn render(page: &PdfPage, region: Region, lcd_text: bool) -> Option<Bitmap> {
     let mut rgba = vec![0xff_u8; region.width as usize * region.height as usize * 4];
 
     {
@@ -2096,6 +2105,7 @@ fn render(page: &PdfPage, region: Region) -> Option<Bitmap> {
             // The buffer starts out opaque white already.
             .clear_before_rendering(false)
             .set_reverse_byte_order(true)
+            .use_lcd_text_rendering(lcd_text)
             .render_annotations(true);
 
         page.render_into_bitmap_with_config(&mut bitmap, &config)
@@ -2872,6 +2882,7 @@ mod tests {
         let shared = Shared {
             queue: Mutex::new(super::super::Queue::default()),
             wake: std::sync::Condvar::new(),
+            lcd_text: std::sync::atomic::AtomicBool::new(false),
         };
         let emit: Emit = Box::new(|_| {});
         let mut session = Session {
@@ -2890,6 +2901,7 @@ mod tests {
             emit: &emit,
             sent: VecDeque::new(),
             tiles_sent: 0,
+            lcd_text: shared.lcd_text.load(Ordering::Relaxed),
             copy: None,
             search: None,
             job: None,

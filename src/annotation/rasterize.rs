@@ -548,7 +548,7 @@ fn draw_bubble_to_pixmap(
             None,
         );
         let stroke = Stroke {
-            width: 0.8 * (m.font_px / 14.0).max(0.8),
+            width: 1.0 * (m.font_px / 14.0).max(0.8),
             ..Stroke::default()
         };
         pixmap.stroke_path(&main_path, &paint_for(pal.border), &stroke, xform, None);

@@ -790,13 +790,22 @@ impl canvas::Program<Message> for Canvas<'_> {
                 cell.y += dy;
                 let selected = self.state.selected.contains(&source);
 
+                let solid_accent_card =
+                    selected && self.palette.chrome == theme::ChromeStyle::MacOs;
                 if selected {
                     let path = canvas::Path::rounded_rectangle(
                         cell.position(),
                         cell.size(),
                         border::radius(self.palette.radii().card),
                     );
-                    frame.fill(&path, self.palette.hover);
+                    frame.fill(
+                        &path,
+                        if solid_accent_card {
+                            self.palette.accent
+                        } else {
+                            self.palette.accent_soft
+                        },
+                    );
                 }
 
                 let max_picture = geometry.thumbnail_rect(visible_slot);
@@ -834,7 +843,9 @@ impl canvas::Program<Message> for Canvas<'_> {
                         max_picture.y + max_picture.height + 7.0 - self.state.offset + dy,
                     ),
                     max_width: cell.width,
-                    color: if selected {
+                    color: if solid_accent_card {
+                        self.palette.on_accent
+                    } else if selected {
                         self.palette.text
                     } else {
                         self.palette.muted

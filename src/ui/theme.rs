@@ -37,7 +37,8 @@ pub const PAPER: Color = Color::WHITE;
 pub const TEXT: f32 = 13.0;
 pub const TEXT_SMALL: f32 = 12.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ChromeStyle {
     #[default]
     Windows,
@@ -58,6 +59,46 @@ impl ChromeStyle {
             Self::Windows => Radii::WINDOWS,
             Self::MacOs => Radii::MACOS,
         }
+    }
+}
+
+/// Floating-surface translucency, glass-edge, and shadow alpha tokens shared by
+/// toolbar capsules, floating cards, and panels.
+///
+/// Light mode uses a soft translucent glass gradient; dark mode stays 100% solid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceAlpha {
+    /// Top gradient stop alpha (`1.0` for solid surfaces).
+    pub top: f32,
+    /// Mid gradient stop alpha (`1.0` for solid surfaces).
+    pub mid: f32,
+    /// Bottom gradient stop alpha (`1.0` for solid surfaces).
+    pub bottom: f32,
+    /// 1 px translucent white glass highlight border alpha.
+    pub edge: f32,
+    /// Drop-shadow alpha.
+    pub shadow: f32,
+}
+
+impl SurfaceAlpha {
+    pub const LIGHT: Self = Self {
+        top: 0.82,
+        mid: 0.82 * 0.82,
+        bottom: 0.58,
+        edge: 0.78,
+        shadow: 0.16,
+    };
+
+    pub const DARK: Self = Self {
+        top: 1.0,
+        mid: 1.0,
+        bottom: 1.0,
+        edge: 0.15,
+        shadow: 0.22,
+    };
+
+    pub const fn is_solid(self) -> bool {
+        self.top >= 1.0 && self.mid >= 1.0 && self.bottom >= 1.0
     }
 }
 
@@ -452,6 +493,36 @@ impl Palette {
         self.chrome.radii()
     }
 
+    pub const fn surface_alpha(self) -> SurfaceAlpha {
+        if self.is_dark {
+            SurfaceAlpha::DARK
+        } else {
+            SurfaceAlpha::LIGHT
+        }
+    }
+
+    pub const fn with_accent(mut self, accent: crate::preferences::AccentStyle) -> Self {
+        match accent {
+            crate::preferences::AccentStyle::Default => self,
+            crate::preferences::AccentStyle::Blue => {
+                if self.is_dark {
+                    // macOS Dark Mode system blue (`#0A84FF`)
+                    self.accent = rgb(0x0a84ff);
+                    self.on_accent = rgb(0xffffff);
+                    self.accent_soft = rgba(0x0a84ff, 0.22);
+                    self.selection = rgba(0x0a84ff, 0.32);
+                } else {
+                    // macOS Light Mode system blue (`#007AFF`)
+                    self.accent = rgb(0x007aff);
+                    self.on_accent = rgb(0xffffff);
+                    self.accent_soft = rgba(0x007aff, 0.16);
+                    self.selection = rgba(0x007aff, 0.26);
+                }
+                self
+            }
+        }
+    }
+
     pub fn iced(&self, language: crate::i18n::Language) -> iced::Theme {
         iced::Theme::custom(
             if self.is_dark {
@@ -481,17 +552,13 @@ pub fn canvas(palette: Palette) -> container::Style {
 }
 
 fn glass_edge(palette: Palette) -> Color {
-    if palette.is_dark {
-        rgba(0xffffff, 0.15)
-    } else {
-        rgba(0xffffff, 0.78)
-    }
+    rgba(0xffffff, palette.surface_alpha().edge)
 }
 
 fn floating_shadow(palette: Palette) -> Shadow {
     Shadow {
         color: Color {
-            a: if palette.is_dark { 0.22 } else { 0.16 },
+            a: palette.surface_alpha().shadow,
             ..palette.shadow
         },
         offset: Vector::new(0.0, if palette.is_dark { 4.0 } else { 7.0 }),
@@ -500,28 +567,32 @@ fn floating_shadow(palette: Palette) -> Shadow {
 }
 
 fn glass_background(palette: Palette) -> Background {
-    if palette.is_dark {
+    let alpha = palette.surface_alpha();
+    if alpha.is_solid() {
         return palette.toolbar.into();
     }
-    let (top_alpha, bottom_alpha) = (0.82, 0.58);
-    let top = Color {
-        a: top_alpha,
-        ..palette.toolbar
-    };
-    let bottom = Color {
-        a: bottom_alpha,
-        ..palette.toolbar
-    };
     let glass = gradient::Linear::new(90.0_f32.to_radians())
-        .add_stop(0.0, top)
         .add_stop(
-            0.48,
+            0.0,
             Color {
-                a: top_alpha * 0.82,
+                a: alpha.top,
                 ..palette.toolbar
             },
         )
-        .add_stop(1.0, bottom);
+        .add_stop(
+            0.48,
+            Color {
+                a: alpha.mid,
+                ..palette.toolbar
+            },
+        )
+        .add_stop(
+            1.0,
+            Color {
+                a: alpha.bottom,
+                ..palette.toolbar
+            },
+        );
     Background::Gradient(glass.into())
 }
 
@@ -540,6 +611,14 @@ fn floating_surface(palette: Palette, radius: f32) -> container::Style {
 }
 
 pub fn capsule(palette: Palette) -> container::Style {
+    floating_surface(palette, palette.radii().capsule)
+}
+
+/// Floating tool popover card (such as the annotation property inspector) that sits
+/// directly beside a [`capsule`] toolbar: shares the exact capsule corner radius
+/// (including macOS's larger capsule radius), [`SurfaceAlpha`] translucency/solidity,
+/// glass highlight edge, and floating shadow.
+pub fn floating_card(palette: Palette) -> container::Style {
     floating_surface(palette, palette.radii().capsule)
 }
 
@@ -974,6 +1053,32 @@ mod tests {
         assert_eq!(panel.shadow.color, capsule.shadow.color);
         assert_eq!(panel.shadow.offset, capsule.shadow.offset);
         assert_eq!(panel.shadow.blur_radius, capsule.shadow.blur_radius);
+    }
+
+    #[test]
+    fn floating_card_matches_capsule_radius_edge_and_shadow_across_themes() {
+        assert!(!Palette::LIGHT.surface_alpha().is_solid());
+        assert!(Palette::DARK.surface_alpha().is_solid());
+
+        for base in [Palette::LIGHT, Palette::DARK] {
+            for chrome in [ChromeStyle::Windows, ChromeStyle::MacOs] {
+                let palette = base.with_chrome(chrome);
+                let cap = capsule(palette);
+                let card = floating_card(palette);
+
+                assert_eq!(card.background, cap.background);
+                assert_eq!(card.border, cap.border);
+                assert_eq!(card.shadow, cap.shadow);
+            }
+            let win_card = floating_card(base.with_chrome(ChromeStyle::Windows));
+            let mac_card = floating_card(base.with_chrome(ChromeStyle::MacOs));
+            assert_eq!(
+                win_card.border.radius,
+                border::radius(Radii::WINDOWS.capsule)
+            );
+            assert_eq!(mac_card.border.radius, border::radius(Radii::MACOS.capsule));
+            assert!(mac_card.border.radius.top_left > win_card.border.radius.top_left);
+        }
     }
 
     #[test]

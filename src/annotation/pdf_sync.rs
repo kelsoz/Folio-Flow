@@ -1,15 +1,17 @@
 //! Lossless + 100%-faithful PDF persistence for Folio Flow annotations.
 //!
 //! Each annotated page receives ONE standard ISO 32000-1 `Stamp` annotation marked
-//! `ReadOnly + Locked` carrying:
-//! 1. A high-DPI (216 DPI) transparent tight-bounds appearance bitmap of the page's
-//!    Folio Flow annotations so every external PDF viewer (Chrome, Edge, Preview,
-//!    Acrobat, WeChat, Print) renders bubbles, Gaussian shadows, inline pill badges,
-//!    CJK text, and rounded rectangles with 100% pixel fidelity while keeping text
-//!    underneath selectable;
-//! 2. The page's lossless vector JSON inside `Contents` (`"folio-flow:v1:" + json`)
-//!    so reopening in Folio Flow restores every annotation fully editable and strips
-//!    the static Stamp in memory to guarantee zero double-rendering.
+//! `ReadOnly + Locked` carrying a high-DPI (216 DPI) transparent tight-bounds
+//! appearance bitmap so every external PDF viewer (Chrome, Edge, Preview, Acrobat,
+//! WeChat, Print) renders bubbles, Gaussian shadows, inline pill badges, CJK text,
+//! and rounded rectangles with 100% pixel fidelity while keeping text underneath
+//! selectable.
+//!
+//! Lossless vector JSON is stored inside the document-level PDF attachment
+//! (`folio-flow-annotations-index.v1.json`) rather than Stamp `/Contents`, so external
+//! viewers like Chrome never show raw JSON hover tooltips over annotated regions.
+//! Each Folio Flow Stamp is tagged via `/T` (`"Folio Flow"`) so reopening strips our
+//! static Stamp cleanly in memory (zero double-rendering, third-party Stamps untouched).
 
 use std::collections::HashMap;
 
@@ -20,26 +22,22 @@ use serde::{Deserialize, Serialize};
 use super::model::{Annotation, PageSourceId};
 use super::rasterize::{AnnotationExportSnapshot, render_annotations_tight_pixmap};
 
-/// Prefix identifying Stamp annotations owned by Folio Flow's annotation layer.
-const FOLIO_LAYER_PREFIX: &str = "folio-flow:v1:";
-/// Lightweight PDF attachment indexing which pages carry Folio Flow Stamp layers,
-/// so opening unannotated or huge PDFs parses zero pages (`O(1)` fast path).
+/// Creator (`/T`) tag identifying Stamp annotations owned by Folio Flow's layer.
+/// Keeping `/Contents` empty prevents Chrome/Edge/Acrobat hover tooltips.
+const FOLIO_STAMP_CREATOR: &str = "Folio Flow";
+/// Lightweight PDF attachment indexing which pages carry Folio Flow Stamp layers and
+/// carrying the lossless vector annotation payloads (`O(1)` fast path on open).
 const FOLIO_INDEX_ATTACHMENT: &str = "folio-flow-annotations-index.v1.json";
-const LEGACY_INDEX_ATTACHMENT: &str = "folio-annotations-index.v1.json";
 
-/// Fast-path index embedded as a tiny (~30 byte) PDF attachment.
+/// Fast-path index + lossless annotation payload embedded as a PDF attachment.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AnnotationIndexAttachment {
     #[serde(default)]
     pages: Vec<u32>,
-}
-
-/// Serialized per-page annotation payload embedded inside a tagged Stamp annotation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PageLayerPayload {
     #[serde(default = "default_true")]
     visible: bool,
-    annotations: Vec<Annotation>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    page_annotations: HashMap<u32, Vec<Annotation>>,
 }
 
 fn default_true() -> bool {
@@ -62,19 +60,19 @@ impl LoadedDocumentAnnotations {
     }
 }
 
-fn is_index_attachment_name(name: &str) -> bool {
-    name == FOLIO_INDEX_ATTACHMENT || name == LEGACY_INDEX_ATTACHMENT
-}
-
 fn read_annotation_index(document: &PdfDocument) -> Option<AnnotationIndexAttachment> {
     for attachment in document.attachments().iter() {
-        if is_index_attachment_name(&attachment.name()) {
+        if attachment.name() == FOLIO_INDEX_ATTACHMENT {
             if let Ok(bytes) = attachment.save_to_bytes()
                 && let Ok(index) = serde_json::from_slice::<AnnotationIndexAttachment>(&bytes)
             {
                 return Some(index);
             }
-            return Some(AnnotationIndexAttachment { pages: Vec::new() });
+            return Some(AnnotationIndexAttachment {
+                pages: Vec::new(),
+                visible: true,
+                page_annotations: HashMap::new(),
+            });
         }
     }
     None
@@ -83,7 +81,7 @@ fn read_annotation_index(document: &PdfDocument) -> Option<AnnotationIndexAttach
 fn remove_annotation_index(document: &mut PdfDocument) {
     let mut indices = Vec::new();
     for (idx, attachment) in document.attachments().iter().enumerate() {
-        if is_index_attachment_name(&attachment.name()) {
+        if attachment.name() == FOLIO_INDEX_ATTACHMENT {
             indices.push(idx as PdfAttachmentIndex);
         }
     }
@@ -92,45 +90,21 @@ fn remove_annotation_index(document: &mut PdfDocument) {
     }
 }
 
-fn extract_from_page(
-    document: &mut PdfDocument,
-    page_idx: PdfPageIndex,
-    loaded: &mut LoadedDocumentAnnotations,
-    any_found: &mut bool,
-    all_hidden: &mut bool,
-) -> bool {
+fn strip_folio_stamps_from_page(document: &mut PdfDocument, page_idx: PdfPageIndex) -> bool {
     let Ok(mut page) = document.pages_mut().get(page_idx) else {
         return false;
     };
 
     let mut to_remove = Vec::new();
-    let mut page_anns = Vec::new();
-
     for (ann_idx, ann) in page.annotations().iter().enumerate() {
-        if ann.annotation_type() != PdfPageAnnotationType::Stamp {
-            continue;
-        }
-        let Some(contents) = ann.contents() else {
-            continue;
-        };
-        let Some(json) = contents.strip_prefix(FOLIO_LAYER_PREFIX) else {
-            continue;
-        };
-        to_remove.push(ann_idx);
-        if let Ok(payload) = serde_json::from_str::<PageLayerPayload>(json) {
-            *any_found = true;
-            if payload.visible {
-                *all_hidden = false;
-            }
-            page_anns.extend(payload.annotations);
+        if ann.annotation_type() == PdfPageAnnotationType::Stamp
+            && ann.creator().as_deref() == Some(FOLIO_STAMP_CREATOR)
+        {
+            to_remove.push(ann_idx);
         }
     }
 
     let had_folio_stamp = !to_remove.is_empty();
-    if !page_anns.is_empty() {
-        loaded.pages.insert(page_idx as u32, page_anns);
-    }
-
     let annotations = page.annotations_mut();
     for ann_idx in to_remove.into_iter().rev() {
         if let Ok(ann) = annotations.get(ann_idx as PdfPageAnnotationIndex) {
@@ -153,9 +127,10 @@ pub fn extract_and_strip_annotations(document: &mut PdfDocument) -> LoadedDocume
         return LoadedDocumentAnnotations::empty();
     };
 
-    let mut loaded = LoadedDocumentAnnotations::empty();
-    let mut any_found = false;
-    let mut all_hidden = true;
+    let mut loaded = LoadedDocumentAnnotations {
+        visible: index.visible,
+        pages: HashMap::new(),
+    };
     let page_count = document.pages().len();
 
     let mut scanned = std::collections::HashSet::new();
@@ -163,37 +138,27 @@ pub fn extract_and_strip_annotations(document: &mut PdfDocument) -> LoadedDocume
     for &slot in &index.pages {
         if (slot as usize) < (page_count as usize)
             && scanned.insert(slot)
-            && extract_from_page(
-                document,
-                slot as PdfPageIndex,
-                &mut loaded,
-                &mut any_found,
-                &mut all_hidden,
-            )
+            && strip_folio_stamps_from_page(document, slot as PdfPageIndex)
         {
             found_pages += 1;
         }
     }
 
     // If an external PDF tool reordered pages so some indexed Stamps moved,
-    // scan the remaining pages to recover them cleanly.
+    // scan the remaining pages to strip them cleanly.
     if found_pages < index.pages.len() {
         for page_idx in 0..page_count {
             if scanned.contains(&(page_idx as u32)) {
                 continue;
             }
-            let _ = extract_from_page(
-                document,
-                page_idx,
-                &mut loaded,
-                &mut any_found,
-                &mut all_hidden,
-            );
+            let _ = strip_folio_stamps_from_page(document, page_idx);
         }
     }
 
-    if any_found && all_hidden {
-        loaded.visible = false;
+    for (slot, anns) in index.page_annotations {
+        if (slot as usize) < (page_count as usize) && !anns.is_empty() {
+            loaded.pages.insert(slot, anns);
+        }
     }
 
     // Always strip the index attachment from the in-memory document as well so
@@ -204,8 +169,8 @@ pub fn extract_and_strip_annotations(document: &mut PdfDocument) -> LoadedDocume
 }
 
 /// Strips any pre-existing Folio Flow Stamp layers from `document` and embeds fresh
-/// per-page ReadOnly+Locked Stamp annotations carrying both the tight-bounds high-DPI
-/// appearance bitmap and lossless vector JSON.
+/// per-page ReadOnly+Locked Stamp annotations carrying the tight-bounds high-DPI
+/// appearance bitmap, plus the document-level lossless vector JSON attachment.
 pub fn apply_annotations_to_document(
     document: &mut PdfDocument,
     snapshot: &AnnotationExportSnapshot,
@@ -220,6 +185,7 @@ pub fn apply_annotations_to_document(
     }
 
     let mut written_pages = Vec::new();
+    let mut written_annotations: HashMap<u32, Vec<Annotation>> = HashMap::new();
     let page_count = document.pages().len();
     for page_idx in 0..page_count {
         let slot = page_idx as u32;
@@ -237,13 +203,6 @@ pub fn apply_annotations_to_document(
         else {
             continue;
         };
-
-        let payload = PageLayerPayload {
-            visible: snapshot.visible,
-            annotations: annotations.clone(),
-        };
-        let json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
-        let contents = format!("{FOLIO_LAYER_PREFIX}{json}");
 
         // Convert premultiplied RGBA8 tiny-skia pixmap -> straight BGRA8 with 2-ring
         // RGB edge dilation into transparent border pixels so PDF `/SMask` bilinear
@@ -282,7 +241,11 @@ pub fn apply_annotations_to_document(
             .create_stamp_annotation()
             .map_err(|e| e.to_string())?;
         stamp.set_bounds(bounds).map_err(|e| e.to_string())?;
-        stamp.set_contents(&contents).map_err(|e| e.to_string())?;
+        // Tag ownership via `/T` and intentionally leave `/Contents` unset so Chrome
+        // and other PDF viewers never pop up raw JSON tooltips on hover.
+        stamp
+            .set_creator(FOLIO_STAMP_CREATOR)
+            .map_err(|e| e.to_string())?;
         stamp.set_is_read_only(true).map_err(|e| e.to_string())?;
         stamp.set_is_locked(true).map_err(|e| e.to_string())?;
         stamp
@@ -298,11 +261,14 @@ pub fn apply_annotations_to_document(
 
         page.regenerate_content().map_err(|e| e.to_string())?;
         written_pages.push(slot);
+        written_annotations.insert(slot, annotations.clone());
     }
 
     if !written_pages.is_empty() {
         let index = AnnotationIndexAttachment {
             pages: written_pages,
+            visible: snapshot.visible,
+            page_annotations: written_annotations,
         };
         let index_bytes = serde_json::to_vec(&index).map_err(|e| e.to_string())?;
         document
@@ -537,6 +503,23 @@ mod tests {
 
         // Reload fresh as an external PDF viewer would.
         let mut reopened = pdfium.load_pdf_from_byte_vec(saved_bytes, None).unwrap();
+
+        // 0. Stamp `/Contents` must stay empty so Chrome/external viewers never show raw JSON tooltips.
+        {
+            let page = reopened.pages().get(0).unwrap();
+            let stamps: Vec<_> = page
+                .annotations()
+                .iter()
+                .filter(|a| a.annotation_type() == PdfPageAnnotationType::Stamp)
+                .collect();
+            assert_eq!(stamps.len(), 1);
+            assert_eq!(
+                stamps[0].contents(),
+                None,
+                "Stamp /Contents must remain empty to avoid Chrome hover tooltips"
+            );
+            assert_eq!(stamps[0].creator().as_deref(), Some(FOLIO_STAMP_CREATOR));
+        }
 
         // 1. External viewer renders the page with annotations enabled -> sees crisp pixels!
         let non_white_ext = {

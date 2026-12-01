@@ -36,6 +36,9 @@ const TOOL_GAP: f32 = 2.0;
 const DIVIDER_WIDTH: f32 = 1.0;
 const CAPSULE_PADDING_X: f32 = 10.0;
 const CAPSULE_PADDING_Y: f32 = 6.0;
+/// Concentric inset for macOS full-pill capsules (`(40 - 30) / 2 = 5 px`) so the
+/// outer 20 px capsule radius and outermost 15 px circular buttons share the same center.
+const MAC_CAPSULE_PADDING: f32 = (theme::MAC_CHROME_HEIGHT - theme::CONTROL) * 0.5;
 const COMPACT_GAP: f32 = 10.0;
 
 fn compact_read_width(width: f32) -> f32 {
@@ -83,8 +86,21 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
     }
 }
 
+pub(crate) fn macos_title_left(app: &App, width: f32) -> f32 {
+    macos::title_left(app, width)
+}
+
 fn drag_area<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     Element::new(WindowDragArea {
+        content: content.into(),
+    })
+}
+
+/// Captures unhandled left-button clicks over a toolbar control (such as a disabled
+/// button or disabled page input) so rapid clicks or double-clicks never fall through
+/// to the enclosing [`WindowDragArea`] and trigger window maximize or drag.
+fn block_window_drag<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    Element::new(ControlGuard {
         content: content.into(),
     })
 }
@@ -95,16 +111,16 @@ fn capsule<'a>(
     height: f32,
     palette: Palette,
 ) -> Element<'a, Message> {
-    let pad_y = if palette.chrome == ChromeStyle::MacOs {
-        5.0
+    let (pad_y, pad_x) = if palette.chrome == ChromeStyle::MacOs {
+        (MAC_CAPSULE_PADDING, MAC_CAPSULE_PADDING)
     } else {
-        CAPSULE_PADDING_Y
+        (CAPSULE_PADDING_Y, CAPSULE_PADDING_X)
     };
     drag_area(
         container(content)
             .width(width)
             .height(height)
-            .padding([pad_y, CAPSULE_PADDING_X])
+            .padding([pad_y, pad_x])
             .align_y(Center)
             .style(move |_| theme::capsule(palette)),
     )
@@ -189,7 +205,13 @@ impl Widget<Message, iced::Theme, iced::Renderer> for WindowDragArea<'_> {
             shell,
             viewport,
         );
-        if shell.is_event_captured() || !cursor.is_over(layout.bounds()) {
+        if shell.is_event_captured() {
+            let state = tree.state.downcast_mut::<WindowDragState>();
+            state.pressed = None;
+            state.previous_click = None;
+            return;
+        }
+        if !cursor.is_over(layout.bounds()) {
             tree.state.downcast_mut::<WindowDragState>().pressed = None;
             return;
         }
@@ -289,6 +311,137 @@ impl Widget<Message, iced::Theme, iced::Renderer> for WindowDragArea<'_> {
     }
 }
 
+struct ControlGuard<'a> {
+    content: Element<'a, Message>,
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for ControlGuard<'_> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &iced::Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        if !shell.is_event_captured()
+            && cursor.is_over(layout.bounds())
+            && matches!(
+                event,
+                Event::Mouse(
+                    mouse::Event::ButtonPressed(mouse::Button::Left)
+                        | mouse::Event::ButtonReleased(mouse::Button::Left)
+                )
+            )
+        {
+            shell.capture_event();
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
 fn capsule_scroller(palette: Palette, status: scrollable::Status) -> scrollable::Style {
     let base = theme::scroller(palette, status);
     let mut rail = base.horizontal_rail;
@@ -338,14 +491,16 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
 
     let editable = doc.is_some() && app.opening.is_none() && !app.document_busy();
     let pages = row![
-        text_input("", &app.page_input)
-            .on_input_maybe(doc.is_some().then_some(Message::PageInput))
-            .on_submit(Message::PageSubmit)
-            .size(theme::TEXT_SMALL)
-            .padding([3, 4])
-            .width(34)
-            .align_x(Center)
-            .style(move |_, status| theme::input(palette, status)),
+        block_window_drag(
+            text_input("", &app.page_input)
+                .on_input_maybe(doc.is_some().then_some(Message::PageInput))
+                .on_submit(Message::PageSubmit)
+                .size(theme::TEXT_SMALL)
+                .padding([3, 4])
+                .width(34)
+                .align_x(Center)
+                .style(move |_, status| theme::input(palette, status)),
+        ),
         text(format!("/ {}", app.viewer.page_count().max(1)))
             .size(11)
             .color(palette.muted),
@@ -664,12 +819,12 @@ fn icon_tool<'a>(
     let palette = app.palette;
     let hover = app.toolbar_hover(control);
 
-    let button: Element<'a, Message> =
+    let button: Element<'a, Message> = block_window_drag(
         button(container(icon.view(16.0, color)).center(theme::CONTROL))
             .padding(0)
             .on_press_maybe(message)
-            .style(move |_, status| theme::ghost_button_motion(palette, status, active, hover))
-            .into();
+            .style(move |_, status| theme::ghost_button_motion(palette, status, active, hover)),
+    );
 
     tooltip(
         hover_area(button, control),
@@ -1038,6 +1193,24 @@ mod tests {
                     .on_input(|_| Message::ZoomReset)
                     .into(),
             ),
+            (
+                "disabled button",
+                block_window_drag(
+                    button(text(""))
+                        .width(120)
+                        .height(30)
+                        .padding(0)
+                        .on_press_maybe(None),
+                ),
+            ),
+            (
+                "disabled text input",
+                block_window_drag(
+                    text_input("", "")
+                        .width(120)
+                        .on_input_maybe(Option::<fn(String) -> Message>::None),
+                ),
+            ),
         ];
 
         for (label, control) in controls {
@@ -1059,6 +1232,30 @@ mod tests {
                     )
                 }),
                 "{label}: background gesture leaked from a control: {messages:?}"
+            );
+        }
+
+        // Disabled toolbar buttons (e.g. Undo when stack is empty, Annotate in Organizer)
+        // must also absorb rapid double-clicks without maximizing the window.
+        {
+            let disabled_undo = tool(&app, ToolbarControl::Undo, Icon::Undo, "Undo", None, false);
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                Size::new(200.0, 50.0),
+                capsule(disabled_undo, 200.0, 50.0, Palette::DARK),
+            );
+            ui.point_at(Point::new(CAPSULE_PADDING_X + theme::CONTROL * 0.5, 25.0));
+            ui.simulate(iced_test::simulator::click());
+            ui.simulate(iced_test::simulator::click());
+            let messages: Vec<_> = ui.into_messages().collect();
+            assert!(
+                !messages.iter().any(|message| {
+                    matches!(
+                        message,
+                        Message::DragWindow | Message::WindowAction(WindowAction::Maximize)
+                    )
+                }),
+                "disabled toolbar tool leaked maximize/drag: {messages:?}"
             );
         }
 
@@ -1299,8 +1496,20 @@ mod tests {
         assert!(ui.find("preview-sample.pdf").is_ok());
         assert!(ui.find("第 1 / 5 页").is_ok());
 
-        let sizes: Vec<Size> = ui
-            .into_messages()
+        #[cfg(not(target_os = "macos"))]
+        {
+            ui.click("preview-sample.pdf").unwrap();
+        }
+
+        let messages: Vec<Message> = ui.into_messages().collect();
+        #[cfg(not(target_os = "macos"))]
+        assert!(
+            messages.iter().any(|m| matches!(m, Message::ToggleMore)),
+            "clicking document title in non-macOS mac-chrome mode should open File menu: {messages:?}"
+        );
+
+        let sizes: Vec<Size> = messages
+            .into_iter()
             .filter_map(|message| match message {
                 Message::Viewer(crate::ui::viewer::Interaction::Resized(size)) => Some(size),
                 _ => None,

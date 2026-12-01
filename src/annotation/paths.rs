@@ -364,14 +364,14 @@ pub fn bubble_shadow_steps(
 ) -> Vec<BubbleShadowStep> {
     const SHADOW_STEPS: usize = 16;
     let op = opacity.clamp(0.1, 1.0);
-    let blur_r = (m.font_px * 0.78).max(3.0);
-    let offset_y = (m.font_px * 0.22).max(0.75);
-    let peak_alpha = if is_light { 0.14 } else { 0.20 } * op;
+    let blur_r = (m.font_px * 0.42).max(2.0);
+    let offset_y = (m.font_px * 0.14).max(0.5);
+    let peak_alpha = if is_light { 0.075 } else { 0.11 } * op;
     let base_r = (body.width.min(body.height) * 0.5).min(m.max_corner_r);
 
     let gaussian = |u: f32| -> f32 {
         let fade = 1.0 - u;
-        peak_alpha * (-3.2 * u * u).exp() * fade * fade
+        peak_alpha * (-3.6 * u * u).exp() * fade * fade
     };
 
     let mut out = Vec::with_capacity(SHADOW_STEPS);

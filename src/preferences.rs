@@ -9,10 +9,55 @@ use serde::{Deserialize, Serialize};
 
 use crate::i18n::Language;
 use crate::ui::dialog::ExportFormat;
+use crate::ui::theme::ChromeStyle;
 
 pub const MAX_RECENT_FILES: usize = 10;
 const VALID_EXPORT_SCALES: [f32; 4] = [1.0, 1.5, 2.0, 3.0];
 const VALID_EXPORT_QUALITIES: [u8; 3] = [60, 75, 90];
+
+/// PDF page font rendering preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FontRendering {
+    /// Default grayscale anti-aliasing (fuller, smoother strokes).
+    #[default]
+    Full,
+    /// LCD subpixel rendering (`FPDF_LCD_TEXT`, crisp Edge/Chrome-like strokes).
+    Sharp,
+}
+
+/// Default mouse wheel action in the reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WheelBehavior {
+    /// Default: scroll the document; hold Ctrl/Cmd + wheel to zoom.
+    #[default]
+    Scroll,
+    /// Zoom at the cursor by default; hold Ctrl/Cmd + wheel to scroll.
+    Zoom,
+}
+
+/// UI highlight / accent color preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccentStyle {
+    /// Default neutral monochrome Folio Flow accent.
+    #[default]
+    Default,
+    /// macOS translucent system blue (`#007AFF` light / `#0A84FF` dark).
+    Blue,
+}
+
+/// Persisted hidden / advanced options toggled from About -> Hidden Options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HiddenPreferences {
+    /// Optional UI chrome override (`None` = platform default).
+    pub chrome: Option<ChromeStyle>,
+    pub font_rendering: FontRendering,
+    pub wheel_behavior: WheelBehavior,
+    pub accent: AccentStyle,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -248,6 +293,32 @@ fn read_export_preferences(path: &std::path::Path) -> Option<ExportPreferences> 
 fn write_export_preferences(path: &std::path::Path, prefs: ExportPreferences) -> io::Result<()> {
     std::fs::create_dir_all(path.parent().unwrap())?;
     let bytes = serde_json::to_vec_pretty(&prefs.sanitized())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    std::fs::write(path, bytes)
+}
+
+pub fn load_hidden_preferences() -> HiddenPreferences {
+    directory()
+        .map(|p| p.join("hidden.json"))
+        .and_then(|path| read_hidden_preferences(&path))
+        .unwrap_or_default()
+}
+
+pub fn save_hidden_preferences(prefs: HiddenPreferences) -> io::Result<()> {
+    let path = directory()
+        .map(|p| p.join("hidden.json"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No user config directory"))?;
+    write_hidden_preferences(&path, prefs)
+}
+
+fn read_hidden_preferences(path: &std::path::Path) -> Option<HiddenPreferences> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<HiddenPreferences>(&raw).ok()
+}
+
+fn write_hidden_preferences(path: &std::path::Path, prefs: HiddenPreferences) -> io::Result<()> {
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let bytes = serde_json::to_vec_pretty(&prefs)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     std::fs::write(path, bytes)
 }

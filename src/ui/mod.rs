@@ -361,15 +361,20 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
 
     if app.more_open && !app.immersive {
         let edge = theme::edge_for(app.chrome_style, size.width);
+        let menu_left = if app.chrome_style == theme::ChromeStyle::MacOs {
+            chrome::macos_title_left(app, size.width).min((size.width - 232.0).max(edge))
+        } else {
+            edge
+        };
         layers =
             layers.push(mouse_area(space().width(Fill).height(Fill)).on_press(Message::Escape));
         layers = layers.push(
-            container(more_menu(app, size.width - edge * 2.0))
+            container(more_menu(app, (size.width - menu_left - edge).max(220.0)))
                 .width(Fill)
                 .height(Fill)
                 .align_x(iced::Left)
                 .padding(Padding {
-                    left: edge,
+                    left: menu_left,
                     top: top_layout.primary_bottom + 8.0,
                     ..Padding::ZERO
                 }),

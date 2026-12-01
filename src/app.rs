@@ -28,7 +28,7 @@ use crate::annotation::{AnnotationMessage, AnnotationState, tool::ToolId};
 use crate::engine::{self, DocInfo, Engine, JobKind, Target, print};
 use crate::i18n::Language;
 use crate::motion::{Motion, Tween};
-use crate::preferences::ThemeMode;
+use crate::preferences::{AccentStyle, FontRendering, HiddenPreferences, ThemeMode, WheelBehavior};
 use crate::trace;
 use crate::ui::order::{EditHistory, EditState, PageOrder};
 use crate::ui::theme::{self, Palette};
@@ -319,6 +319,11 @@ pub enum Message {
     SetLanguage(Language),
     ShowSettings,
     ShowAbout,
+    ShowHiddenOptions,
+    SetChromeStyle(theme::ChromeStyle),
+    SetFontRendering(FontRendering),
+    SetWheelBehavior(WheelBehavior),
+    SetAccentStyle(AccentStyle),
     ToggleRemember,
     ClearReading,
     OpenProject(bool),
@@ -580,6 +585,7 @@ pub struct App {
     pdf_layout_before_image: Option<(bool, bool)>,
     pub palette: Palette,
     pub(crate) chrome_style: theme::ChromeStyle,
+    pub hidden: HiddenPreferences,
     pub theme_mode: ThemeMode,
     system_theme_light: Option<bool>,
     pub language: Language,
@@ -691,15 +697,24 @@ impl App {
         } else {
             crate::preferences::system_is_light()
         };
+        let hidden = if cfg!(test) {
+            HiddenPreferences::default()
+        } else {
+            crate::preferences::load_hidden_preferences()
+        };
+        engine.set_lcd_text(hidden.font_rendering == FontRendering::Sharp);
         let chrome_style = options
             .chrome
+            .or(hidden.chrome)
             .unwrap_or_else(theme::ChromeStyle::platform_default);
-        let palette = resolve_palette(theme_mode, system_theme_light, chrome_style);
+        let palette = resolve_palette(theme_mode, system_theme_light, chrome_style, hidden.accent);
+        let mut viewer = Viewer::default();
+        viewer.set_wheel_zoom_default(hidden.wheel_behavior == WheelBehavior::Zoom);
         let mut app = Self {
             engine,
             events,
             pending,
-            viewer: Viewer::default(),
+            viewer,
             view_mode: ViewMode::Reader,
             window_size: options.window_size.unwrap_or(WINDOW),
             view_transition: None,
@@ -719,6 +734,7 @@ impl App {
             pdf_layout_before_image: None,
             palette,
             chrome_style,
+            hidden,
             theme_mode,
             system_theme_light,
             language,
@@ -3169,6 +3185,79 @@ impl App {
             }
             Message::ShowSettings => self.show_dialog(dialog::Kind::Settings),
             Message::ShowAbout => self.show_dialog(dialog::Kind::About),
+            Message::ShowHiddenOptions => self.show_dialog(dialog::Kind::HiddenOptions),
+            Message::SetChromeStyle(style) => {
+                if self.chrome_style == style && self.hidden.chrome == Some(style) {
+                    return Task::none();
+                }
+                self.chrome_style = style;
+                self.hidden.chrome = Some(style);
+                self.palette = resolve_palette(
+                    self.theme_mode,
+                    self.system_theme_light,
+                    self.chrome_style,
+                    self.hidden.accent,
+                );
+                let top_layout = self.top_chrome_layout();
+                self.sidebar.height = (self.window_size.height
+                    - top_layout.sidebar_top
+                    - theme::sidebar_bottom_for(self.chrome_style))
+                .max(0.0)
+                    - sidebar::header_height(self.chrome_style);
+                let insets = self.reader_insets_at(self.window_size.width);
+                self.viewer.set_viewport(Size::new(
+                    (self.window_size.width - insets.left - insets.right).max(1.0),
+                    (self.window_size.height - insets.top - insets.bottom).max(1.0),
+                ));
+                if !cfg!(test) {
+                    let _ = crate::preferences::save_hidden_preferences(self.hidden);
+                }
+                self.sync();
+                return native_window::shape_window_task(
+                    native_window::window_border_color(self.palette),
+                    native_window::window_canvas_color(self.palette),
+                    self.palette.is_dark,
+                );
+            }
+            Message::SetFontRendering(rendering) => {
+                if self.hidden.font_rendering == rendering {
+                    return Task::none();
+                }
+                self.hidden.font_rendering = rendering;
+                self.engine.set_lcd_text(rendering == FontRendering::Sharp);
+                self.viewer.invalidate_tiles();
+                self.last_wanted = None;
+                if !cfg!(test) {
+                    let _ = crate::preferences::save_hidden_preferences(self.hidden);
+                }
+                self.sync();
+            }
+            Message::SetWheelBehavior(behavior) => {
+                if self.hidden.wheel_behavior == behavior {
+                    return Task::none();
+                }
+                self.hidden.wheel_behavior = behavior;
+                self.viewer
+                    .set_wheel_zoom_default(behavior == WheelBehavior::Zoom);
+                if !cfg!(test) {
+                    let _ = crate::preferences::save_hidden_preferences(self.hidden);
+                }
+            }
+            Message::SetAccentStyle(accent) => {
+                if self.hidden.accent == accent {
+                    return Task::none();
+                }
+                self.hidden.accent = accent;
+                self.palette = resolve_palette(
+                    self.theme_mode,
+                    self.system_theme_light,
+                    self.chrome_style,
+                    self.hidden.accent,
+                );
+                if !cfg!(test) {
+                    let _ = crate::preferences::save_hidden_preferences(self.hidden);
+                }
+            }
             Message::ToggleRemember => {
                 let enabled = !self.remember_reading;
                 match crate::preferences::save_remember(enabled) {
@@ -3305,8 +3394,12 @@ impl App {
                     self.system_theme_light =
                         crate::preferences::system_is_light().or(self.system_theme_light);
                 }
-                self.palette =
-                    resolve_palette(self.theme_mode, self.system_theme_light, self.chrome_style);
+                self.palette = resolve_palette(
+                    self.theme_mode,
+                    self.system_theme_light,
+                    self.chrome_style,
+                    self.hidden.accent,
+                );
                 if !cfg!(test)
                     && let Err(error) = crate::preferences::save_theme(mode)
                 {
@@ -3338,6 +3431,7 @@ impl App {
                         self.theme_mode,
                         self.system_theme_light,
                         self.chrome_style,
+                        self.hidden.accent,
                     );
                     if next != self.palette {
                         self.palette = next;
@@ -4385,6 +4479,7 @@ fn resolve_palette(
     mode: ThemeMode,
     system_light: Option<bool>,
     chrome: theme::ChromeStyle,
+    accent: AccentStyle,
 ) -> Palette {
     let light = match mode {
         ThemeMode::Light => true,
@@ -4392,7 +4487,7 @@ fn resolve_palette(
         ThemeMode::System => system_light.unwrap_or(false),
     };
     let palette = if light { Palette::LIGHT } else { Palette::DARK };
-    palette.with_chrome(chrome)
+    palette.with_chrome(chrome).with_accent(accent)
 }
 
 fn step_match(modifiers: &keyboard::Modifiers) -> i8 {

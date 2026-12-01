@@ -35,7 +35,7 @@ const RAIL_PAD_Y: f32 = 7.0;
 const TOOL_BUTTON_SIZE: f32 = 32.0;
 const POPOVER_WIDTH: f32 = 204.0;
 const POPOVER_GAP: f32 = 10.0;
-const SHADOW_CLEARANCE: f32 = 24.0;
+const SHADOW_CLEARANCE: f32 = 28.0;
 
 /// Mounts the transparent native-IME multiline text editor directly over the
 /// page at the active text/bubble annotation's exact coordinates.
@@ -502,11 +502,16 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
     let preview_swatch = container(space().width(10).height(10)).style(move |_| {
         let mut color = rgba_to_color(style.color);
         color.a = style.opacity;
+        let ring = if palette.is_dark {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.16)
+        } else {
+            Color::from_rgba(0.0, 0.0, 0.0, 0.14)
+        };
         container::Style {
             background: Some(color.into()),
             border: Border {
-                color: palette.border,
-                width: 1.0,
+                color: ring,
+                width: 0.75,
                 radius: border::radius(5.0),
             },
             ..container::Style::default()
@@ -654,8 +659,8 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
 
     let card = container(content)
         .width(POPOVER_WIDTH)
-        .padding(12)
-        .style(move |_| theme::popover(palette));
+        .padding([12, 14])
+        .style(move |_| theme::floating_card(palette));
 
     mouse_area(card)
         .on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured))
@@ -708,7 +713,9 @@ fn slider_style(palette: Palette) -> slider::Style {
             border: border::rounded(1.5),
         },
         handle: slider::Handle {
-            shape: slider::HandleShape::Circle { radius: 5.5 },
+            shape: slider::HandleShape::Circle {
+                radius: palette.radii().slider_handle,
+            },
             background: palette.accent.into(),
             border_width: 0.0,
             border_color: Color::TRANSPARENT,

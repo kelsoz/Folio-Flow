@@ -16,7 +16,7 @@ mod worker;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub use text::{Anchor, Granularity, Link, PageText, Rect, Target};
@@ -341,6 +341,7 @@ pub(crate) struct Queue {
 pub(crate) struct Shared {
     pub queue: Mutex<Queue>,
     pub wake: Condvar,
+    pub lcd_text: AtomicBool,
 }
 
 /// Handle to the worker thread. Cheap to clone; the worker stops when the
@@ -368,6 +369,7 @@ impl Engine {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue::default()),
             wake: Condvar::new(),
+            lcd_text: AtomicBool::new(false),
         });
 
         std::thread::Builder::new()
@@ -388,6 +390,12 @@ impl Engine {
         if let Ok(mut queue) = self.shared.queue.lock() {
             f(&mut queue);
         }
+        self.shared.wake.notify_one();
+    }
+
+    /// Toggles PDFium's `FPDF_LCD_TEXT` subpixel font rendering for future page tiles.
+    pub fn set_lcd_text(&self, enabled: bool) {
+        self.shared.lcd_text.store(enabled, Ordering::Relaxed);
         self.shared.wake.notify_one();
     }
 

@@ -164,6 +164,8 @@ pub struct Viewer {
     needed: usize,
     /// Tiles of this document taken in so far: see [`Wanted::received`].
     received: u64,
+    /// When `true`, plain wheel zooms at cursor and `Ctrl/Cmd + wheel` scrolls.
+    wheel_zoom_default: bool,
 }
 
 impl Default for Viewer {
@@ -200,6 +202,7 @@ impl Default for Viewer {
             missing: 0,
             needed: 0,
             received: 0,
+            wheel_zoom_default: false,
         }
     }
 }
@@ -207,6 +210,26 @@ impl Default for Viewer {
 impl Viewer {
     pub fn document(&self) -> Option<&Arc<DocInfo>> {
         self.doc.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn wheel_zoom_default(&self) -> bool {
+        self.wheel_zoom_default
+    }
+
+    pub fn set_wheel_zoom_default(&mut self, zoom_default: bool) {
+        self.wheel_zoom_default = zoom_default;
+    }
+
+    /// Drops rendered page tiles so the next sync re-renders them (e.g. after
+    /// switching LCD subpixel font rendering preference).
+    pub fn invalidate_tiles(&mut self) {
+        self.tiles.clear();
+        self.tile_bytes = 0;
+        self.stale_scales.clear();
+        self.fallback_bytes = 0;
+        self.missing = 0;
+        self.needed = 0;
     }
 
     /// Clears the active document and its caches while preserving window-level
@@ -2264,7 +2287,12 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 let single_page_wheel = self.viewer.page_count() == 1
                     && state.modifiers.is_empty()
                     && matches!(delta, mouse::ScrollDelta::Lines { y, .. } if *y != 0.0);
-                if state.modifiers.command() || single_page_wheel {
+                let should_zoom = if self.viewer.wheel_zoom_default {
+                    !state.modifiers.command()
+                } else {
+                    state.modifiers.command() || single_page_wheel
+                };
+                if should_zoom {
                     let dy = match *delta {
                         mouse::ScrollDelta::Lines { y, .. } => y * WHEEL_LINE,
                         mouse::ScrollDelta::Pixels { y, .. } => y,
@@ -4322,6 +4350,47 @@ pub(crate) mod tests {
             }
             other => panic!("expected a zoom, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn wheel_zoom_default_inverts_plain_and_command_wheel() {
+        let mut viewer = viewer(10);
+        viewer.set_wheel_zoom_default(true);
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            Size::new(800.0, 600.0),
+            view(&viewer, Palette::DARK, None, |interaction| interaction),
+        );
+
+        ui.point_at(Point::new(300.0, 200.0));
+        ui.simulate([
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: ScrollDelta::Lines { x: 0.0, y: 1.0 },
+            }),
+            Event::Keyboard(keyboard::Event::ModifiersChanged(
+                keyboard::Modifiers::COMMAND,
+            )),
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: ScrollDelta::Lines { x: 0.0, y: -1.0 },
+            }),
+        ]);
+
+        let messages: Vec<Interaction> = ui.into_messages().collect();
+        assert_eq!(messages.len(), 2);
+        match messages[0] {
+            Interaction::Zoomed { factor, at } => {
+                assert!(factor > 1.0);
+                assert_eq!(at, Point::new(300.0, 200.0));
+            }
+            other => panic!("expected plain wheel zoom, got {other:?}"),
+        }
+        assert_eq!(
+            messages[1],
+            Interaction::Scrolled {
+                dx: 0.0,
+                dy: crate::ui::content_wheel_step(600.0),
+            }
+        );
     }
 
     /// A search match 50pt wide at (100, `y`) on `page`.

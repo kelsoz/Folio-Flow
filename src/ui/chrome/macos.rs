@@ -18,16 +18,28 @@ use crate::ui::icon::Icon;
 use crate::ui::theme::{self, Palette};
 
 use super::{
-    CAPSULE_PADDING_X, action_tools, capsule, capsule_scroller, drag_area, drag_space, read_tools,
-    read_tools_content_width,
+    MAC_CAPSULE_PADDING, action_tools, capsule, capsule_scroller, drag_area, drag_space,
+    read_tools, read_tools_content_width,
 };
 
 const COLLAPSED_LEFT_WIDTH: f32 = 114.0;
 const TRAFFIC_LIGHTS_WIDTH: f32 = 62.0;
 const CAPSULE_GAP: f32 = 8.0;
 const MIN_TITLE_WIDTH: f32 = 156.0;
-const MAC_ACTION_WIDTH: f32 = 184.0;
-const MAC_CAPSULE_PADDING_Y: f32 = 5.0;
+const MAC_ACTION_WIDTH: f32 = 172.0;
+#[cfg(not(target_os = "macos"))]
+const TITLE_BUTTON_PAD_X: f32 = 8.0;
+
+/// Horizontal anchor (`x`) of the document title area in macOS chrome so the
+/// non-macOS file menu opens directly beneath the clickable document title.
+pub(crate) fn title_left(app: &App, width: f32) -> f32 {
+    let edge = app.top_chrome_layout_at(width).top_edge;
+    let sidebar_progress = app.motion.sidebar.value.clamp(0.0, 1.0);
+    let sidebar_width = theme::effective_sidebar_width(width, app.sidebar.width);
+    let left_width =
+        COLLAPSED_LEFT_WIDTH + (sidebar_width - COLLAPSED_LEFT_WIDTH) * sidebar_progress;
+    edge + left_width + theme::MAC_SIDEBAR_GAP
+}
 
 pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
     let palette = app.palette;
@@ -65,6 +77,11 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
         })
         .align_y(Center);
 
+    let title_left_pad = if cfg!(target_os = "macos") {
+        theme::MAC_SIDEBAR_GAP + 6.0
+    } else {
+        theme::MAC_SIDEBAR_GAP
+    };
     let title_block = container(document_header(app))
         .width(Fill)
         .height(capsule_height)
@@ -72,12 +89,12 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
             top: 0.0,
             right: 12.0,
             bottom: 0.0,
-            left: theme::MAC_SIDEBAR_GAP + 6.0,
+            left: title_left_pad,
         })
         .align_y(Center)
         .clip(true);
 
-    let ideal_read_width = read_tools_content_width(app, false, false) + CAPSULE_PADDING_X * 2.0;
+    let ideal_read_width = read_tools_content_width(app, false, false) + MAC_CAPSULE_PADDING * 2.0;
     let max_read_width = (width
         - edge
         - left_width
@@ -96,9 +113,9 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
             palette,
         )
     } else {
-        let inner_height = (capsule_height - MAC_CAPSULE_PADDING_Y * 2.0).max(1.0);
+        let inner_height = (capsule_height - MAC_CAPSULE_PADDING * 2.0).max(1.0);
         let tools = container(read_tools(app, false, false))
-            .width((max_read_width - CAPSULE_PADDING_X * 2.0).max(1.0))
+            .width((max_read_width - MAC_CAPSULE_PADDING * 2.0).max(1.0))
             .height(inner_height)
             .align_y(Center);
         let scroll = scrollable(tools)
@@ -165,10 +182,12 @@ fn header_icon_button<'a>(
     };
 
     tooltip(
-        button(container(icon.view(15.0, icon_color)).center(28.0))
-            .padding(0)
-            .on_press_maybe(message)
-            .style(move |_, status| theme::macos_sidebar_button(palette, status, highlighted)),
+        super::block_window_drag(
+            button(container(icon.view(15.0, icon_color)).center(28.0))
+                .padding(0)
+                .on_press_maybe(message)
+                .style(move |_, status| theme::macos_sidebar_button(palette, status, highlighted)),
+        ),
         crate::ui::hint(palette, label),
         tooltip::Position::Bottom,
     )
@@ -211,12 +230,18 @@ fn document_header(app: &App) -> Element<'_, Message> {
                 base
             }
         }
-        (None, None) => lang
-            .pick("拖入文件或按 ⌘O 打开", "Drop a PDF or press ⌘O")
-            .to_string(),
+        (None, None) => {
+            if cfg!(target_os = "macos") {
+                lang.pick("拖入文件或按 ⌘O 打开", "Drop a PDF or press ⌘O")
+                    .to_string()
+            } else {
+                lang.pick("点击打开文件或按 Ctrl+O", "Click for File menu or Ctrl+O")
+                    .to_string()
+            }
+        }
     };
 
-    column![
+    let labels = column![
         text(title_text)
             .size(theme::TEXT)
             .font(crate::ui::strong())
@@ -231,8 +256,47 @@ fn document_header(app: &App) -> Element<'_, Message> {
             .color(palette.muted)
             .wrapping(text::Wrapping::None),
     ]
-    .spacing(1)
-    .into()
+    .spacing(1);
+
+    #[cfg(target_os = "macos")]
+    {
+        labels.into()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let active = app.more_open;
+        let trigger = super::block_window_drag(
+            button(labels)
+                .padding([3.0, TITLE_BUTTON_PAD_X])
+                .on_press(Message::ToggleMore)
+                .style(move |_, status| {
+                    let bg = match status {
+                        button::Status::Pressed => Some(palette.pressed),
+                        button::Status::Hovered => Some(palette.hover),
+                        _ if active => Some(palette.hover),
+                        _ => None,
+                    };
+                    button::Style {
+                        background: bg.map(Into::into),
+                        text_color: palette.text,
+                        border: iced::Border {
+                            radius: iced::border::radius(palette.radii().row),
+                            ..iced::Border::default()
+                        },
+                        ..button::Style::default()
+                    }
+                }),
+        );
+        tooltip(
+            trigger,
+            crate::ui::hint(palette, lang.pick("文件菜单", "File menu")),
+            tooltip::Position::Bottom,
+        )
+        .gap(6)
+        .delay(Duration::from_millis(450))
+        .into()
+    }
 }
 
 /// Reserves space for native AppKit traffic lights on macOS, or renders
@@ -250,45 +314,62 @@ fn traffic_lights(_palette: Palette) -> Element<'static, Message> {
 
         use crate::app::WindowAction;
 
-        let dot = |rgb: u32, action: WindowAction| {
+        let dot = |rgb: u32, glyph: Icon, glyph_color: Color, action: WindowAction| {
             let color = Color {
                 r: ((rgb >> 16) & 0xff) as f32 / 255.0,
                 g: ((rgb >> 8) & 0xff) as f32 / 255.0,
                 b: (rgb & 0xff) as f32 / 255.0,
                 a: 1.0,
             };
-            button(space().width(12).height(12))
-                .width(12)
-                .height(12)
-                .padding(0)
-                .on_press(Message::WindowAction(action))
-                .style(move |_, status| button::Style {
-                    background: Some(
-                        match status {
-                            button::Status::Hovered | button::Status::Pressed => Color {
-                                r: (color.r * 0.88).clamp(0.0, 1.0),
-                                g: (color.g * 0.88).clamp(0.0, 1.0),
-                                b: (color.b * 0.88).clamp(0.0, 1.0),
-                                a: 1.0,
-                            },
-                            _ => color,
-                        }
-                        .into(),
-                    ),
-                    border: Border {
-                        color: Color::from_rgba(0.0, 0.0, 0.0, 0.18),
-                        width: 0.5,
-                        radius: border::radius(6.0),
-                    },
-                    ..button::Style::default()
-                })
+            super::block_window_drag(
+                button(container(glyph.view(12.0, glyph_color)).center(12.0))
+                    .width(12)
+                    .height(12)
+                    .padding(0)
+                    .on_press(Message::WindowAction(action))
+                    .style(move |_, status| button::Style {
+                        background: Some(
+                            match status {
+                                button::Status::Hovered | button::Status::Pressed => Color {
+                                    r: (color.r * 0.88).clamp(0.0, 1.0),
+                                    g: (color.g * 0.88).clamp(0.0, 1.0),
+                                    b: (color.b * 0.88).clamp(0.0, 1.0),
+                                    a: 1.0,
+                                },
+                                _ => color,
+                            }
+                            .into(),
+                        ),
+                        border: Border {
+                            color: Color::from_rgba(0.0, 0.0, 0.0, 0.18),
+                            width: 0.5,
+                            radius: border::radius(6.0),
+                        },
+                        ..button::Style::default()
+                    }),
+            )
         };
 
         container(
             row![
-                dot(0xff5f57, WindowAction::Close),
-                dot(0xfebc2e, WindowAction::Minimize),
-                dot(0x28c840, WindowAction::Maximize),
+                dot(
+                    0xff5f57,
+                    Icon::MacClose,
+                    Color::from_rgba(0.30, 0.0, 0.0, 0.68),
+                    WindowAction::Close,
+                ),
+                dot(
+                    0xfebc2e,
+                    Icon::MacMinimize,
+                    Color::from_rgba(0.45, 0.24, 0.0, 0.72),
+                    WindowAction::Minimize,
+                ),
+                dot(
+                    0x28c840,
+                    Icon::MacMaximize,
+                    Color::from_rgba(0.0, 0.30, 0.0, 0.72),
+                    WindowAction::Maximize,
+                ),
             ]
             .spacing(8)
             .align_y(Center),

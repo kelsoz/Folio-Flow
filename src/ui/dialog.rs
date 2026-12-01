@@ -16,6 +16,7 @@ pub enum Kind {
     Leave,
     Settings,
     About,
+    HiddenOptions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -75,7 +76,7 @@ impl State {
     }
     pub fn operation(&self) -> Operation {
         match self.kind {
-            Kind::Leave | Kind::Settings | Kind::About => Operation::Compact,
+            Kind::Leave | Kind::Settings | Kind::About | Kind::HiddenOptions => Operation::Compact,
             Kind::Compress if !self.image_pdf => Operation::Compact,
             Kind::Compress => Operation::Raster(Settings {
                 format: Format::Pdf,
@@ -242,6 +243,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
         Kind::Leave => lang.pick("保存更改？", "Save changes?"),
         Kind::Settings => lang.pick("设置", "Settings"),
         Kind::About => lang.pick("关于", "About"),
+        Kind::HiddenOptions => lang.pick("隐藏选项", "Hidden Options"),
     };
     let mut content = column![title(header, p)].spacing(20).width(Fill);
     match state.kind {
@@ -356,7 +358,8 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
             }
             content = content
                 .push(rule(p))
-                .push(
+                .push(bleed_horizontal(
+                    ABOUT_ROW_BLEED,
                     button(
                         row![
                             text(lang.pick("关于 Folio Flow", "About Folio Flow")).size(13),
@@ -366,10 +369,10 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                         .align_y(Center),
                     )
                     .width(Fill)
-                    .padding([8, 0])
+                    .padding([8.0, ABOUT_ROW_BLEED])
                     .on_press(Message::ShowAbout)
                     .style(move |_, status| theme::ghost_button(p, status, false)),
-                )
+                ))
                 .push(rule(p))
                 .push(
                     row![
@@ -439,14 +442,213 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                 .push(rule(p))
                 .push(
                     row![
-                        note(
-                            lang.pick("基于开源项目 Folio", "Based on the open-source Folio project"),
-                            p,
-                        ),
+                        button(text(lang.pick("隐藏选项", "Hidden options")).size(12))
+                            .padding([4, 6])
+                            .on_press(Message::ShowHiddenOptions)
+                            .style(move |_, status| {
+                                let mut style = theme::ghost_button(p, status, false);
+                                style.text_color = if matches!(
+                                    status,
+                                    button::Status::Hovered | button::Status::Pressed
+                                ) {
+                                    p.text
+                                } else {
+                                    p.faint
+                                };
+                                style
+                            }),
+                        space().width(Fill),
                         secondary(
                             lang.pick("检查更新 ↗", "Check for Updates ↗"),
                             Message::OpenProject(true),
                         )
+                    ]
+                    .align_y(Center),
+                );
+        }
+        Kind::HiddenOptions => {
+            use crate::preferences::{AccentStyle, FontRendering, WheelBehavior};
+
+            let chrome_choice = |label: &'static str, style: theme::ChromeStyle| {
+                let active = app.chrome_style == style;
+                choice(
+                    label,
+                    active,
+                    true,
+                    if active {
+                        Message::DialogIgnore
+                    } else {
+                        Message::SetChromeStyle(style)
+                    },
+                    p,
+                )
+            };
+            let chrome_options = segment(
+                vec![
+                    chrome_choice("Windows", theme::ChromeStyle::Windows),
+                    chrome_choice("macOS", theme::ChromeStyle::MacOs),
+                ],
+                p,
+            );
+
+            let font_choice = |label: &'static str, mode: FontRendering| {
+                let active = app.hidden.font_rendering == mode;
+                choice(
+                    label,
+                    active,
+                    true,
+                    if active {
+                        Message::DialogIgnore
+                    } else {
+                        Message::SetFontRendering(mode)
+                    },
+                    p,
+                )
+            };
+            let font_options = segment(
+                vec![
+                    font_choice(lang.pick("饱满", "Rich"), FontRendering::Full),
+                    font_choice(lang.pick("锐利", "Sharp"), FontRendering::Sharp),
+                ],
+                p,
+            );
+
+            let wheel_choice = |label: &'static str, behavior: WheelBehavior| {
+                let active = app.hidden.wheel_behavior == behavior;
+                choice(
+                    label,
+                    active,
+                    true,
+                    if active {
+                        Message::DialogIgnore
+                    } else {
+                        Message::SetWheelBehavior(behavior)
+                    },
+                    p,
+                )
+            };
+            let wheel_options = segment(
+                vec![
+                    wheel_choice(lang.pick("滚动", "Scroll"), WheelBehavior::Scroll),
+                    wheel_choice(lang.pick("缩放", "Zoom"), WheelBehavior::Zoom),
+                ],
+                p,
+            );
+
+            let accent_choice = |label: &'static str, accent: AccentStyle| {
+                let active = app.hidden.accent == accent;
+                choice(
+                    label,
+                    active,
+                    true,
+                    if active {
+                        Message::DialogIgnore
+                    } else {
+                        Message::SetAccentStyle(accent)
+                    },
+                    p,
+                )
+            };
+            let accent_options = segment(
+                vec![
+                    accent_choice(lang.pick("默认", "Default"), AccentStyle::Default),
+                    accent_choice(lang.pick("透蓝", "Blue"), AccentStyle::Blue),
+                ],
+                p,
+            );
+
+            content = content
+                .push(
+                    secondary(
+                        lang.pick("‹ 返回关于", "‹ Back to About"),
+                        Message::ShowAbout,
+                    )
+                    .padding(0),
+                )
+                .push(
+                    row![
+                        column![
+                            text(lang.pick("UI 风格", "UI style")).size(13),
+                            note(
+                                lang.pick(
+                                    "切换 Windows 与 macOS 工具栏与圆角风格",
+                                    "Switch between Windows and macOS chrome & radii",
+                                ),
+                                p,
+                            )
+                        ]
+                        .spacing(4)
+                        .width(Fill),
+                        container(chrome_options).width(168)
+                    ]
+                    .spacing(12)
+                    .align_y(Center),
+                )
+                .push(rule(p))
+                .push(
+                    row![
+                        column![
+                            text(lang.pick("字体渲染偏好", "Font rendering")).size(13),
+                            note(
+                                lang.pick(
+                                    "默认饱满柔和；锐利启用 LCD 次像素渲染",
+                                    "Rich grayscale by default; Sharp uses LCD subpixel text",
+                                ),
+                                p,
+                            )
+                        ]
+                        .spacing(4)
+                        .width(Fill),
+                        container(font_options).width(140)
+                    ]
+                    .spacing(12)
+                    .align_y(Center),
+                )
+                .push(rule(p))
+                .push(
+                    row![
+                        column![
+                            text(lang.pick("默认滚轮行为", "Default wheel")).size(13),
+                            note(
+                                lang.pick(
+                                    "设为缩放时，按住 Ctrl + 滚轮改为滚动",
+                                    "When set to Zoom, Ctrl + wheel scrolls instead",
+                                ),
+                                p,
+                            )
+                        ]
+                        .spacing(4)
+                        .width(Fill),
+                        container(wheel_options).width(140)
+                    ]
+                    .spacing(12)
+                    .align_y(Center),
+                )
+                .push(rule(p))
+                .push(
+                    row![
+                        column![
+                            text(lang.pick("高亮颜色", "Accent color")).size(13),
+                            note(
+                                lang.pick(
+                                    "同步按钮、滑块与缩略图选中高亮色",
+                                    "Applies to active buttons, sliders, and thumbnail selection",
+                                ),
+                                p,
+                            )
+                        ]
+                        .spacing(4)
+                        .width(Fill),
+                        container(accent_options).width(140)
+                    ]
+                    .spacing(12)
+                    .align_y(Center),
+                )
+                .push(rule(p))
+                .push(
+                    row![
+                        space().width(Fill),
+                        primary(lang.pick("完成", "Done"), Message::DialogClose)
                     ]
                     .align_y(Center),
                 );
@@ -899,8 +1101,157 @@ fn format_card<'a>(
 }
 
 const DIALOG_PADDING: f32 = 26.0;
+const ABOUT_ROW_BLEED: f32 = 12.0;
 const SCROLLBAR_WIDTH: f32 = 8.0;
 const SCROLLBAR_MARGIN: f32 = 8.0;
+
+/// Lets a full-width row button bleed horizontally beyond the dialog's inner
+/// padding by `bleed` px on both sides so its hover highlight pill gives generous
+/// breathing room while inner text & trailing icon stay flush with sibling rows.
+fn bleed_horizontal<'a>(
+    bleed: f32,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    Element::new(HorizontalBleed {
+        bleed,
+        content: content.into(),
+    })
+}
+
+struct HorizontalBleed<'a> {
+    bleed: f32,
+    content: Element<'a, Message>,
+}
+
+impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for HorizontalBleed<'_> {
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        let base_max = limits.max();
+        let widened = iced::advanced::layout::Limits::new(
+            iced::Size::new(limits.min().width + self.bleed * 2.0, limits.min().height),
+            iced::Size::new(base_max.width + self.bleed * 2.0, base_max.height),
+        );
+        let child = self
+            .content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, &widened)
+            .move_to(iced::Point::new(-self.bleed, 0.0));
+        let outer_width = (child.size().width - self.bleed * 2.0).max(0.0);
+        iced::advanced::layout::Node::with_children(
+            iced::Size::new(outer_width, child.size().height),
+            vec![child],
+        )
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout.children().next().unwrap(),
+            renderer,
+            operation,
+        );
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout.children().next().unwrap(),
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout.children().next().unwrap(),
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout.children().next().unwrap(),
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout.children().next().unwrap(),
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
 
 fn shell<'a>(
     app: &'a App,
@@ -1438,5 +1789,89 @@ mod tests {
         } else {
             assert!(win_ui.find("默认 PDF 阅读器").is_err());
         }
+    }
+
+    #[test]
+    fn about_opens_hidden_options_subpage_and_applies_all_four_switches() {
+        use crate::preferences::{AccentStyle, FontRendering, WheelBehavior};
+
+        let size = iced::Size::new(1360.0, 870.0);
+        let settings = iced::Settings {
+            default_font: super::super::font(),
+            ..iced::Settings::default()
+        };
+
+        let (mut app, _) = App::boot(Options {
+            chrome: Some(theme::ChromeStyle::Windows),
+            ..Options::default()
+        });
+        let _ = app.update(Message::ShowAbout);
+        app.dialog_motion = Tween::new(1.0);
+        {
+            let mut ui = iced_test::Simulator::with_size(
+                settings.clone(),
+                size,
+                super::super::view_at(&app, size),
+            );
+            assert!(ui.find("基于开源项目 Folio").is_err());
+            ui.click("隐藏选项").unwrap();
+            let messages: Vec<_> = ui.into_messages().collect();
+            assert!(
+                messages
+                    .iter()
+                    .any(|m| matches!(m, Message::ShowHiddenOptions))
+            );
+        }
+
+        let _ = app.update(Message::ShowHiddenOptions);
+        assert_eq!(
+            app.dialog.as_ref().map(|d| d.kind),
+            Some(Kind::HiddenOptions)
+        );
+        app.dialog_motion = Tween::new(1.0);
+        {
+            let mut ui =
+                iced_test::Simulator::with_size(settings, size, super::super::view_at(&app, size));
+            ui.click("macOS").unwrap();
+            ui.click("锐利").unwrap();
+            ui.click("缩放").unwrap();
+            ui.click("透蓝").unwrap();
+            let messages: Vec<_> = ui.into_messages().collect();
+            assert!(
+                messages
+                    .iter()
+                    .any(|m| matches!(m, Message::SetChromeStyle(theme::ChromeStyle::MacOs)))
+            );
+            assert!(
+                messages
+                    .iter()
+                    .any(|m| matches!(m, Message::SetFontRendering(FontRendering::Sharp)))
+            );
+            assert!(
+                messages
+                    .iter()
+                    .any(|m| matches!(m, Message::SetWheelBehavior(WheelBehavior::Zoom)))
+            );
+            assert!(
+                messages
+                    .iter()
+                    .any(|m| matches!(m, Message::SetAccentStyle(AccentStyle::Blue)))
+            );
+        }
+
+        let _ = app.update(Message::SetChromeStyle(theme::ChromeStyle::MacOs));
+        let _ = app.update(Message::SetFontRendering(FontRendering::Sharp));
+        let _ = app.update(Message::SetWheelBehavior(WheelBehavior::Zoom));
+        let _ = app.update(Message::SetAccentStyle(AccentStyle::Blue));
+
+        assert_eq!(app.chrome_style, theme::ChromeStyle::MacOs);
+        assert_eq!(app.hidden.font_rendering, FontRendering::Sharp);
+        assert_eq!(app.hidden.wheel_behavior, WheelBehavior::Zoom);
+        assert!(app.viewer.wheel_zoom_default());
+        assert_eq!(app.hidden.accent, AccentStyle::Blue);
+        assert_eq!(app.palette.chrome, theme::ChromeStyle::MacOs);
+        // Dark macOS system blue `#0A84FF` with pure white on_accent.
+        assert!(app.palette.accent.b > 0.95 && app.palette.accent.r < 0.1);
+        assert_eq!(app.palette.on_accent, iced::Color::WHITE);
     }
 }

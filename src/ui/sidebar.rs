@@ -1346,13 +1346,22 @@ impl canvas::Program<Message> for Canvas<'_> {
                         + PAGE_NUMBER_HEIGHT
                         + CARD_PAD_BOTTOM,
                 };
+                let solid_accent_card =
+                    (active || selected) && self.palette.chrome == theme::ChromeStyle::MacOs;
                 if active || selected {
                     let path = canvas::Path::rounded_rectangle(
                         card.position(),
                         card.size(),
                         border::radius(self.palette.radii().sidebar_row),
                     );
-                    frame.fill(&path, self.palette.accent_soft);
+                    frame.fill(
+                        &path,
+                        if solid_accent_card {
+                            self.palette.accent
+                        } else {
+                            self.palette.accent_soft
+                        },
+                    );
                 } else if hovered == Some(source) {
                     let path = canvas::Path::rounded_rectangle(
                         card.position(),
@@ -1378,7 +1387,9 @@ impl canvas::Program<Message> for Canvas<'_> {
                     content: (slot + 1).to_string(),
                     position: Point::new(center_x, picture.y + picture.height + PAGE_NUMBER_GAP),
                     max_width: bounds.width,
-                    color: if active || selected {
+                    color: if solid_accent_card {
+                        self.palette.on_accent
+                    } else if active || selected {
                         self.palette.text
                     } else {
                         self.palette.muted

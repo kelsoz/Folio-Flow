@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::model::{AnnotationStyle, rgba_with_opacity};
 use super::paths;
+use crate::ui::theme::Palette;
 
 /// Snap threshold (logical px) when dragging the tail handle near an edge's midpoint.
 const TAIL_CENTER_SNAP_PX: f32 = 7.0;
@@ -127,9 +128,28 @@ impl BubblePalette {
         let op = style.opacity.clamp(0.1, 1.0);
         let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         let is_light = luma >= 0.45;
-        let bg = rgba_with_opacity(style.color, op);
+        let is_white = r >= 0.98 && g >= 0.98 && b >= 0.98;
 
-        if is_light {
+        if is_white {
+            // Match Folio Flow's light-theme floating toolbar (`Palette::LIGHT` + `capsule`):
+            // soft cool-gray surface (`#F4F4F5`) with a crisp translucent white edge (`#FFFFFF @ 78%`).
+            let light = Palette::LIGHT;
+            let with_op = |c: Color, alpha: f32| Color {
+                a: (alpha * op).clamp(0.0, 1.0),
+                ..c
+            };
+            Self {
+                bg: with_op(light.toolbar, 1.0),
+                text: with_op(light.text, 1.0),
+                soft_pill_bg: Color::from_rgba(0.0, 0.0, 0.0, 0.068 * op),
+                soft_pill_text: with_op(light.text, 1.0),
+                solid_pill_bg: with_op(light.accent, 1.0),
+                solid_pill_text: with_op(light.on_accent, 1.0),
+                border: Color::from_rgba(1.0, 1.0, 1.0, light.surface_alpha().edge * op),
+                is_light: true,
+            }
+        } else if is_light {
+            let bg = rgba_with_opacity(style.color, op);
             Self {
                 bg,
                 text: Color::from_rgba(0.094, 0.094, 0.106, op),
@@ -141,6 +161,7 @@ impl BubblePalette {
                 is_light: true,
             }
         } else {
+            let bg = rgba_with_opacity(style.color, op);
             Self {
                 bg,
                 text: Color::from_rgba(0.985, 0.985, 0.99, op),
@@ -652,7 +673,7 @@ pub fn draw_bubble_backdrop(
     }
 
     let main_path = build_bubble_path(body, tail, m, 0.0);
-    let border_w = 0.8 * (m.font_px / 14.0).max(0.8);
+    let border_w = 1.0 * (m.font_px / 14.0).max(0.8);
     frame.fill(&main_path, pal.bg);
     frame.stroke(
         &main_path,
@@ -803,7 +824,10 @@ mod tests {
         light_style.color = [1.0, 1.0, 1.0, 1.0];
         let light = BubblePalette::from_style(light_style);
         assert!(light.is_light);
-        assert!(light.text.r < 0.2);
+        assert_eq!(light.bg, Palette::LIGHT.toolbar);
+        assert_eq!(light.text, Palette::LIGHT.text);
+        assert!(light.border.r > 0.99 && light.border.g > 0.99 && light.border.b > 0.99);
+        assert!((light.border.a - 0.78).abs() < 1e-4);
         assert!(light.solid_pill_bg.r < 0.2);
         assert!(light.solid_pill_text.r > 0.9);
     }

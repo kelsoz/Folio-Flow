@@ -21,10 +21,12 @@ impl App {
     }
 
     pub(super) fn show_dialog(&mut self, kind: dialog::Kind) {
-        if !matches!(kind, dialog::Kind::Settings | dialog::Kind::About)
-            && (self.document_busy()
-                || self.opening.is_some()
-                || self.document().is_none_or(|doc| doc.pages.is_empty()))
+        if !matches!(
+            kind,
+            dialog::Kind::Settings | dialog::Kind::About | dialog::Kind::HiddenOptions
+        ) && (self.document_busy()
+            || self.opening.is_some()
+            || self.document().is_none_or(|doc| doc.pages.is_empty()))
         {
             return;
         }
@@ -211,7 +213,10 @@ impl App {
         if self.dialog.as_ref().is_some_and(|d| {
             matches!(
                 d.kind,
-                dialog::Kind::Settings | dialog::Kind::About | dialog::Kind::Leave
+                dialog::Kind::Settings
+                    | dialog::Kind::About
+                    | dialog::Kind::HiddenOptions
+                    | dialog::Kind::Leave
             )
         }) {
             return Task::none();

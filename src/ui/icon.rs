@@ -25,6 +25,7 @@ const APP_ICON_SVG: &[u8] = include_bytes!("../../assets/icon/folio-macos.svg");
 macro_rules! icons {
     ($($name:ident => $file:literal),* $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[allow(dead_code)]
         pub enum Icon {
             $($name),*
         }
@@ -81,6 +82,9 @@ icons! {
     Bubble => "message-circle",
     Eye => "eye",
     EyeOff => "eye-off",
+    MacClose => "macos-close",
+    MacMinimize => "macos-minimize",
+    MacMaximize => "macos-maximize",
 }
 
 /// Device pixels per logical pixel, as `f32` bits. Widgets are not told the

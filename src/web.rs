@@ -95,7 +95,7 @@ fn registration_entries(exe_path: &str) -> Vec<(String, String, String)> {
     let progid_key = format!(r"Software\Classes\{PDF_PROGID}");
     let app_key = format!(r"Software\Classes\Applications\{exe_name}");
 
-    vec![
+    let mut entries = vec![
         (progid_key.clone(), String::new(), "Folio Flow PDF".into()),
         (
             format!(r"{progid_key}\DefaultIcon"),
@@ -174,7 +174,36 @@ fn registration_entries(exe_path: &str) -> Vec<(String, String, String)> {
             APP_DISPLAY_NAME.into(),
             CAPABILITIES_KEY.into(),
         ),
-    ]
+    ];
+    for ext in crate::formats::IMAGES {
+        let extension = format!(".{ext}");
+        entries.push((
+            format!(r"{app_key}\SupportedTypes"),
+            extension.clone(),
+            String::new(),
+        ));
+        entries.push((
+            format!(r"{CAPABILITIES_KEY}\FileAssociations"),
+            extension.clone(),
+            "FolioFlow.Image".into(),
+        ));
+        entries.push((
+            format!(r"Software\Classes\{extension}\OpenWithProgids"),
+            "FolioFlow.Image".into(),
+            String::new(),
+        ));
+    }
+    entries.push((
+        r"Software\Classes\FolioFlow.Image".into(),
+        String::new(),
+        "Image".into(),
+    ));
+    entries.push((
+        r"Software\Classes\FolioFlow.Image\shell\open\command".into(),
+        String::new(),
+        format!("\"{exe_path}\" \"%1\""),
+    ));
+    entries
 }
 
 #[cfg(any(windows, test))]
@@ -593,6 +622,14 @@ mod tests {
         };
 
         let expected_cmd = format!("\"{exe}\" \"%1\"");
+        for ext in crate::formats::IMAGES {
+            let key = format!(r"Software\Classes\.{ext}\OpenWithProgids");
+            assert_eq!(lookup(&key, "FolioFlow.Image"), Some(""));
+        }
+        assert_eq!(
+            lookup(r"Software\Classes\FolioFlow.Image\shell\open\command", ""),
+            Some(expected_cmd.as_str())
+        );
         let expected_app_icon = format!("\"{exe}\",0");
         let expected_doc_icon = format!("\"{exe}\",1");
 

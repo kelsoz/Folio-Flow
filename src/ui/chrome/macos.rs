@@ -196,7 +196,9 @@ fn document_header(app: &App) -> Element<'_, Message> {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| doc.title.clone()),
-        (None, None) => lang.pick("打开 PDF", "Open PDF").to_string(),
+        (None, None) => lang
+            .pick("打开 PDF 或图片", "Open PDF or image")
+            .to_string(),
     };
 
     let subtitle_text = match (doc, app.opening_path()) {

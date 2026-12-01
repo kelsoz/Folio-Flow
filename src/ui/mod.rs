@@ -774,7 +774,7 @@ fn welcome(app: &App) -> Element<'_, Message> {
     let lang = app.language;
 
     let open = button(
-        text(lang.pick("打开 PDF", "Open PDF"))
+        text(lang.pick("打开 PDF 或图片", "Open PDF or image"))
             .size(theme::TEXT)
             .font(strong()),
     )
@@ -791,8 +791,8 @@ fn welcome(app: &App) -> Element<'_, Message> {
                 .font(strong())
                 .color(palette.text),
             text(lang.pick(
-                "将 PDF 拖到此处，或按 Ctrl+O 打开",
-                "Drop a PDF here, or press Ctrl+O to open",
+                "将 PDF 或图片拖到此处，或按 Ctrl+O 打开",
+                "Drop a PDF or image here, or press Ctrl+O to open",
             ))
             .size(theme::TEXT)
             .color(palette.muted),

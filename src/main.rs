@@ -4,6 +4,7 @@
 mod app;
 mod bench;
 mod engine;
+mod formats;
 mod graphics;
 mod i18n;
 mod instance;

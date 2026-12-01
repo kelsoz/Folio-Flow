@@ -324,7 +324,7 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
         .color(palette.text)
         .wrapping(text::Wrapping::None)
         .into(),
-        (None, None) => text(lang.pick("打开 PDF", "Open PDF"))
+        (None, None) => text(lang.pick("打开 PDF 或图片", "Open PDF or image"))
             .size(theme::TEXT)
             .font(super::strong())
             .color(palette.muted)

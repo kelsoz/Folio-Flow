@@ -93,21 +93,30 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
         let opened = {
             let _exclusive = exclusive();
 
-            pdfium.load_pdf_from_file(&path, None).map(|document| {
+            let opened = if crate::formats::is_image(&path) {
+                open_image(pdfium, &path)
+            } else {
+                pdfium
+                    .load_pdf_from_file(&path, None)
+                    .map(|doc| (doc, None))
+                    .map_err(|e| describe_open_error(&e))
+            };
+            opened.map(|(document, baseline)| {
                 (
                     Arc::new(describe(&document, next_document_id(), &path)),
                     document,
+                    baseline,
                 )
             })
         };
 
-        let (info, document) = match opened {
+        let (info, document, source_baseline) = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 emit(Event::OpenFailed {
                     request,
                     path,
-                    error: describe_open_error(&error),
+                    error,
                 });
                 if let Some(active) = session.as_mut() {
                     let exit = active.serve();
@@ -142,7 +151,7 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
         };
         if superseded {
             let _exclusive = exclusive();
-            drop(document);
+            drop((document, source_baseline));
             continue;
         }
 
@@ -155,8 +164,8 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
             pdfium,
             pages: VecDeque::new(),
             document,
-            source_baseline: None,
-            modified: false,
+            modified: source_baseline.is_some(),
+            source_baseline,
             parsed: 0,
             scratch: None,
             haystacks: (0..info.pages.len()).map(|_| None).collect(),
@@ -249,6 +258,19 @@ fn next_open(shared: &Shared) -> Option<Open> {
 
         queue = shared.wake.wait(queue).ok()?;
     }
+}
+
+fn open_image<'p>(
+    pdfium: &'p Pdfium,
+    path: &Path,
+) -> Result<(PdfDocument<'p>, Option<PdfDocument<'p>>), String> {
+    let mut source = pdfium.create_new_pdf().map_err(|e| e.to_string())?;
+    raster::append_image_file(&mut source, path)?;
+    let bytes = source.save_to_bytes().map_err(|e| e.to_string())?;
+    let document = pdfium
+        .load_pdf_from_byte_vec(bytes, None)
+        .map_err(|e| e.to_string())?;
+    Ok((document, Some(source)))
 }
 
 fn describe_open_error(error: &PdfiumError) -> String {
@@ -853,6 +875,15 @@ impl<'p> Session<'_, 'p> {
     }
 
     fn save_current(&mut self, dest: PathBuf) -> Result<Arc<DocInfo>, String> {
+        if crate::formats::is_image(&self.info.path)
+            && (!crate::formats::is_pdf(&dest) || same_file(&dest, &self.info.path))
+        {
+            return Err(crate::i18n::pick(
+                "请选择新的 PDF 文件，原图不能被覆盖",
+                "Choose a new PDF file to preserve the source image",
+            )
+            .into());
+        }
         if same_file(&dest, &self.info.path) {
             let temp = stage_save(&self.document, &dest)?;
             self.replace_document(&temp, &dest)?;
@@ -1065,7 +1096,6 @@ impl<'p> Session<'_, 'p> {
                     .append(&incoming)
                     .map_err(|e| e.to_string())?;
             } else {
-                let image = raster::load_image(&request.path)?;
                 if first_source == u16::MAX as u32 {
                     return Err(crate::i18n::pick(
                         "PDF 页数超出支持范围",
@@ -1073,7 +1103,7 @@ impl<'p> Session<'_, 'p> {
                     )
                     .into());
                 }
-                raster::append_image(&mut combined, &image)?;
+                raster::append_image_file(&mut combined, &request.path)?;
             }
             let count = combined.pages().len() as u32 - first_source;
             if count == 0 {
@@ -1669,6 +1699,13 @@ impl<'p> Session<'_, 'p> {
                 Err(error) => Err(error),
             },
             Active::Compact { request, dest } => (|| {
+                if crate::formats::is_image(&self.info.path)
+                    && (!crate::formats::is_pdf(&dest) || same_file(&dest, &self.info.path))
+                {
+                    return Err(
+                        crate::i18n::pick("请选择新的 PDF 文件", "Choose a new PDF file").into(),
+                    );
+                }
                 let before = fs::metadata(&self.info.path)
                     .map(|meta| meta.len())
                     .unwrap_or(0);

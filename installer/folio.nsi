@@ -30,6 +30,14 @@ SetCompressor /SOLID lzma
 ; The file type Folio offers itself for. It is added to the "Open with" list
 ; for .pdf; whichever program currently opens PDFs keeps doing so until the
 ; user chooses otherwise.
+!macro ImageType EXT
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE}\SupportedTypes" ".${EXT}" ""
+  WriteRegStr HKCU "${CLASSES}\.${EXT}\OpenWithProgids" "FolioFlow.Image" ""
+  WriteRegStr HKCU "${SETTINGS_KEY}\Capabilities\FileAssociations" ".${EXT}" "FolioFlow.Image"
+!macroend
+!macro RemoveImageType EXT
+  DeleteRegValue HKCU "${CLASSES}\.${EXT}\OpenWithProgids" "FolioFlow.Image"
+!macroend
 !define PROGID "FolioFlow.PDF"
 
 Name "${NAME}"
@@ -128,6 +136,16 @@ Section "Install"
   WriteRegStr HKCU "${CLASSES}\${PROGID}\Application" "ApplicationDescription" "${DESCRIPTION}"
   WriteRegStr HKCU "${CLASSES}\${PROGID}\Application" "ApplicationIcon" "$INSTDIR\folio.ico"
 
+  WriteRegStr HKCU "${CLASSES}\FolioFlow.Image" "" "Image"
+  WriteRegStr HKCU "${CLASSES}\FolioFlow.Image\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
+  !insertmacro ImageType png
+  !insertmacro ImageType jpg
+  !insertmacro ImageType jpeg
+  !insertmacro ImageType bmp
+  !insertmacro ImageType gif
+  !insertmacro ImageType tif
+  !insertmacro ImageType tiff
+  !insertmacro ImageType webp
   ; Offer it for .pdf without taking the association over.
   WriteRegStr HKCU "${CLASSES}\.pdf\OpenWithProgids" "${PROGID}" ""
   WriteRegStr HKCU "${CLASSES}\Applications\${EXE}" "FriendlyAppName" "${NAME}"
@@ -170,6 +188,15 @@ Section "Uninstall"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   DeleteRegKey HKCU "${CLASSES}\${PROGID}"
   DeleteRegKey HKCU "${CLASSES}\Applications\${EXE}"
+  DeleteRegKey HKCU "${CLASSES}\FolioFlow.Image"
+  !insertmacro RemoveImageType png
+  !insertmacro RemoveImageType jpg
+  !insertmacro RemoveImageType jpeg
+  !insertmacro RemoveImageType bmp
+  !insertmacro RemoveImageType gif
+  !insertmacro RemoveImageType tif
+  !insertmacro RemoveImageType tiff
+  !insertmacro RemoveImageType webp
   DeleteRegValue HKCU "${CLASSES}\.pdf\OpenWithProgids" "${PROGID}"
   ; Other programs register here too; these go only if nothing else is left.
   DeleteRegKey /ifempty HKCU "${CLASSES}\.pdf\OpenWithProgids"

@@ -74,6 +74,13 @@ cat > "$APP/Contents/Info.plist" <<EOF
                 <string>com.adobe.pdf</string>
             </array>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Image</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key><array><string>png</string><string>jpg</string><string>jpeg</string><string>bmp</string><string>gif</string><string>tif</string><string>tiff</string><string>webp</string></array>
+            <key>LSItemContentTypes</key><array><string>public.jpeg</string><string>public.png</string><string>public.tiff</string><string>org.webmproject.webp</string><string>com.compuserve.gif</string><string>com.microsoft.bmp</string></array>
+        </dict>
     </array>
     <key>CFBundleExecutable</key>
     <string>Folio Flow</string>

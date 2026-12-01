@@ -255,6 +255,10 @@ impl Viewer {
         self.clear_matches();
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
+        if self.single_page_canvas() {
+            self.set_fit(Fit::Page);
+            return;
+        }
         self.fit = Fit::Width;
         self.refit();
 
@@ -300,7 +304,26 @@ impl Viewer {
             })
             .collect::<Vec<_>>();
 
+        let retained = if self.single_page_canvas() && doc.pages.len() > 1 {
+            next.slot_of(previous.as_sources()[0]).map(|slot| {
+                (
+                    slot,
+                    self.zoom,
+                    self.page_left(0) - self.scroll_x,
+                    self.page_top(0) - self.scroll_y,
+                )
+            })
+        } else {
+            None
+        };
         self.set_document(doc);
+        if let Some((slot, zoom, x, y)) = retained {
+            self.zoom = zoom;
+            self.fit = Fit::Manual;
+            self.scroll_x = self.page_left(slot) - x;
+            self.scroll_y = self.page_top(slot) - y;
+            self.clamp();
+        }
         for (slot, thumbnail) in thumbnails {
             self.thumbnails.put(slot, thumbnail);
         }
@@ -477,7 +500,9 @@ impl Viewer {
             1 => self.set_fit(Fit::Page),
             _ => self.zoom_to(position.zoom, None),
         }
-        self.go_to(position.page, Some(position.top));
+        if !(self.single_page_canvas() && self.fit == Fit::Page) {
+            self.go_to(position.page, Some(position.top));
+        }
     }
 
     pub fn zoom(&self) -> f32 {
@@ -498,7 +523,14 @@ impl Viewer {
         self.zoom * POINT * self.scale_factor
     }
 
+    pub(crate) fn single_page_canvas(&self) -> bool {
+        !self.presenting && self.page_count() == 1
+    }
+
     fn page_top(&self, page: u32) -> f64 {
+        if self.single_page_canvas() {
+            return f64::from(self.viewport.height) / 2.0;
+        }
         if self.presenting {
             let height = self.row_height(page) * self.ppp();
             let slot = self.viewport.height as f64 + GAP as f64;
@@ -523,10 +555,16 @@ impl Viewer {
                 + rows.saturating_sub(1) as f64 * GAP as f64;
         }
 
+        if self.single_page_canvas() {
+            return self.viewport.height as f64 + self.size(0).height as f64 * self.ppp();
+        }
         self.page_top(pages - 1) + self.row_height(pages - 1) * self.ppp() + MARGIN as f64
     }
 
     fn content_width(&self) -> f64 {
+        if self.single_page_canvas() {
+            return self.viewport.width as f64 + self.size(0).width as f64 * self.ppp();
+        }
         if self.presenting {
             return self.viewport.width as f64;
         }
@@ -976,9 +1014,16 @@ impl Viewer {
         let first = !self.has_viewport();
         let page = self.current_page();
 
+        let centered = self.single_page_canvas() && self.fit == Fit::Page && {
+            let (x, y) = self.max_scroll();
+            first
+                || ((self.scroll_x - x / 2.0).abs() < 1.0 && (self.scroll_y - y / 2.0).abs() < 1.0)
+        };
         self.viewport = size;
 
-        if self.presenting {
+        if centered {
+            self.set_fit(Fit::Page);
+        } else if self.presenting {
             if self.fit != Fit::Manual
                 && let Some(zoom) = self.fit_zoom(self.fit, page)
             {
@@ -1125,7 +1170,12 @@ impl Viewer {
         let page = self.current_page();
         self.refit();
 
-        if fit == Fit::Page {
+        if fit == Fit::Page && self.single_page_canvas() {
+            let (width, height) = self.max_scroll();
+            self.scroll_x = width / 2.0;
+            self.scroll_y = height / 2.0;
+            self.wheel = None;
+        } else if fit == Fit::Page {
             self.go_to_page(page);
         }
     }
@@ -2131,7 +2181,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                     return;
                 };
 
-                if state.modifiers.command() {
+                let single_page_wheel = self.viewer.page_count() == 1
+                    && state.modifiers.is_empty()
+                    && matches!(delta, mouse::ScrollDelta::Lines { y, .. } if *y != 0.0);
+                if state.modifiers.command() || single_page_wheel {
                     let dy = match *delta {
                         mouse::ScrollDelta::Lines { y, .. } => y * WHEEL_LINE,
                         mouse::ScrollDelta::Pixels { y, .. } => y,
@@ -3778,6 +3831,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn single_page_corners_reach_center_and_stay_at_the_zoom_anchor() {
+        let mut viewer = viewer(1);
+        let center = Point::new(400.0, 300.0);
+        for (right, bottom) in [(false, false), (false, true), (true, false), (true, true)] {
+            viewer.set_fit(Fit::Page);
+            let rect = viewer.page_rect(0);
+            assert!(rect.center().distance(center) < 2.0);
+            let corner = |r: Rectangle| {
+                Point::new(
+                    r.x + if right { r.width } else { 0.0 },
+                    r.y + if bottom { r.height } else { 0.0 },
+                )
+            };
+            viewer.scroll_by(
+                if right { 100000.0 } else { -100000.0 },
+                if bottom { 100000.0 } else { -100000.0 },
+            );
+            for _ in 0..3 {
+                assert!(corner(viewer.page_rect(0)).distance(center) < 2.0);
+                viewer.zoom_by(1.25, Some(center));
+            }
+            assert!(corner(viewer.page_rect(0)).distance(center) < 2.0);
+            assert!(!viewer.wanted(0..0).tiles.is_empty());
+        }
+    }
+
+    #[test]
     fn zoom_is_clamped() {
         let mut viewer = viewer(1);
 
@@ -4004,6 +4084,31 @@ pub(crate) mod tests {
             ]),
             []
         );
+    }
+
+    #[test]
+    fn single_page_wheel_zooms_at_cursor_but_pixel_scrolling_still_pans() {
+        let viewer = viewer(1);
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            Size::new(800.0, 600.0),
+            view(&viewer, Palette::DARK, None, |interaction| interaction),
+        );
+        let point = Point::new(420.0, 250.0);
+        ui.point_at(point);
+        for delta in [
+            ScrollDelta::Lines { x: 0.0, y: 1.0 },
+            ScrollDelta::Lines { x: 0.0, y: -1.0 },
+            ScrollDelta::Pixels { x: 3.0, y: 12.0 },
+        ] {
+            ui.simulate([Event::Mouse(mouse::Event::WheelScrolled { delta })]);
+        }
+        let events: Vec<_> = ui.into_messages().collect();
+        assert!(matches!(events[..], [
+            Interaction::Zoomed { factor: up, at: a },
+            Interaction::Zoomed { factor: down, at: b },
+            Interaction::Scrolled { dx: -3.0, dy: -12.0 }
+        ] if up > 1.0 && down < 1.0 && a == point && b == point));
     }
 
     #[test]

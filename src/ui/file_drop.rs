@@ -1,8 +1,9 @@
 //! External file drag preview; the PDF worker owns the actual import.
 use super::theme::Palette;
+pub use crate::formats::{is_pdf, supported};
 use iced::widget::canvas::{self, Frame};
 use iced::{Point, Rectangle, Size};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Zone {
@@ -41,21 +42,6 @@ impl State {
             language.pick("插入图片页", "Insert image page")
         }
     }
-}
-
-pub fn is_pdf(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
-}
-
-pub fn supported(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| {
-        [
-            "pdf", "png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff",
-        ]
-        .iter()
-        .any(|value| extension.eq_ignore_ascii_case(value))
-    })
 }
 
 pub fn marker(frame: &mut Frame, rect: Rectangle, label: &str, palette: Palette) {

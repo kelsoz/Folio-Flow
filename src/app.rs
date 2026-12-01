@@ -555,6 +555,7 @@ pub struct App {
     pub sidebar: sidebar::State,
     sidebar_resize_origin: Option<Option<f32>>,
     reader_sidebar_open: bool,
+    pdf_layout_before_image: Option<(bool, bool)>,
     pub palette: Palette,
     pub(crate) chrome_style: theme::ChromeStyle,
     pub theme_mode: ThemeMode,
@@ -686,6 +687,7 @@ impl App {
             sidebar: sidebar::State::default(),
             sidebar_resize_origin: None,
             reader_sidebar_open: true,
+            pdf_layout_before_image: None,
             palette,
             chrome_style,
             theme_mode,
@@ -1041,6 +1043,9 @@ impl App {
             return;
         }
         let Some(doc) = self.document() else { return };
+        if crate::formats::is_image(&doc.path) {
+            return;
+        }
         let path = doc.path.clone();
         let position = self.viewer.navigation_position();
         if let Some(record_path) = &self.reading_path {
@@ -1132,6 +1137,7 @@ impl App {
             sidebar.width = width;
 
             let position = if remember
+                && !crate::formats::is_image(&doc.path)
                 && options.page.is_none()
                 && options.zoom.is_none()
                 && options.screenshot.is_none()
@@ -1151,7 +1157,7 @@ impl App {
             order.reset(viewer.page_count());
             let thumbnails = sidebar_thumbnails(&sidebar, &order, &order);
 
-            if organizer {
+            if organizer && !crate::formats::is_image(&doc.path) {
                 let mut pages: Vec<u32> = (0..viewer.page_count().min(12)).collect();
                 pages.extend(thumbnails);
                 pages.sort_unstable();
@@ -1341,12 +1347,22 @@ impl App {
     /// In single-document windows this releases the engine session and returns
     /// to the welcome screen; future multi-tab builds can remove only the
     /// active tab and activate a remaining tab here when one exists.
+    fn restore_pdf_layout(&mut self) {
+        if let Some((sidebar, double)) = self.pdf_layout_before_image.take() {
+            self.reader_sidebar_open = sidebar;
+            self.sidebar.open = sidebar && self.view_mode == ViewMode::Reader;
+            self.motion.set_sidebar(self.sidebar.open);
+            self.viewer.set_double_page(double);
+        }
+    }
+
     fn close_current_document(&mut self) -> Task<Message> {
         if self.document().is_none() {
             return Task::none();
         }
         self.save_reading();
         self.engine.close();
+        self.restore_pdf_layout();
         self.viewer.clear_document();
         self.sidebar.clear_document();
         self.organizer.set_document(0);
@@ -2306,7 +2322,12 @@ impl App {
                 return Task::perform(
                     async move {
                         rfd::AsyncFileDialog::new()
-                            .set_title(lang.pick("打开 PDF", "Open PDF"))
+                            .set_title(lang.pick("打开 PDF 或图片", "Open PDF or image"))
+                            .add_filter(
+                                lang.pick("支持的文档", "Supported documents"),
+                                &[&["pdf"][..], crate::formats::IMAGES].concat(),
+                            )
+                            .add_filter(lang.pick("图片", "Images"), crate::formats::IMAGES)
                             .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"])
                             .add_filter(lang.pick("所有文件", "All Files"), &["*"])
                             .pick_file()
@@ -2391,7 +2412,9 @@ impl App {
             Message::ZoomReset => self.viewer.zoom_to(1.0, None),
             Message::Fit(fit) => {
                 // Pressing the active mode again releases it.
-                let fit = if self.viewer.fit() == fit {
+                let fit = if self.viewer.fit() == fit
+                    && !(fit == Fit::Page && self.viewer.single_page_canvas())
+                {
                     Fit::Manual
                 } else {
                     fit
@@ -2516,6 +2539,13 @@ impl App {
                 if self.document_busy() || self.opening.is_some() {
                     return Task::none();
                 }
+                if crate::formats::is_image(&doc.path) {
+                    return if self.edits.dirty() {
+                        self.handle(Message::SaveAs)
+                    } else {
+                        Task::none()
+                    };
+                }
                 if !self.edits.dirty() {
                     self.notify(
                         self.language.pick("没有未保存的更改", "No unsaved changes"),
@@ -2553,8 +2583,12 @@ impl App {
                     return Task::none();
                 }
                 self.more_open = false;
-                let name = doc
-                    .path
+                let suggested = if crate::formats::is_image(&doc.path) {
+                    doc.path.with_extension("pdf")
+                } else {
+                    doc.path.clone()
+                };
+                let name = suggested
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "document.pdf".into());
@@ -2585,6 +2619,14 @@ impl App {
                 );
             }
             Message::SaveTo { doc, serial, path } => {
+                if path.is_none()
+                    && self.dialog_serial == serial
+                    && self.document().is_some_and(|d| d.id == doc)
+                    && self.leave_after_save
+                {
+                    self.leave_after_save = false;
+                    self.leave_action = None;
+                }
                 if let Some(path) = path {
                     if self.document().is_none_or(|current| current.id != doc)
                         || self.dialog_serial != serial
@@ -2976,13 +3018,13 @@ impl App {
                     });
                 } else {
                     self.external_drop = file_drop::State::default();
-                    if file_drop::is_pdf(&path) {
+                    if file_drop::supported(&path) {
                         return self.request_open(path);
                     } else {
                         self.notify(
                             self.language.pick(
-                                "请将图片拖入页面导航栏或页面编排视图",
-                                "Drop images onto the Pages sidebar or Page Organizer",
+                                "不支持此文件格式，请打开 PDF 或常见图片",
+                                "Unsupported format. Open a PDF or supported image",
                             ),
                             Tone::Info,
                         );
@@ -3073,7 +3115,20 @@ impl App {
                 {
                     self.reading_store = crate::reading::Store::load(path);
                 }
-                let restore = if self.remember_reading
+                let image = crate::formats::is_image(&doc.path);
+                if image {
+                    let sidebar = if self.view_mode == ViewMode::Organizer {
+                        self.reader_sidebar_open
+                    } else {
+                        self.sidebar.open
+                    };
+                    self.pdf_layout_before_image
+                        .get_or_insert((sidebar, self.viewer.is_double_page()));
+                } else {
+                    self.restore_pdf_layout();
+                }
+                let restore = if !image
+                    && self.remember_reading
                     && self.options.page.is_none()
                     && self.options.zoom.is_none()
                     && self.options.screenshot.is_none()
@@ -3103,11 +3158,30 @@ impl App {
                 self.pending_print = None;
                 self.edit_animation = None;
                 self.more_open = false;
-                self.set_view(if self.options.organizer {
+                self.set_view(if self.options.organizer && !image {
                     ViewMode::Organizer
                 } else {
                     ViewMode::Reader
                 });
+                if image {
+                    self.sidebar.open = false;
+                    self.reader_sidebar_open = false;
+                    self.motion.set_sidebar(false);
+                    self.viewer.set_fit(Fit::Page);
+                    if self
+                        .document()
+                        .and_then(|d| d.path.extension())
+                        .is_some_and(|e| {
+                            e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff")
+                        })
+                    {
+                        self.notify(
+                            self.language
+                                .pick("TIFF 以首页静态图打开", "Showing the first TIFF page"),
+                            Tone::Info,
+                        );
+                    }
+                }
                 if self.view_mode == ViewMode::Reader {
                     // Prime `viewer.needed` before subsequent `Event::Tile`s in
                     // the same `drain()` batch arrive, so `plan()`'s prefetch
@@ -3477,6 +3551,7 @@ impl App {
             })
             .collect();
 
+        let retain_canvas_position = self.viewer.single_page_canvas() && info.pages.len() > 1;
         self.viewer.set_document_after_edit(
             info.clone(),
             &previous.current().order,
@@ -3499,7 +3574,7 @@ impl App {
 
         match self.view_mode {
             ViewMode::Reader => {
-                if let Some(slot) = focus_slot {
+                if !retain_canvas_position && let Some(slot) = focus_slot {
                     self.navigate(navigation::Request {
                         destination: navigation::Destination::LoadedSlot {
                             page: slot,
@@ -3882,7 +3957,13 @@ fn present(
 ) {
     sidebar.set_document(&doc);
     sidebar.show(sidebar::Tab::Pages);
+    let image = crate::formats::is_image(&doc.path);
     viewer.set_document(doc);
+    if image {
+        viewer.set_double_page(false);
+        viewer.set_fit(Fit::Page);
+        sidebar.open = false;
+    }
 
     match options.sidebar.take().as_deref() {
         Some("pages") => sidebar.show(sidebar::Tab::Pages),
@@ -5229,6 +5310,86 @@ mod tests {
         assert_eq!(app.viewer.page_count(), 4);
         assert!(app.edits.dirty());
         std::fs::remove_file(image_path).unwrap();
+    }
+
+    #[test]
+    fn image_open_drop_undo_and_save_preserve_original() {
+        let root = std::env::temp_dir().join(format!("folio-image-session-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("scan.PNG");
+        image::RgbImage::from_pixel(80, 40, image::Rgb([43, 67, 89]))
+            .save(&source)
+            .unwrap();
+        let original = std::fs::read(&source).unwrap();
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            ..Options::default()
+        });
+        settle(&mut app, |a| a.document().is_some());
+        let _ = app.update(Message::SetReadingLayout(true));
+        let sidebar = app.sidebar.open;
+        let _ = app.update(Message::DropAt {
+            path: source.clone(),
+            point: Some(Point::new(800., 400.)),
+        });
+        settle(&mut app, |a| a.document().is_some_and(|d| d.path == source));
+        assert_eq!(app.viewer.page_count(), 1);
+        assert!(!app.viewer.is_double_page() && !app.sidebar.open);
+        assert_eq!(app.viewer.fit(), Fit::Page);
+        app.toast = None;
+        let _ = app.update(Message::Save);
+        assert!(app.toast.is_none() && app.pending_job.is_none());
+        let _ = app.update(Message::ToggleSidebar);
+        let bounds = Rectangle::new(Point::new(20.0, 158.0), Size::new(222.0, 500.0));
+        let _ = app.update(Message::SidebarPagesFrame {
+            size: bounds.size(),
+            bounds,
+            animating: false,
+        });
+        let _ = app.update(Message::DropAt {
+            path: fixture_path(),
+            point: Some(Point::new(100., 160.)),
+        });
+        settle(&mut app, |a| !a.document_busy());
+        assert_eq!(app.viewer.page_count(), 4);
+        let _ = app.update(Message::Undo);
+        settle(&mut app, |a| !a.document_busy());
+        assert!(!app.edits.dirty());
+        let _ = app.update(Message::Redo);
+        settle(&mut app, |a| !a.document_busy());
+        assert!(app.edits.dirty());
+        let id = app.document().unwrap().id;
+        let broken = root.join("broken.jpg");
+        std::fs::write(&broken, b"invalid").unwrap();
+        app.open(broken);
+        settle(&mut app, |a| a.opening.is_none());
+        assert_eq!(app.document().unwrap().id, id);
+        assert!(app.edits.dirty());
+        let _ = app.update(Message::Save);
+        let serial = app.dialog_serial;
+        let _ = app.update(Message::SaveTo {
+            doc: id,
+            serial,
+            path: Some(source.clone()),
+        });
+        settle(&mut app, |a| !a.document_busy());
+        assert!(app.edits.dirty());
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        let pdf = root.join("combined.pdf");
+        let _ = app.update(Message::SaveTo {
+            doc: id,
+            serial,
+            path: Some(pdf.clone()),
+        });
+        settle(&mut app, |a| !a.document_busy());
+        assert_eq!(app.document().unwrap().path, pdf);
+        assert!(!app.edits.dirty());
+        app.open(pdf.clone());
+        settle(&mut app, |a| a.opening.is_none());
+        assert_eq!(app.viewer.page_count(), 4);
+        assert_eq!(app.sidebar.open, sidebar);
+        assert!(app.viewer.is_double_page());
+        assert_eq!(std::fs::read(source).unwrap(), original);
     }
 
     #[test]

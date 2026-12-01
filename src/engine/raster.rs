@@ -106,7 +106,89 @@ impl Settings {
     }
 }
 
-pub fn load_image(path: &Path) -> Result<RgbImage, String> {
+fn image_dpi(
+    path: &Path,
+    format: image::ImageFormat,
+    decoder: &mut dyn image::ImageDecoder,
+) -> Option<(f32, f32)> {
+    use image::ImageFormat;
+    use std::io::{BufReader, Read};
+    let file = || fs::File::open(path).ok().map(BufReader::new);
+    if format == ImageFormat::Tiff {
+        use tiff::{
+            decoder::{Decoder, ifd::Value},
+            tags::Tag,
+        };
+        let mut tiff = Decoder::new(file()?).ok()?;
+        let unit = match tiff
+            .get_tag_unsigned::<u16>(Tag::ResolutionUnit)
+            .unwrap_or(2)
+        {
+            2 => 1.0,
+            3 => 2.54,
+            _ => return None,
+        };
+        let mut resolution = |tag| match tiff.get_tag(tag).ok()? {
+            Value::Rational(n, d) if d > 0 => Some(n as f32 / d as f32 * unit),
+            _ => None,
+        };
+        return Some((resolution(Tag::XResolution)?, resolution(Tag::YResolution)?));
+    }
+    if let Some(raw) = decoder.exif_metadata().ok().flatten()
+        && let Ok(exif) = exif::Reader::new().read_raw(raw)
+    {
+        let field = |tag| exif.get_field(tag, exif::In::PRIMARY).map(|f| &f.value);
+        let unit = field(exif::Tag::ResolutionUnit)
+            .and_then(|v| v.get_uint(0))
+            .unwrap_or(2);
+        if let (Some(exif::Value::Rational(x)), Some(exif::Value::Rational(y))) =
+            (field(exif::Tag::XResolution), field(exif::Tag::YResolution))
+            && matches!(unit, 2 | 3)
+            && !x.is_empty()
+            && !y.is_empty()
+        {
+            let factor = if unit == 3 { 2.54 } else { 1.0 };
+            return Some((x[0].to_f32() * factor, y[0].to_f32() * factor));
+        }
+    }
+    match format {
+        ImageFormat::Png => {
+            let reader = png::Decoder::new(file()?).read_info().ok()?;
+            let d = reader.info().pixel_dims?;
+            (d.unit == png::Unit::Meter).then_some((d.xppu as f32 * 0.0254, d.yppu as f32 * 0.0254))
+        }
+        ImageFormat::Jpeg => {
+            let mut header = [0; 18];
+            file()?.read_exact(&mut header).ok()?;
+            if header[..4] != [255, 216, 255, 224] || &header[6..11] != b"JFIF\0" {
+                return None;
+            }
+            let factor = match header[13] {
+                1 => 1.0,
+                2 => 2.54,
+                _ => return None,
+            };
+            Some((
+                u16::from_be_bytes([header[14], header[15]]) as f32 * factor,
+                u16::from_be_bytes([header[16], header[17]]) as f32 * factor,
+            ))
+        }
+        ImageFormat::Bmp => {
+            let mut h = [0; 46];
+            file()?.read_exact(&mut h).ok()?;
+            if u32::from_le_bytes(h[14..18].try_into().ok()?) < 40 {
+                return None;
+            }
+            Some((
+                i32::from_le_bytes(h[38..42].try_into().ok()?) as f32 * 0.0254,
+                i32::from_le_bytes(h[42..46].try_into().ok()?) as f32 * 0.0254,
+            ))
+        }
+        _ => None,
+    }
+}
+
+pub fn append_image_file(document: &mut PdfDocument, path: &Path) -> Result<(), String> {
     use image::ImageDecoder;
     let mut reader = image::ImageReader::open(path)
         .map_err(|e| e.to_string())?
@@ -117,6 +199,7 @@ pub fn load_image(path: &Path) -> Result<RgbImage, String> {
     limits.max_image_height = Some(16384);
     limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
+    let format = reader.format();
     let mut decoder = reader
         .into_decoder()
         .map_err(|e| match crate::i18n::current() {
@@ -134,25 +217,28 @@ pub fn load_image(path: &Path) -> Result<RgbImage, String> {
         )
         .into());
     }
+    let (mut x_dpi, mut y_dpi) = format
+        .and_then(|fmt| image_dpi(path, fmt, &mut decoder))
+        .filter(|(x, y)| (10.0..=9600.0).contains(x) && (10.0..=9600.0).contains(y))
+        .unwrap_or((72.0, 72.0));
+    if orientation.to_exif() >= 5 {
+        std::mem::swap(&mut x_dpi, &mut y_dpi);
+    }
     let mut image = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     image.apply_orientation(orientation);
     let rgba = image.into_rgba8();
-    Ok(RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+    let rgb = RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
         let p = rgba.get_pixel(x, y).0;
         let alpha = u32::from(p[3]);
         image::Rgb(
             [p[0], p[1], p[2]]
                 .map(|value| ((u32::from(value) * alpha + 255 * (255 - alpha) + 127) / 255) as u8),
         )
-    }))
-}
-
-pub fn append_image(document: &mut PdfDocument, image: &RgbImage) -> Result<(), String> {
-    let (width, height) = image.dimensions();
-    let mut bgra: Vec<u8> = image
-        .pixels()
-        .flat_map(|p| [p[2], p[1], p[0], 255])
-        .collect();
+    });
+    drop(rgba);
+    let (width, height) = rgb.dimensions();
+    let points = (width as f32 * 72.0 / x_dpi, height as f32 * 72.0 / y_dpi);
+    let mut bgra: Vec<u8> = rgb.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
     let bitmap = PdfBitmap::from_bytes(
         width as Pixels,
         height as Pixels,
@@ -163,13 +249,13 @@ pub fn append_image(document: &mut PdfDocument, image: &RgbImage) -> Result<(), 
     let mut object = PdfPageImageObject::new(document).map_err(|e| e.to_string())?;
     object.set_bitmap(&bitmap).map_err(|e| e.to_string())?;
     object
-        .scale(width as f32, height as f32)
+        .scale(points.0, points.1)
         .map_err(|e| e.to_string())?;
     let mut page = document
         .pages_mut()
         .create_page_at_end(PdfPagePaperSize::Custom(
-            PdfPoints::new(width as f32),
-            PdfPoints::new(height as f32),
+            PdfPoints::new(points.0),
+            PdfPoints::new(points.1),
         ))
         .map_err(|e| e.to_string())?;
     page.objects_mut()

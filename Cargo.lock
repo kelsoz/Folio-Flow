@@ -745,21 +745,24 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "folio"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "iced",
  "iced_test",
  "image",
+ "kamadak-exif",
  "libloading 0.8.9",
  "log",
  "lru 0.18.5",
  "memmap2",
  "objc2 0.6.5",
  "pdfium-render",
+ "png 0.18.1",
  "resvg",
  "rfd",
  "serde",
  "serde_json",
+ "tiff",
  "tokio",
  "windows 0.62.2",
 ]

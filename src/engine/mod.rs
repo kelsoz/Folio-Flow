@@ -2032,6 +2032,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn open_static_images_and_preserve_jpeg_print_size() {
+        let root = std::env::temp_dir().join(format!("folio-image-formats-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for ext in ["png", "bmp", "gif", "webp", "tiff"] {
+            let path = root.join(format!("sample.{ext}"));
+            image::RgbImage::from_pixel(30, 20, image::Rgb([10, 60, 170]))
+                .save(&path)
+                .unwrap();
+            let fixture = open_path(path);
+            assert_eq!(fixture.doc.pages.len(), 1);
+            assert!(fixture.doc.pages[0].width > fixture.doc.pages[0].height);
+        }
+        let path = root.join("a4.jpg");
+        let file = std::fs::File::create(&path).unwrap();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(file);
+        encoder.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(300));
+        encoder
+            .encode(
+                &vec![255; 2480 * 3508],
+                2480,
+                3508,
+                image::ExtendedColorType::L8,
+            )
+            .unwrap();
+        drop(encoder);
+        let fixture = open_path(path);
+        let dest = root.join("a4.pdf");
+        fixture.engine.save(dest.clone());
+        fixture.wait(|event| match event {
+            Event::Saved { .. } => Some(()),
+            _ => None,
+        });
+        drop(fixture);
+        let saved = open_path(dest);
+        let size = saved.doc.pages[0];
+        assert!((size.width * 25.4 / 72. - 210.).abs() < 0.1);
+        assert!((size.height * 25.4 / 72. - 297.).abs() < 0.1);
+    }
+
+    #[test]
     fn imported_images_survive_undo_redo_and_save_without_the_input_file() {
         let mut fixture = open_fixture();
         let image_path =

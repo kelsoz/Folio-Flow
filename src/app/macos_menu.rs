@@ -339,11 +339,7 @@ mod platform {
     fn pick_preferred_path(paths: Vec<PathBuf>) -> Option<PathBuf> {
         paths
             .iter()
-            .find(|path| {
-                path.extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-            })
+            .find(|path| crate::formats::supported(path))
             .cloned()
             .or_else(|| paths.into_iter().next())
     }

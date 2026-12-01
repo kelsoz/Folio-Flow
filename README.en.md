@@ -45,7 +45,7 @@ Screenshots show the running application. Sample document content and trademarks
 - **Search and selection:** Search as you type with highlighted matches, ignoring case and accents and handling phrases across lines and hyphenated words. Drag to select, double-click for a word, triple-click for a line, or copy all text.
 - **Page editing:** Reorder, rotate, delete, and insert pages with undo/redo. Reordering reuses thumbnails, rotation refreshes changed pages, and deletion retains surviving caches.
 - **Drop to insert:** Drop an image or PDF into the sidebar or organizer at the pointer position. PDFs insert all pages; one file is accepted per drop. Preview the position while hovering, commit on release.
-- **Image handling:** PNG, JPG, WebP, BMP, GIF, and TIFF. Pages use 72 DPI (one pixel per PDF point), respect EXIF orientation, and flatten transparency to white. GIF/TIFF use the first image; import adds no extra lossy JPEG recompression.
+- **Image handling:** PNG, JPG, WebP, BMP, GIF, and TIFF. Images open in single-page view with the sidebar collapsed. Pages use the image resolution when available (72 DPI fallback), respect EXIF orientation, and flatten transparency to white. GIF/TIFF use the first image; import adds no extra lossy JPEG recompression.
 - **Export:** Markdown, JPG, and PNG. **72 DPI is 1×**, with 1×, 1.5×, 2×, and 3× options and a pixel-size preview. Images are exported individually into a new folder using the current page order and rotations.
 - **Compression:** Lossless rewriting or image-only PDFs. Raster mode offers 72/144/216 DPI and JPEG quality options, estimates size from sampled pages, and saves a copy. It preserves page appearance while removing text layers, links, bookmarks, and form data.
 - **Save and print:** Save, save as, and prompts for unsaved changes; failed saves retain edits. Windows printing supports page ranges, includes current edits, and draws text and vector artwork directly through PDFium.
@@ -57,7 +57,7 @@ Markdown export handles headings, paragraphs, lists, emphasis, code, and ruled t
 & '.\Folio Flow.exe' --help
 ```
 
-A dot before the filename indicates unsaved changes. Moving or deleting an imported source does not break redo. Dropping a PDF onto the reading canvas opens it as another document, prompting about unsaved changes first.
+A dot before the filename indicates unsaved changes. Moving or deleting an imported source does not break redo. Dropping an image or PDF onto the reading canvas opens it as another document, prompting about unsaved changes first.
 
 ## Download and run
 

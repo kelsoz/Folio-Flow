@@ -210,6 +210,23 @@ pub fn save_remember(remember: bool) -> io::Result<()> {
     )
 }
 
+/// Whether double-clicking another document opens it as a tab in an existing
+/// window (`true`, default) or in a new independent window (`false`).
+pub fn load_open_in_tabs() -> bool {
+    directory()
+        .and_then(|p| std::fs::read_to_string(p.join("open-in-tabs.txt")).ok())
+        .is_none_or(|s| s.trim() != "off")
+}
+
+pub fn save_open_in_tabs(open_in_tabs: bool) -> io::Result<()> {
+    let dir = directory().ok_or_else(|| io::Error::other("No user config directory"))?;
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(
+        dir.join("open-in-tabs.txt"),
+        if open_in_tabs { "on" } else { "off" },
+    )
+}
+
 pub fn load_sidebar_width() -> Option<f32> {
     directory()
         .map(|p| p.join("sidebar-width.txt"))

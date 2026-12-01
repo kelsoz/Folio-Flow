@@ -8,6 +8,7 @@ pub mod icon;
 pub mod order;
 pub mod organizer;
 pub mod sidebar;
+pub mod tabs;
 pub mod theme;
 pub mod transition;
 pub mod viewer;
@@ -335,6 +336,9 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
 
     if !app.immersive {
         layers = layers.push(chrome::view(app, size.width));
+        if let Some(tab_bar) = tabs::view(app, size.width, top_layout) {
+            layers = layers.push(tab_bar);
+        }
     }
 
     if let Some(annotation_overlay) = crate::annotation::ui::view(app, size, top_layout) {

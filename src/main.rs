@@ -127,15 +127,31 @@ fn main() -> iced::Result {
                     _ => None,
                 });
             }
-            _ => options.file = Some(PathBuf::from(arg)),
+            "--demo-tabs" => options.demo_tabs = true,
+            "--new-window" => options.new_window = true,
+            _ => {
+                if options.file.is_none() {
+                    options.file = Some(PathBuf::from(arg));
+                } else {
+                    options.extra_files.push(PathBuf::from(arg));
+                }
+            }
         }
     }
 
     if options.should_reuse_existing_window()
         && let Some(path) = options.file.as_deref()
-        && instance::try_activate_existing_document(path)
     {
-        return Ok(());
+        if instance::try_activate_existing_document(path) {
+            return Ok(());
+        }
+        if preferences::load_open_in_tabs() {
+            let mut all_paths = vec![path.to_path_buf()];
+            all_paths.extend(options.extra_files.iter().cloned());
+            if instance::try_open_in_existing_window(&all_paths) {
+                return Ok(());
+            }
+        }
     }
 
     let repair_assoc =

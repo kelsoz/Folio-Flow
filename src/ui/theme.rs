@@ -18,6 +18,8 @@ pub const MAC_CHROME_HEIGHT: f32 = 40.0;
 #[allow(dead_code)]
 pub const ANNOTATION_BAR_HEIGHT: f32 = 40.0;
 pub const ANNOTATION_BAR_GAP: f32 = 8.0;
+pub const TAB_BAR_HEIGHT: f32 = 28.0;
+pub const TAB_BAR_INSET: f32 = 2.0;
 pub const SIDEBAR_WIDTH: f32 = 222.0;
 pub const SIDEBAR_MAX_RATIO: f32 = 0.45;
 pub const CONTROL: f32 = 30.0;
@@ -203,7 +205,8 @@ impl TopChromeLayout {
                 let primary_height = chrome_height(width);
                 let primary_bottom = top_edge + primary_height;
                 let secondary_top = primary_bottom + ANNOTATION_BAR_GAP;
-                let content_top = primary_bottom + 28.0 + extra;
+                let sidebar_top = primary_bottom + 28.0;
+                let content_top = sidebar_top + extra;
                 let reader_top = (content_top + 6.0 - 20.0).max(0.0);
                 Self {
                     top_edge,
@@ -214,7 +217,7 @@ impl TopChromeLayout {
                     bar_height: reader_top,
                     content_top,
                     reader_top,
-                    sidebar_top: content_top,
+                    sidebar_top,
                 }
             }
             ChromeStyle::MacOs => {
@@ -612,6 +615,105 @@ fn floating_surface(palette: Palette, radius: f32) -> container::Style {
 
 pub fn capsule(palette: Palette) -> container::Style {
     floating_surface(palette, palette.radii().capsule)
+}
+
+/// Outer radius of the floating document tab bar: full capsule on macOS,
+/// compact rounded card on Windows.
+pub const fn tab_bar_radius(chrome: ChromeStyle) -> f32 {
+    match chrome {
+        ChromeStyle::MacOs => TAB_BAR_HEIGHT / 2.0,
+        ChromeStyle::Windows => CARD_RADIUS,
+    }
+}
+
+/// Inner radius of an individual tab item, concentric with [`tab_bar_radius`].
+pub const fn tab_item_radius(chrome: ChromeStyle) -> f32 {
+    match chrome {
+        ChromeStyle::MacOs => (TAB_BAR_HEIGHT - TAB_BAR_INSET * 2.0) / 2.0,
+        ChromeStyle::Windows => CONTROL_RADIUS,
+    }
+}
+
+/// Semi-transparent frosted track for the floating canvas-width document tab bar.
+pub fn tab_bar(palette: Palette) -> container::Style {
+    let bg_alpha = if palette.is_dark { 0.80 } else { 0.78 };
+    let border_color = if palette.is_dark {
+        rgba(0xffffff, 0.13)
+    } else {
+        glass_edge(palette)
+    };
+    container::Style {
+        background: Some(
+            Color {
+                a: bg_alpha,
+                ..palette.toolbar
+            }
+            .into(),
+        ),
+        text_color: Some(palette.text),
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: border::radius(tab_bar_radius(palette.chrome)),
+        },
+        shadow: floating_shadow(palette),
+        snap: false,
+    }
+}
+
+/// Individual tab pill button inside [`tab_bar`]:
+/// - Active tab uses the theme's `accent_soft` highlight token + subtle crisp rim;
+/// - Inactive hovered tab uses a secondary highlight derived from `hover`.
+pub fn tab_item(palette: Palette, status: button::Status, active: bool) -> button::Style {
+    let radius = tab_item_radius(palette.chrome);
+    if active {
+        let border_color = if palette.is_dark {
+            rgba(0xffffff, 0.14)
+        } else {
+            rgba(0xffffff, 0.65)
+        };
+        return button::Style {
+            background: Some(palette.accent_soft.into()),
+            text_color: palette.text,
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: border::radius(radius),
+            },
+            shadow: Shadow {
+                color: Color {
+                    a: if palette.is_dark { 0.20 } else { 0.08 },
+                    ..palette.shadow
+                },
+                offset: Vector::new(0.0, 1.0),
+                blur_radius: 4.0,
+            },
+            snap: false,
+        };
+    }
+
+    let (background, text_color) = match status {
+        button::Status::Pressed => (Some(palette.pressed), palette.text),
+        button::Status::Hovered => (
+            Some(Color {
+                a: if palette.is_dark { 0.52 } else { 0.58 },
+                ..palette.hover
+            }),
+            palette.text,
+        ),
+        _ => (None, palette.muted),
+    };
+
+    button::Style {
+        background: background.map(Background::Color),
+        text_color,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: border::radius(radius),
+        },
+        ..button::Style::default()
+    }
 }
 
 /// Floating tool popover card (such as the annotation property inspector) that sits
@@ -1128,7 +1230,8 @@ mod tests {
         assert_eq!(win_ann.bar_height, win_base.bar_height + delta);
         assert_eq!(win_ann.reader_top, win_base.reader_top + delta);
         assert_eq!(win_ann.content_top, win_base.content_top + delta);
-        assert_eq!(win_ann.sidebar_top, win_base.sidebar_top + delta);
+        // The left navigation sidebar stays anchored; the secondary bar spans the canvas beside it.
+        assert_eq!(win_ann.sidebar_top, win_base.sidebar_top);
 
         let mac_base = top_chrome_layout(ChromeStyle::MacOs, 1360.0, 0.0);
         let mac_ann = top_chrome_layout(ChromeStyle::MacOs, 1360.0, ANNOTATION_BAR_HEIGHT);

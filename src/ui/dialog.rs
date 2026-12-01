@@ -338,6 +338,28 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                             .style(move |_, status| theme::toggle(p, status))
                     ]
                     .align_y(Center),
+                )
+                .push(rule(p))
+                .push(
+                    row![
+                        column![
+                            text(lang.pick("默认在标签中打开", "Open documents in tabs")).size(13),
+                            note(
+                                lang.pick(
+                                    "双击新文档时合并到当前窗口标签页，关闭则在独立窗口打开",
+                                    "Open double-clicked documents in a tab; turn off for separate windows",
+                                ),
+                                p,
+                            )
+                        ]
+                        .spacing(4)
+                        .width(Fill),
+                        iced::widget::toggler(app.open_in_tabs)
+                            .on_toggle(|_| Message::ToggleOpenInTabs)
+                            .size(21)
+                            .style(move |_, status| theme::toggle(p, status))
+                    ]
+                    .align_y(Center),
                 );
             if cfg!(windows) && app.chrome_style == theme::ChromeStyle::Windows {
                 content = content.push(rule(p)).push(

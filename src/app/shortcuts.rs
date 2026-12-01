@@ -56,6 +56,8 @@ pub(super) enum ShortcutAction {
     Undo,
     Redo,
     Rotate(i8),
+    StepTab(i8),
+    CloseTab,
     StartPresentation { from_current: bool },
 
     // Find bar
@@ -210,6 +212,15 @@ fn global_document_scope(
         });
     }
 
+    // Ctrl+Tab / Ctrl+Shift+Tab switches tabs on both macOS and Windows.
+    if modifiers.control() && !modifiers.logo() && matches!(key.as_ref(), Key::Named(Named::Tab)) {
+        return KeyOutcome::Action(ShortcutAction::StepTab(if modifiers.shift() {
+            -1
+        } else {
+            1
+        }));
+    }
+
     if !modifiers.command() {
         return KeyOutcome::Pass;
     }
@@ -233,6 +244,9 @@ fn global_document_scope(
         Key::Character("y") => ShortcutAction::Redo,
         Key::Character("r") if modifiers.shift() => ShortcutAction::Rotate(-1),
         Key::Character("r") => ShortcutAction::Rotate(1),
+        Key::Character("w") => ShortcutAction::CloseTab,
+        Key::Character("}" | "]") if modifiers.shift() => ShortcutAction::StepTab(1),
+        Key::Character("{" | "[") if modifiers.shift() => ShortcutAction::StepTab(-1),
         _ => return KeyOutcome::Pass,
     };
     KeyOutcome::Action(action)

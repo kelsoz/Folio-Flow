@@ -9,6 +9,7 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +26,24 @@ pub struct WindowRecord {
     /// Normalized canonical keys of documents open (or currently opening) in
     /// this window. Forward-compatible with multi-tab windows.
     pub documents: Vec<String>,
+    /// Original file paths of documents open in this window (used by
+    /// "Merge All Windows" to reopen peer tabs in the target window).
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Whether this window currently holds OS foreground focus.
+    #[serde(default)]
+    pub focused: bool,
+    /// Unix epoch timestamp in milliseconds when this window was last focused
+    /// (or registered), used as an O(N) MRU tie-breaker when all windows are in
+    /// the background.
+    #[serde(default)]
+    pub last_focused_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct OpenTabRequest {
+    version: u32,
+    paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -42,6 +61,15 @@ type ActivationSink = Box<dyn Fn(ActivationCommand) + Send + Sync>;
 struct LocalWindow {
     hwnd: isize,
     documents: Vec<String>,
+    paths: Vec<String>,
+    focused: bool,
+    last_focused_ms: u64,
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 static LOCAL: LazyLock<Mutex<LocalWindow>> = LazyLock::new(Default::default);
@@ -103,6 +131,10 @@ fn record_path(dir: &Path, pid: u32) -> PathBuf {
     dir.join(format!("window-{pid}.json"))
 }
 
+fn merge_close_signal_path(dir: &Path, pid: u32) -> PathBuf {
+    dir.join(format!("merge-close-{pid}.signal"))
+}
+
 fn write_record(dir: &Path, record: &WindowRecord) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     let target = record_path(dir, record.pid);
@@ -138,6 +170,9 @@ fn sync_local_record(state: &LocalWindow) {
         pid,
         hwnd: state.hwnd,
         documents: state.documents.clone(),
+        paths: state.paths.clone(),
+        focused: state.focused,
+        last_focused_ms: state.last_focused_ms,
     };
     if let Err(error) = write_record(&dir, &record) {
         log::warn!("could not update window registry: {error}");
@@ -159,7 +194,45 @@ pub fn set_window_handle(hwnd: isize) {
         && state.hwnd != hwnd
     {
         state.hwnd = hwnd;
+        if state.last_focused_ms == 0 {
+            state.focused = true;
+            state.last_focused_ms = now_epoch_ms();
+        }
         sync_local_record(&state);
+    }
+}
+
+/// Registers the current process in the cross-window registry on non-Windows
+/// platforms (Windows registers via `set_window_handle` once its HWND is ready).
+pub fn register_current_window() {
+    #[cfg(not(windows))]
+    {
+        let pid = std::process::id() as isize;
+        if let Ok(mut state) = LOCAL.lock()
+            && state.hwnd != pid
+        {
+            state.hwnd = pid;
+            if state.last_focused_ms == 0 {
+                state.focused = true;
+                state.last_focused_ms = now_epoch_ms();
+            }
+            sync_local_record(&state);
+        }
+    }
+}
+
+/// Records whether this window currently holds OS foreground focus, updating
+/// its MRU focus timestamp when gaining focus.
+pub fn set_window_focused(focused: bool) {
+    if let Ok(mut state) = LOCAL.lock() {
+        let changed = state.focused != focused || focused;
+        state.focused = focused;
+        if focused {
+            state.last_focused_ms = now_epoch_ms();
+        }
+        if changed && state.hwnd != 0 {
+            sync_local_record(&state);
+        }
     }
 }
 
@@ -167,6 +240,7 @@ pub fn set_window_handle(hwnd: isize) {
 /// opening). Multi-tab windows simply pass all tab paths here.
 pub fn set_open_documents<'a>(paths: impl IntoIterator<Item = &'a Path>) {
     let mut keys = Vec::new();
+    let mut raw_paths = Vec::new();
     for path in paths {
         if path.as_os_str().is_empty() {
             continue;
@@ -174,12 +248,14 @@ pub fn set_open_documents<'a>(paths: impl IntoIterator<Item = &'a Path>) {
         let key = normalize_document_key(path);
         if !keys.contains(&key) {
             keys.push(key);
+            raw_paths.push(path.to_string_lossy().into_owned());
         }
     }
     if let Ok(mut state) = LOCAL.lock()
-        && state.documents != keys
+        && (state.documents != keys || state.paths != raw_paths)
     {
         state.documents = keys;
+        state.paths = raw_paths;
         sync_local_record(&state);
     }
 }
@@ -188,7 +264,13 @@ pub fn unregister_current_window() {
     if let Ok(mut state) = LOCAL.lock() {
         state.hwnd = 0;
         state.documents.clear();
+        state.paths.clear();
         sync_local_record(&state);
+    }
+    if !cfg!(test)
+        && let Some(dir) = instances_dir()
+    {
+        let _ = fs::remove_file(merge_close_signal_path(&dir, std::process::id()));
     }
 }
 
@@ -300,6 +382,279 @@ fn find_and_activate_in(
     activated_any
 }
 
+#[cfg(all(unix, not(test)))]
+fn is_live_peer(hwnd: isize, pid: u32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let _ = hwnd;
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    // SAFETY: `kill(pid, 0)` only checks process existence without sending a signal.
+    unsafe { kill(pid as i32, 0) == 0 }
+}
+
+#[cfg(all(windows, not(test)))]
+fn is_live_peer(hwnd: isize, pid: u32) -> bool {
+    is_live_windows_hwnd(hwnd, pid)
+}
+
+#[cfg(not(test))]
+fn scan_other_live_windows(dir: &Path, self_pid: u32) -> Vec<WindowRecord> {
+    scan_other_live_windows_in(dir, self_pid, is_live_peer)
+}
+
+fn scan_other_live_windows_in(
+    dir: &Path,
+    self_pid: u32,
+    mut is_live: impl FnMut(isize, u32) -> bool,
+) -> Vec<WindowRecord> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut live = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("window-") || !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_slice::<WindowRecord>(&bytes) else {
+            let _ = fs::remove_file(&path);
+            continue;
+        };
+        if record.pid == self_pid {
+            continue;
+        }
+        if record.version != PROTOCOL_VERSION || !is_live(record.hwnd, record.pid) {
+            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(merge_close_signal_path(dir, record.pid));
+            continue;
+        }
+        live.push(record);
+    }
+    live.sort_by_key(|r| r.pid);
+    live
+}
+
+/// Returns `true` when at least one other live Folio Flow window is running.
+pub fn has_other_live_windows() -> bool {
+    #[cfg(test)]
+    {
+        false
+    }
+    #[cfg(not(test))]
+    {
+        let Some(dir) = instances_dir() else {
+            return false;
+        };
+        !scan_other_live_windows(&dir, std::process::id()).is_empty()
+    }
+}
+
+/// Collects all document paths from other live Folio Flow windows and signals
+/// those peer windows to close gracefully (used by "Merge All Windows").
+pub fn collect_other_windows_for_merge() -> Vec<PathBuf> {
+    #[cfg(test)]
+    {
+        Vec::new()
+    }
+    #[cfg(not(test))]
+    {
+        let Some(dir) = instances_dir() else {
+            return Vec::new();
+        };
+        collect_merge_in(&dir, std::process::id(), is_live_peer)
+    }
+}
+
+fn collect_merge_in(
+    dir: &Path,
+    self_pid: u32,
+    is_live: impl FnMut(isize, u32) -> bool,
+) -> Vec<PathBuf> {
+    let peers = scan_other_live_windows_in(dir, self_pid, is_live);
+    let mut merged = Vec::new();
+    for peer in peers {
+        for raw in peer.paths {
+            let p = PathBuf::from(raw);
+            if !p.as_os_str().is_empty() {
+                merged.push(p);
+            }
+        }
+        let _ = fs::write(merge_close_signal_path(dir, peer.pid), b"merge");
+    }
+    merged
+}
+
+/// Consumes any pending "Merge All Windows" close signal sent to this process.
+pub fn take_merge_close_request() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    let Some(dir) = instances_dir() else {
+        return false;
+    };
+    let signal = merge_close_signal_path(&dir, std::process::id());
+    if signal.exists() {
+        let _ = fs::remove_file(signal);
+        true
+    } else {
+        false
+    }
+}
+
+/// Picks the best existing window to receive a newly opened tab:
+/// 1. Prefer a currently focused (foreground) window.
+/// 2. If all windows are in the background, pick the most recently focused
+///    window (`last_focused_ms`), which already has warm GPU/PDFium caches and
+///    matches standard MRU window behavior with zero extra OS IPC.
+fn select_target_window_for_tab(peers: &[WindowRecord]) -> Option<&WindowRecord> {
+    peers
+        .iter()
+        .max_by_key(|peer| (peer.focused, peer.last_focused_ms, peer.pid))
+}
+
+fn write_open_tab_request(dir: &Path, target_pid: u32, paths: &[PathBuf]) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let raw_paths: Vec<String> = paths
+        .iter()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    if raw_paths.is_empty() {
+        return Ok(());
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let name = format!("open-tab-{target_pid}-{}-{stamp}.json", std::process::id());
+    let target = dir.join(&name);
+    let tmp = dir.join(format!("{name}.tmp"));
+    let payload = serde_json::to_vec(&OpenTabRequest {
+        version: PROTOCOL_VERSION,
+        paths: raw_paths,
+    })
+    .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    fs::write(&tmp, payload)?;
+    if let Err(error) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Attempts to route `paths` to an existing live Folio Flow window as new tabs,
+/// preferring the foreground window and falling back to the most recently
+/// focused window when all windows are in the background.
+pub fn try_open_in_existing_window(paths: &[PathBuf]) -> bool {
+    #[cfg(test)]
+    {
+        let _ = paths;
+        false
+    }
+    #[cfg(not(test))]
+    {
+        if paths.is_empty() {
+            return false;
+        }
+        let Some(dir) = instances_dir() else {
+            return false;
+        };
+        try_open_in_existing_window_in(&dir, std::process::id(), paths, is_live_peer)
+    }
+}
+
+fn try_open_in_existing_window_in(
+    dir: &Path,
+    self_pid: u32,
+    paths: &[PathBuf],
+    is_live: impl FnMut(isize, u32) -> bool,
+) -> bool {
+    let peers = scan_other_live_windows_in(dir, self_pid, is_live);
+    let Some(target) = select_target_window_for_tab(&peers) else {
+        return false;
+    };
+    write_open_tab_request(dir, target.pid, paths).is_ok()
+}
+
+/// If another live Folio Flow window currently holds foreground focus, forwards
+/// `path` to that focused window as a new tab and returns `true`.
+pub fn try_handoff_to_focused_peer(path: &Path) -> bool {
+    #[cfg(test)]
+    {
+        let _ = path;
+        false
+    }
+    #[cfg(not(test))]
+    {
+        let Some(dir) = instances_dir() else {
+            return false;
+        };
+        let peers = scan_other_live_windows(&dir, std::process::id());
+        let Some(target) = peers
+            .iter()
+            .filter(|peer| peer.focused)
+            .max_by_key(|peer| (peer.last_focused_ms, peer.pid))
+        else {
+            return false;
+        };
+        write_open_tab_request(&dir, target.pid, &[path.to_path_buf()]).is_ok()
+    }
+}
+
+/// Consumes any pending cross-window "open in tab" requests addressed to this
+/// process, returning the paths in arrival order.
+pub fn take_pending_open_requests() -> Vec<PathBuf> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    let Some(dir) = instances_dir() else {
+        return Vec::new();
+    };
+    take_pending_open_requests_in(&dir, std::process::id())
+}
+
+fn take_pending_open_requests_in(dir: &Path, self_pid: u32) -> Vec<PathBuf> {
+    let prefix = format!("open-tab-{self_pid}-");
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".json"))
+        })
+        .collect();
+    files.sort();
+
+    let mut paths = Vec::new();
+    for file in files {
+        if let Ok(bytes) = fs::read(&file)
+            && let Ok(req) = serde_json::from_slice::<OpenTabRequest>(&bytes)
+            && req.version == PROTOCOL_VERSION
+        {
+            for raw in req.paths {
+                let p = PathBuf::from(raw);
+                if !p.as_os_str().is_empty() {
+                    paths.push(p);
+                }
+            }
+        }
+        let _ = fs::remove_file(file);
+    }
+    paths
+}
+
 #[cfg(all(windows, not(test)))]
 fn is_live_windows_hwnd(hwnd: isize, expected_pid: u32) -> bool {
     use std::ffi::c_void;
@@ -392,12 +747,18 @@ mod tests {
             pid: 1001,
             hwnd: 111,
             documents: vec!["f:\\docs\\target.pdf".into()],
+            paths: vec!["F:\\Docs\\target.pdf".into()],
+            focused: false,
+            last_focused_ms: 100,
         };
         let multi_tab = WindowRecord {
             version: PROTOCOL_VERSION,
             pid: 2002,
             hwnd: 222,
             documents: vec!["f:\\docs\\first.pdf".into(), "f:\\docs\\target.pdf".into()],
+            paths: vec!["F:\\Docs\\first.pdf".into(), "F:\\Docs\\target.pdf".into()],
+            focused: true,
+            last_focused_ms: 200,
         };
         write_record(&dir, &dead).unwrap();
         write_record(&dir, &multi_tab).unwrap();
@@ -458,5 +819,142 @@ mod tests {
 
         unregister_current_window();
         assert!(!accept_activation(&valid));
+    }
+
+    #[test]
+    fn collect_merge_in_gathers_peer_paths_and_writes_close_signals() {
+        let dir = std::env::temp_dir().join(format!(
+            "folio-merge-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let self_rec = WindowRecord {
+            version: PROTOCOL_VERSION,
+            pid: 1000,
+            hwnd: 10,
+            documents: vec!["/docs/a.pdf".into()],
+            paths: vec!["/docs/a.pdf".into()],
+            focused: true,
+            last_focused_ms: 300,
+        };
+        let peer_live = WindowRecord {
+            version: PROTOCOL_VERSION,
+            pid: 2000,
+            hwnd: 20,
+            documents: vec!["/docs/b.pdf".into(), "/docs/c.pdf".into()],
+            paths: vec!["/docs/b.pdf".into(), "/docs/c.pdf".into()],
+            focused: false,
+            last_focused_ms: 200,
+        };
+        let peer_dead = WindowRecord {
+            version: PROTOCOL_VERSION,
+            pid: 3000,
+            hwnd: 30,
+            documents: vec!["/docs/dead.pdf".into()],
+            paths: vec!["/docs/dead.pdf".into()],
+            focused: false,
+            last_focused_ms: 100,
+        };
+        write_record(&dir, &self_rec).unwrap();
+        write_record(&dir, &peer_live).unwrap();
+        write_record(&dir, &peer_dead).unwrap();
+
+        let paths = collect_merge_in(&dir, 1000, |_hwnd, pid| pid == 2000);
+        assert_eq!(
+            paths,
+            vec![PathBuf::from("/docs/b.pdf"), PathBuf::from("/docs/c.pdf")]
+        );
+        assert!(
+            merge_close_signal_path(&dir, 2000).exists(),
+            "live peer should receive a merge-close signal"
+        );
+        assert!(
+            !merge_close_signal_path(&dir, 1000).exists(),
+            "current window must not signal itself"
+        );
+        assert!(
+            !record_path(&dir, 3000).exists(),
+            "dead peer record should be pruned"
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn select_target_window_prefers_focused_then_mru_and_delivers_open_requests() {
+        let dir = std::env::temp_dir().join(format!(
+            "folio-open-tab-route-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let bg_older = WindowRecord {
+            version: PROTOCOL_VERSION,
+            pid: 2100,
+            hwnd: 21,
+            documents: vec!["/docs/old.pdf".into()],
+            paths: vec!["/docs/old.pdf".into()],
+            focused: false,
+            last_focused_ms: 1_000,
+        };
+        let bg_newer = WindowRecord {
+            version: PROTOCOL_VERSION,
+            pid: 2200,
+            hwnd: 22,
+            documents: vec!["/docs/new.pdf".into()],
+            paths: vec!["/docs/new.pdf".into()],
+            focused: false,
+            last_focused_ms: 5_000,
+        };
+        let fg_win = WindowRecord {
+            version: PROTOCOL_VERSION,
+            pid: 2300,
+            hwnd: 23,
+            documents: vec!["/docs/fg.pdf".into()],
+            paths: vec!["/docs/fg.pdf".into()],
+            focused: true,
+            last_focused_ms: 3_000,
+        };
+
+        // 1. When a foreground window exists, prefer it even if another window had a higher timestamp.
+        assert_eq!(
+            select_target_window_for_tab(&[bg_older.clone(), bg_newer.clone(), fg_win.clone()])
+                .map(|r| r.pid),
+            Some(2300)
+        );
+
+        // 2. When all windows are in the background, pick the most recently focused (MRU) window.
+        assert_eq!(
+            select_target_window_for_tab(&[bg_older.clone(), bg_newer.clone()]).map(|r| r.pid),
+            Some(2200)
+        );
+
+        // 3. End-to-end file handoff writes to the chosen target PID and is consumed once.
+        write_record(&dir, &bg_older).unwrap();
+        write_record(&dir, &bg_newer).unwrap();
+        let routed = try_open_in_existing_window_in(
+            &dir,
+            9999,
+            &[PathBuf::from("/docs/incoming.pdf")],
+            |_hwnd, pid| pid == 2100 || pid == 2200,
+        );
+        assert!(routed);
+        assert!(take_pending_open_requests_in(&dir, 2100).is_empty());
+        assert_eq!(
+            take_pending_open_requests_in(&dir, 2200),
+            vec![PathBuf::from("/docs/incoming.pdf")]
+        );
+        assert!(take_pending_open_requests_in(&dir, 2200).is_empty());
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

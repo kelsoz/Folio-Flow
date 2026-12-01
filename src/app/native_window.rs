@@ -135,6 +135,26 @@ fn shape_window(window: &dyn window::Window, border_color: u32, canvas_color: u3
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn activate_foreground_task() -> Task<Message> {
+    if cfg!(test) {
+        return Task::none();
+    }
+    window::oldest().and_then(|id| {
+        window::run(id, macos::activate_foreground)
+            .discard()
+            .chain(window::gain_focus(id))
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn activate_foreground_task() -> Task<Message> {
+    if cfg!(test) {
+        return Task::none();
+    }
+    window::oldest().and_then(window::gain_focus)
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn enter_macos_presentation_task() -> Task<Message> {
     if cfg!(test) {
         return Task::none();
@@ -168,6 +188,7 @@ mod macos {
     const NS_WINDOW_STYLE_MASK_FULL_SCREEN: usize = 1 << 14;
     const NS_WINDOW_TITLE_HIDDEN: isize = 1;
     const NS_WINDOW_TOOLBAR_STYLE_UNIFIED: isize = 3;
+    const NS_WINDOW_TABBING_MODE_DISALLOWED: isize = 2;
     /// One level above `NSMainMenuWindowLevel` (24) so borderless presentation
     /// cleanly covers both the menu bar and Dock on the current desktop Space.
     const NS_PRESENTATION_WINDOW_LEVEL: isize = 25;
@@ -725,6 +746,10 @@ mod macos {
         unsafe {
             ensure_observers(ns_window);
             ensure_constrain_hook(ns_window);
+            // Never let macOS AppKit inject a native window tab bar on top of
+            // Folio Flow's own floating tab bar (even when System Settings ->
+            // "Prefer tabs when opening documents" is set to Always).
+            let _: () = msg_send![ns_window, setTabbingMode: NS_WINDOW_TABBING_MODE_DISALLOWED];
 
             let style_mask: usize = msg_send![ns_window, styleMask];
             if (style_mask & NS_WINDOW_STYLE_MASK_FULL_SCREEN) != 0 || is_presenting_borderless() {
@@ -749,6 +774,21 @@ mod macos {
                         let _: () = msg_send![ns_window, setAppearance: appearance];
                     }
                 }
+            }
+        }
+    }
+
+    pub fn activate_foreground(window: &dyn window::Window) {
+        unsafe {
+            if let Some(app_cls) = AnyClass::get(c"NSApplication") {
+                let ns_app: *mut AnyObject = msg_send![app_cls, sharedApplication];
+                if !ns_app.is_null() {
+                    let _: () = msg_send![ns_app, activateIgnoringOtherApps: Bool::YES];
+                }
+            }
+            if let Some(ns_window) = ns_window_from(window) {
+                let _: () =
+                    msg_send![ns_window, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
             }
         }
     }

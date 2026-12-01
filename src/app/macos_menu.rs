@@ -49,6 +49,7 @@ pub enum MenuCommand {
     NavigateForward,
     ToggleImmersive,
     StartPresentation,
+    MergeAllWindows,
 }
 
 impl MenuCommand {
@@ -88,6 +89,7 @@ impl MenuCommand {
             Self::NavigateForward => 40,
             Self::ToggleImmersive => 41,
             Self::StartPresentation => 42,
+            Self::MergeAllWindows => 43,
             Self::OpenRecent(index) => RECENT_TAG_BASE + index as isize,
         }
     }
@@ -132,6 +134,7 @@ impl MenuCommand {
             40 => Self::NavigateForward,
             41 => Self::ToggleImmersive,
             42 => Self::StartPresentation,
+            43 => Self::MergeAllWindows,
             _ => return None,
         })
     }
@@ -156,6 +159,7 @@ pub struct MenuState {
     pub immersive: bool,
     pub presenting: bool,
     pub dialog_open: bool,
+    pub can_merge_windows: bool,
     pub recent_files: Vec<PathBuf>,
 }
 
@@ -199,6 +203,7 @@ pub(crate) fn item_enabled(cmd: MenuCommand, state: &MenuState) -> bool {
         MenuCommand::NavigateBack => reader_ready && state.can_back,
         MenuCommand::NavigateForward => reader_ready && state.can_forward,
         MenuCommand::ToggleImmersive => interactive && state.has_document,
+        MenuCommand::MergeAllWindows => interactive && !state.busy && state.can_merge_windows,
     }
 }
 
@@ -272,6 +277,7 @@ pub(crate) struct MenuLabels {
     pub minimize: &'static str,
     pub zoom_window: &'static str,
     pub full_screen: &'static str,
+    pub merge_all_windows: &'static str,
     pub bring_all_to_front: &'static str,
 }
 
@@ -328,6 +334,7 @@ pub(crate) fn labels(language: Language) -> MenuLabels {
         minimize: language.pick("最小化", "Minimize"),
         zoom_window: language.pick("缩放", "Zoom"),
         full_screen: language.pick("进入全屏幕", "Toggle Full Screen"),
+        merge_all_windows: language.pick("合并所有窗口", "Merge All Windows"),
         bring_all_to_front: language.pick("全部置于前置", "Bring All to Front"),
     }
 }
@@ -402,12 +409,17 @@ mod platform {
         }
     }
 
-    fn pick_preferred_path(paths: Vec<PathBuf>) -> Option<PathBuf> {
-        paths
+    fn filter_open_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+        let supported: Vec<PathBuf> = paths
             .iter()
-            .find(|path| crate::formats::supported(path))
+            .filter(|path| crate::formats::supported(path))
             .cloned()
-            .or_else(|| paths.into_iter().next())
+            .collect();
+        if !supported.is_empty() {
+            supported
+        } else {
+            paths
+        }
     }
 
     unsafe fn ns_string_to_pathbuf(ns_str: *mut AnyObject) -> Option<PathBuf> {
@@ -454,8 +466,11 @@ mod platform {
                     paths.push(path);
                 }
             }
-            if let Some(path) = pick_preferred_path(paths) {
-                dispatch_open_path(path);
+            let open_paths = filter_open_paths(paths);
+            if !open_paths.is_empty() {
+                for path in open_paths {
+                    dispatch_open_path(path);
+                }
                 activate_app(ns_app);
             }
         }
@@ -478,8 +493,11 @@ mod platform {
                     }
                 }
             }
-            let handled = if let Some(path) = pick_preferred_path(paths) {
-                dispatch_open_path(path);
+            let open_paths = filter_open_paths(paths);
+            let handled = if !open_paths.is_empty() {
+                for path in open_paths {
+                    dispatch_open_path(path);
+                }
                 activate_app(ns_app);
                 true
             } else {
@@ -1164,6 +1182,15 @@ mod platform {
                 MOD_COMMAND | MOD_CONTROL,
             );
             add_separator(window_menu);
+            add_command_item(
+                window_menu,
+                target,
+                l.merge_all_windows,
+                "",
+                0,
+                MenuCommand::MergeAllWindows,
+            );
+            add_separator(window_menu);
             add_selector_item(
                 window_menu,
                 ns_app,
@@ -1382,6 +1409,7 @@ mod tests {
             immersive: false,
             presenting: false,
             dialog_open: false,
+            can_merge_windows: false,
             recent_files: vec![PathBuf::from("/tmp/sample.pdf")],
         }
     }
@@ -1478,6 +1506,7 @@ mod tests {
             MenuCommand::NavigateForward,
             MenuCommand::ToggleImmersive,
             MenuCommand::StartPresentation,
+            MenuCommand::MergeAllWindows,
         ];
         for cmd in all {
             assert_eq!(MenuCommand::from_tag(cmd.to_tag()), Some(cmd));
@@ -1490,5 +1519,18 @@ mod tests {
             MenuCommand::from_tag(RECENT_TAG_BASE + MAX_RECENT_FILES as isize),
             None
         );
+    }
+
+    #[test]
+    fn merge_all_windows_enabled_state_and_bilingual_labels() {
+        let mut state = sample_state();
+        assert!(!item_enabled(MenuCommand::MergeAllWindows, &state));
+        state.can_merge_windows = true;
+        assert!(item_enabled(MenuCommand::MergeAllWindows, &state));
+        state.busy = true;
+        assert!(!item_enabled(MenuCommand::MergeAllWindows, &state));
+
+        assert_eq!(labels(Language::Zh).merge_all_windows, "合并所有窗口");
+        assert_eq!(labels(Language::En).merge_all_windows, "Merge All Windows");
     }
 }

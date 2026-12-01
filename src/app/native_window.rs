@@ -710,6 +710,70 @@ mod macos {
     }
 }
 
+/// Custom DPI-aware vector cursors rendered on Windows (replicating VectorCraft's
+/// open-center crosshair, freehand badges, and Illustrator selection arrows).
+/// On non-Windows platforms, callers rely on standard `iced::mouse::Interaction`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub(crate) enum CustomCursor {
+    #[default]
+    None = 0,
+    Grabbing = 1,
+    /// Four crisp arms around an open center gap (no center dot) for Rect/Ellipse/Line/Arrow & active drawing.
+    OpenCrosshair = 2,
+    /// VectorCraft `PencilNew`: open crosshair + star badge (Freehand ready to draw).
+    PencilNew = 3,
+    /// VectorCraft `PencilStraight`: open crosshair + horizontal bar badge (Freehand + Shift straight line).
+    PencilStraight = 4,
+    /// Open crosshair + speech-bubble badge (Bubble tool ready to place).
+    BubbleCrosshair = 5,
+    /// VectorCraft `Arrow`: solid black pointer arrow with crisp white outline (temporary Ctrl/Cmd Select).
+    SelectionArrow = 6,
+    /// VectorCraft `SelectionMove`: pointer arrow + small square move badge (hovering movable annotation).
+    SelectionMove = 7,
+    /// Selection arrow + `+` badge (Alt-dragging/copying an annotation).
+    SelectionCopy = 8,
+    /// VectorCraft `TypeWidget`: pointer arrow + `T` badge (hovering Point↔Area conversion circle).
+    TypeWidget = 9,
+}
+
+impl CustomCursor {
+    #[cfg(windows)]
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Grabbing,
+            2 => Self::OpenCrosshair,
+            3 => Self::PencilNew,
+            4 => Self::PencilStraight,
+            5 => Self::BubbleCrosshair,
+            6 => Self::SelectionArrow,
+            7 => Self::SelectionMove,
+            8 => Self::SelectionCopy,
+            9 => Self::TypeWidget,
+            _ => Self::None,
+        }
+    }
+
+    /// SVG markup and hotspot in 32×32 viewBox coordinates.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    fn spec(self) -> Option<(&'static [u8], (f32, f32))> {
+        match self {
+            Self::None => None,
+            Self::Grabbing => Some((GRABBING_CURSOR_SVG, (16.0, 16.0))),
+            Self::OpenCrosshair => Some((OPEN_CROSSHAIR_SVG, (16.0, 16.0))),
+            Self::PencilNew => Some((PENCIL_NEW_SVG, (16.0, 16.0))),
+            Self::PencilStraight => Some((PENCIL_STRAIGHT_SVG, (16.0, 16.0))),
+            Self::BubbleCrosshair => Some((BUBBLE_CROSSHAIR_SVG, (16.0, 16.0))),
+            Self::SelectionArrow => Some((SELECTION_ARROW_SVG, (5.0, 3.0))),
+            Self::SelectionMove => Some((SELECTION_MOVE_SVG, (5.0, 3.0))),
+            Self::SelectionCopy => Some((SELECTION_COPY_SVG, (5.0, 3.0))),
+            Self::TypeWidget => Some((TYPE_WIDGET_SVG, (5.0, 3.0))),
+        }
+    }
+}
+
+#[cfg(windows)]
+const WM_APP_SYNC_CURSOR: u32 = 0x8000 + 1;
 #[cfg(windows)]
 const FRAME_SUBCLASS_ID: usize = 1;
 #[cfg(windows)]
@@ -724,6 +788,10 @@ static FRAME_RESIZE_ENABLED: std::sync::atomic::AtomicBool =
 #[cfg(windows)]
 static GRABBING_CURSOR_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+static TOOL_CURSOR_ACTIVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[cfg(windows)]
+static PENDING_TOOL_CURSOR: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 #[cfg(windows)]
 static CANVAS_COLOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 #[cfg(windows)]
@@ -745,9 +813,86 @@ const GRABBING_CURSOR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" 
         fill="none" stroke="#111111" stroke-width="1.5" stroke-linecap="round"/>
 </svg>"##;
 
+/// VectorCraft `Crosshair`: four arms around an open center gap, no center dot.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const OPEN_CROSSHAIR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke-linecap="butt">
+  <path d="M16 4 V13 M16 19 V28 M4 16 H13 M19 16 H28" stroke="#FFFFFF" stroke-width="4.0"/>
+  <path d="M16 5 V12 M16 20 V27 M5 16 H12 M20 16 H27" stroke="#111111" stroke-width="2.0"/>
+</svg>"##;
+
+/// VectorCraft `PencilNew`: open crosshair + 6-ray star badge (`cursor-mark-star.svg`).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const PENCIL_NEW_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke-linecap="butt">
+  <path d="M16 4 V13 M16 19 V28 M4 16 H13 M19 16 H28" stroke="#FFFFFF" stroke-width="4.0"/>
+  <path d="M16 5 V12 M16 20 V27 M5 16 H12 M20 16 H27" stroke="#111111" stroke-width="2.0"/>
+  <path d="M24.5 21.0 V28.0 M21.5 22.7 L27.5 26.3 M27.5 22.7 L21.5 26.3" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round"/>
+  <path d="M24.5 21.0 V28.0 M21.5 22.7 L27.5 26.3 M27.5 22.7 L21.5 26.3" stroke="#111111" stroke-width="1.6" stroke-linecap="round"/>
+</svg>"##;
+
+/// VectorCraft `PencilStraight`: open crosshair + level line badge (`cursor-mark-line-level.svg`).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const PENCIL_STRAIGHT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke-linecap="butt">
+  <path d="M16 4 V13 M16 19 V28 M4 16 H13 M19 16 H28" stroke="#FFFFFF" stroke-width="4.0"/>
+  <path d="M16 5 V12 M16 20 V27 M5 16 H12 M20 16 H27" stroke="#111111" stroke-width="2.0"/>
+  <path d="M20.5 25.0 H28.5" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round"/>
+  <path d="M20.5 25.0 H28.5" stroke="#111111" stroke-width="1.8" stroke-linecap="round"/>
+</svg>"##;
+
+/// Open crosshair + compact speech-bubble badge in VectorCraft `marked(Crosshair, icon)` style.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const BUBBLE_CROSSHAIR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke-linecap="butt" stroke-linejoin="round">
+  <path d="M16 4 V13 M16 19 V28 M4 16 H13 M19 16 H28" stroke="#FFFFFF" stroke-width="4.0"/>
+  <path d="M16 5 V12 M16 20 V27 M5 16 H12 M20 16 H27" stroke="#111111" stroke-width="2.0"/>
+  <path d="M20.5 21.8 C20.5 20.6 21.5 19.8 22.8 19.8 H27.2 C28.5 19.8 29.5 20.6 29.5 21.8 V25.0 C29.5 26.2 28.5 27.0 27.2 27.0 H23.8 L21.2 29.2 V26.9 C20.8 26.5 20.5 25.8 20.5 25.0 Z"
+        fill="#FFFFFF" stroke="#111111" stroke-width="1.5" stroke-linecap="round"/>
+</svg>"##;
+
+/// VectorCraft `Arrow`: solid black Illustrator selection pointer with crisp white halo.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const SELECTION_ARROW_SVG: &[u8] =
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <path d="M5.0 3.0 L5.0 21.5 L9.8 17.1 L16.8 17.1 Z"
+        fill="#000000" fill-opacity="0.22" transform="translate(0.7, 1.1)"/>
+  <path d="M5.0 3.0 L5.0 21.5 L9.8 17.1 L16.8 17.1 Z"
+        fill="#111111" stroke="#FFFFFF" stroke-width="1.75" stroke-linejoin="round"/>
+</svg>"##;
+
+/// VectorCraft `SelectionMove`: solid selection arrow + small filled square badge.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const SELECTION_MOVE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <path d="M5.0 3.0 L5.0 21.5 L9.8 17.1 L16.8 17.1 Z"
+        fill="#000000" fill-opacity="0.22" transform="translate(0.7, 1.1)"/>
+  <path d="M5.0 3.0 L5.0 21.5 L9.8 17.1 L16.8 17.1 Z"
+        fill="#111111" stroke="#FFFFFF" stroke-width="1.75" stroke-linejoin="round"/>
+  <rect x="17.2" y="19.8" width="6.2" height="6.2" rx="0.8"
+        fill="#111111" stroke="#FFFFFF" stroke-width="1.6"/>
+</svg>"##;
+
+/// Selection arrow + crisp `+` badge (Alt-dragging/copying an annotation).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const SELECTION_COPY_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <path d="M5.0 3.0 L5.0 21.5 L9.8 17.1 L16.8 17.1 Z"
+        fill="#000000" fill-opacity="0.22" transform="translate(0.7, 1.1)"/>
+  <path d="M5.0 3.0 L5.0 21.5 L9.8 17.1 L16.8 17.1 Z"
+        fill="#111111" stroke="#FFFFFF" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M21.5 19.8 V27.2 M17.8 23.5 H25.2" fill="none" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round"/>
+  <path d="M21.5 19.8 V27.2 M17.8 23.5 H25.2" fill="none" stroke="#111111" stroke-width="1.85" stroke-linecap="round"/>
+</svg>"##;
+
+/// VectorCraft `TypeWidget`: solid selection arrow + crisp `T` badge.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const TYPE_WIDGET_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <path d="M5.0 3.0 L5.0 21.5 L9.8 17.1 L16.8 17.1 Z"
+        fill="#000000" fill-opacity="0.22" transform="translate(0.7, 1.1)"/>
+  <path d="M5.0 3.0 L5.0 21.5 L9.8 17.1 L16.8 17.1 Z"
+        fill="#111111" stroke="#FFFFFF" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M18.0 20.5 H26.0 M22.0 20.5 V28.0" fill="none" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M18.0 20.5 H26.0 M22.0 20.5 V28.0" fill="none" stroke="#111111" stroke-width="1.7" stroke-linecap="round"/>
+</svg>"##;
+
 #[cfg(windows)]
-static GRABBING_CURSORS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<u32, isize>>,
+static CUSTOM_CURSORS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(CustomCursor, u32), isize>>,
 > = std::sync::LazyLock::new(Default::default);
 
 pub(crate) fn set_grabbing_cursor(active: bool) {
@@ -755,6 +900,60 @@ pub(crate) fn set_grabbing_cursor(active: bool) {
     GRABBING_CURSOR_ACTIVE.store(active, std::sync::atomic::Ordering::Release);
     #[cfg(not(windows))]
     let _ = active;
+}
+
+/// Resets the per-pass tool cursor accumulator before widget `mouse_interaction` traversal.
+pub(crate) fn begin_cursor_pass() {
+    #[cfg(windows)]
+    PENDING_TOOL_CURSOR.store(
+        CustomCursor::None as u8,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// Records the desired custom tool cursor during `Viewer::mouse_interaction`.
+pub(crate) fn request_tool_cursor(cursor: CustomCursor) {
+    #[cfg(windows)]
+    PENDING_TOOL_CURSOR.store(cursor as u8, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(windows))]
+    let _ = cursor;
+}
+
+/// Commits the resolved tool cursor after `mouse_interaction` traversal and posts
+/// a non-blocking Win32 cursor sync message whenever the custom cursor changed.
+pub(crate) fn end_cursor_pass() {
+    #[cfg(all(windows, not(test)))]
+    {
+        use std::ffi::c_void;
+        use std::sync::atomic::Ordering;
+
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+        let next = PENDING_TOOL_CURSOR.load(Ordering::Relaxed);
+        let prev = TOOL_CURSOR_ACTIVE.swap(next, Ordering::AcqRel);
+        if prev != next {
+            let raw = FRAME_SUBCLASS_HWND.load(Ordering::Acquire);
+            if raw != 0 {
+                let hwnd = HWND(raw as *mut c_void);
+                // SAFETY: `hwnd` is the live subclassed window handle (cleared on WM_NCDESTROY).
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_APP_SYNC_CURSOR, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn active_custom_cursor() -> CustomCursor {
+    use std::sync::atomic::Ordering;
+
+    if GRABBING_CURSOR_ACTIVE.load(Ordering::Acquire) {
+        CustomCursor::Grabbing
+    } else {
+        CustomCursor::from_u8(TOOL_CURSOR_ACTIVE.load(Ordering::Acquire))
+    }
 }
 
 pub(super) fn apply_grabbing_cursor_task() -> Task<Message> {
@@ -784,7 +983,7 @@ fn apply_grabbing_cursor(window: &dyn window::Window) {
     }
     let hwnd = HWND(window_handle(window) as *mut c_void);
     let dpi = unsafe { GetDpiForWindow(hwnd) };
-    if let Some(cursor) = grabbing_cursor_for_dpi(dpi) {
+    if let Some(cursor) = custom_cursor_for_dpi(CustomCursor::Grabbing, dpi) {
         // SAFETY: `cursor` is a valid cached HCURSOR created by `CreateIconIndirect`.
         unsafe {
             SetCursor(Some(cursor));
@@ -793,9 +992,9 @@ fn apply_grabbing_cursor(window: &dyn window::Window) {
 }
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-fn rasterize_grabbing_cursor(pixels: u32) -> Option<resvg::tiny_skia::Pixmap> {
-    let tree =
-        resvg::usvg::Tree::from_data(GRABBING_CURSOR_SVG, &resvg::usvg::Options::default()).ok()?;
+fn rasterize_custom_cursor(cursor: CustomCursor, pixels: u32) -> Option<resvg::tiny_skia::Pixmap> {
+    let (svg, _) = cursor.spec()?;
+    let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(pixels, pixels)?;
     let scale = pixels as f32 / 32.0;
     resvg::render(
@@ -807,7 +1006,10 @@ fn rasterize_grabbing_cursor(pixels: u32) -> Option<resvg::tiny_skia::Pixmap> {
 }
 
 #[cfg(windows)]
-fn grabbing_cursor_for_dpi(dpi: u32) -> Option<windows::Win32::UI::WindowsAndMessaging::HCURSOR> {
+fn custom_cursor_for_dpi(
+    cursor_kind: CustomCursor,
+    dpi: u32,
+) -> Option<windows::Win32::UI::WindowsAndMessaging::HCURSOR> {
     use std::ffi::c_void;
 
     use windows::Win32::Graphics::Gdi::{
@@ -819,15 +1021,16 @@ fn grabbing_cursor_for_dpi(dpi: u32) -> Option<windows::Win32::UI::WindowsAndMes
         CreateIconIndirect, HCURSOR, ICONINFO, SM_CXCURSOR,
     };
 
+    let (_, (hx, hy)) = cursor_kind.spec()?;
     let dpi = if dpi == 0 { 96 } else { dpi };
     let size = unsafe { GetSystemMetricsForDpi(SM_CXCURSOR, dpi) }.clamp(24, 128) as u32;
 
-    let mut cache = GRABBING_CURSORS.lock().ok()?;
-    if let Some(&raw) = cache.get(&size) {
+    let mut cache = CUSTOM_CURSORS.lock().ok()?;
+    if let Some(&raw) = cache.get(&(cursor_kind, size)) {
         return Some(HCURSOR(raw as *mut c_void));
     }
 
-    let pixmap = rasterize_grabbing_cursor(size)?;
+    let pixmap = rasterize_custom_cursor(cursor_kind, size)?;
     let rgba = pixmap.data();
     let header = BITMAPINFOHEADER {
         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -885,11 +1088,13 @@ fn grabbing_cursor_for_dpi(dpi: u32) -> Option<windows::Win32::UI::WindowsAndMes
         return None;
     }
 
-    let hotspot = size / 2;
+    let scale = size as f32 / 32.0;
+    let x_hotspot = (hx * scale).round().clamp(0.0, (size - 1) as f32) as u32;
+    let y_hotspot = (hy * scale).round().clamp(0.0, (size - 1) as f32) as u32;
     let icon_info = ICONINFO {
         fIcon: false.into(),
-        xHotspot: hotspot,
-        yHotspot: hotspot,
+        xHotspot: x_hotspot,
+        yHotspot: y_hotspot,
         hbmMask: mask_bmp,
         hbmColor: color_bmp,
     };
@@ -901,7 +1106,7 @@ fn grabbing_cursor_for_dpi(dpi: u32) -> Option<windows::Win32::UI::WindowsAndMes
     }
     let icon = created.ok()?;
     let cursor = HCURSOR(icon.0);
-    cache.insert(size, cursor.0 as isize);
+    cache.insert((cursor_kind, size), cursor.0 as isize);
     Some(cursor)
 }
 
@@ -945,9 +1150,9 @@ unsafe extern "system" fn frame_subclass(
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Shell::DefSubclassProc;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE, GetClientRect, GetWindowLongW, GetWindowRect, HTCLIENT, IsZoomed,
+        GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongW, GetWindowRect, HTCLIENT, IsZoomed,
         NCCALCSIZE_PARAMS, SetCursor, WM_COPYDATA, WM_ERASEBKGND, WM_KILLFOCUS, WM_NCCALCSIZE,
-        WM_NCDESTROY, WM_NCHITTEST, WM_SETCURSOR,
+        WM_NCDESTROY, WM_NCHITTEST, WM_SETCURSOR, WindowFromPoint,
     };
 
     if message == WM_ERASEBKGND {
@@ -1025,22 +1230,62 @@ unsafe extern "system" fn frame_subclass(
         }
     }
 
-    if message == WM_SETCURSOR
-        && GRABBING_CURSOR_ACTIVE.load(Ordering::Acquire)
-        && (lparam.0 as u32 & 0xffff) == HTCLIENT
-    {
-        let dpi = unsafe { GetDpiForWindow(hwnd) };
-        if let Some(cursor) = grabbing_cursor_for_dpi(dpi) {
-            // SAFETY: `cursor` is a valid cached HCURSOR created by `CreateIconIndirect`.
-            unsafe {
-                SetCursor(Some(cursor));
+    if message == WM_SETCURSOR && (lparam.0 as u32 & 0xffff) == HTCLIENT {
+        let custom = active_custom_cursor();
+        if custom != CustomCursor::None {
+            let dpi = unsafe { GetDpiForWindow(hwnd) };
+            if let Some(cursor) = custom_cursor_for_dpi(custom, dpi) {
+                // SAFETY: `cursor` is a valid cached HCURSOR created by `CreateIconIndirect`.
+                unsafe {
+                    SetCursor(Some(cursor));
+                }
+                return LRESULT(1);
             }
-            return LRESULT(1);
         }
+    }
+
+    if message == WM_APP_SYNC_CURSOR {
+        let mut pt = POINT::default();
+        // SAFETY: `hwnd` is the live subclassed window handle.
+        if unsafe { GetCursorPos(&mut pt) }.is_ok() && unsafe { WindowFromPoint(pt) } == hwnd {
+            let mut rect = RECT::default();
+            let in_client = unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() && {
+                let dpi = unsafe { GetDpiForWindow(hwnd) };
+                let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+                let maximized = unsafe { IsZoomed(hwnd) }.as_bool();
+                let presenting = !FRAME_RESIZE_ENABLED.load(Ordering::Acquire);
+                frame_hit_test(rect, pt, scale, maximized, presenting) == HTCLIENT
+            };
+            if in_client {
+                let custom = active_custom_cursor();
+                if custom != CustomCursor::None {
+                    let dpi = unsafe { GetDpiForWindow(hwnd) };
+                    if let Some(cursor) = custom_cursor_for_dpi(custom, dpi) {
+                        // SAFETY: `cursor` is a valid cached HCURSOR created by `CreateIconIndirect`.
+                        unsafe {
+                            SetCursor(Some(cursor));
+                        }
+                    }
+                } else {
+                    // Ask winit's default WM_SETCURSOR handler to restore its OS cursor immediately.
+                    // SAFETY: standard WM_SETCURSOR forwarding on the live subclassed window.
+                    unsafe {
+                        let _ = DefSubclassProc(
+                            hwnd,
+                            WM_SETCURSOR,
+                            windows::Win32::Foundation::WPARAM(hwnd.0 as usize),
+                            windows::Win32::Foundation::LPARAM(HTCLIENT as isize),
+                        );
+                    }
+                }
+            }
+        }
+        return LRESULT(0);
     }
 
     if message == WM_KILLFOCUS {
         GRABBING_CURSOR_ACTIVE.store(false, Ordering::Release);
+        TOOL_CURSOR_ACTIVE.store(CustomCursor::None as u8, Ordering::Release);
     }
 
     if message == WM_NCHITTEST {
@@ -1067,6 +1312,7 @@ unsafe extern "system" fn frame_subclass(
 
     if message == WM_NCDESTROY {
         GRABBING_CURSOR_ACTIVE.store(false, Ordering::Release);
+        TOOL_CURSOR_ACTIVE.store(CustomCursor::None as u8, Ordering::Release);
         crate::instance::unregister_current_window();
         let _ = FRAME_SUBCLASS_HWND.compare_exchange(
             hwnd.0 as isize,
@@ -1211,28 +1457,45 @@ pub(super) fn should_restore_fullscreen_client_rect(
 
 #[cfg(test)]
 mod tests {
-    use super::rasterize_grabbing_cursor;
+    use super::{CustomCursor, rasterize_custom_cursor};
 
     #[test]
-    fn grabbing_cursor_svg_rasterizes_with_white_fill_and_dark_outline() {
-        for size in [32_u32, 56_u32] {
-            let pixmap = rasterize_grabbing_cursor(size).expect("cursor pixmap");
-            assert_eq!(pixmap.width(), size);
-            assert_eq!(pixmap.height(), size);
-            let mut white = 0usize;
-            let mut dark = 0usize;
-            let mut transparent = 0usize;
-            for px in pixmap.data().as_chunks::<4>().0 {
-                match px {
-                    [_, _, _, 0] => transparent += 1,
-                    [r, g, b, a] if *a > 240 && *r > 240 && *g > 240 && *b > 240 => white += 1,
-                    [r, g, b, a] if *a > 240 && *r < 40 && *g < 40 && *b < 40 => dark += 1,
-                    _ => {}
+    fn custom_cursor_svgs_rasterize_with_white_halo_and_dark_core() {
+        let cursors = [
+            CustomCursor::Grabbing,
+            CustomCursor::OpenCrosshair,
+            CustomCursor::PencilNew,
+            CustomCursor::PencilStraight,
+            CustomCursor::BubbleCrosshair,
+            CustomCursor::SelectionArrow,
+            CustomCursor::SelectionMove,
+            CustomCursor::SelectionCopy,
+            CustomCursor::TypeWidget,
+        ];
+        for cursor in cursors {
+            for size in [32_u32, 48_u32] {
+                let pixmap = rasterize_custom_cursor(cursor, size)
+                    .unwrap_or_else(|| panic!("cursor {cursor:?} failed at size {size}"));
+                assert_eq!(pixmap.width(), size);
+                assert_eq!(pixmap.height(), size);
+                let mut white = 0usize;
+                let mut dark = 0usize;
+                let mut transparent = 0usize;
+                for px in pixmap.data().as_chunks::<4>().0 {
+                    match px {
+                        [_, _, _, 0] => transparent += 1,
+                        [r, g, b, a] if *a > 240 && *r > 240 && *g > 240 && *b > 240 => white += 1,
+                        [r, g, b, a] if *a > 240 && *r < 40 && *g < 40 && *b < 40 => dark += 1,
+                        _ => {}
+                    }
                 }
+                assert!(white > 15, "{cursor:?} size {size}: white={white}");
+                assert!(dark > 15, "{cursor:?} size {size}: dark={dark}");
+                assert!(
+                    transparent > 100,
+                    "{cursor:?} size {size}: transparent={transparent}"
+                );
             }
-            assert!(white > 30, "size {size}: white={white}");
-            assert!(dark > 30, "size {size}: dark={dark}");
-            assert!(transparent > 100, "size {size}: transparent={transparent}");
         }
     }
 

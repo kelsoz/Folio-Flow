@@ -1,8 +1,9 @@
 //! Pointer press/drag/release state transitions, text-highlight brush
 //! gestures, and hover cursor resolution for [`AnnotationState`].
 
-use iced::{Point, Size, mouse};
+use iced::{Point, Size, keyboard, mouse};
 
+use crate::app::native_window::CustomCursor;
 use crate::engine::Granularity;
 
 use super::super::bbox;
@@ -92,18 +93,33 @@ impl AnnotationState {
             | ActiveDrag::TextHighlight { .. } => {}
             ActiveDrag::Move {
                 source,
+                orig_index,
+                current_source,
                 id,
                 original,
                 clone_id,
                 ..
             } => {
-                if let Some(list) = self.annotations.get_mut(&source) {
-                    if let Some(cid) = clone_id {
+                if let Some(cid) = clone_id {
+                    if let Some(list) = self.annotations.get_mut(&current_source) {
                         list.retain(|a| a.id != cid);
                     }
-                    if let Some(slot) = list.iter_mut().find(|a| a.id == id) {
+                    if let Some(list) = self.annotations.get_mut(&source)
+                        && let Some(slot) = list.iter_mut().find(|a| a.id == id)
+                    {
                         *slot = original;
                     }
+                } else if current_source != source {
+                    if let Some(list) = self.annotations.get_mut(&current_source) {
+                        list.retain(|a| a.id != id);
+                    }
+                    let list = self.annotations.entry(source).or_default();
+                    let pos = orig_index.min(list.len());
+                    list.insert(pos, original);
+                } else if let Some(list) = self.annotations.get_mut(&source)
+                    && let Some(slot) = list.iter_mut().find(|a| a.id == id)
+                {
+                    *slot = original;
                 }
                 self.selected = Some((source, id));
             }
@@ -264,14 +280,38 @@ impl AnnotationState {
         }
     }
 
+    /// Returns the effective tool taking temporary `Ctrl`/`Cmd` Select lending
+    /// into account. Disabled while inline text editing or mid-drag so editing
+    /// shortcuts (`Ctrl+C/V/A/Z`) and in-flight gestures are never disrupted.
+    pub fn effective_tool(&self, temp_select: bool) -> ToolId {
+        if temp_select && self.mode_open && !self.is_text_editing() && !self.is_dragging() {
+            ToolId::Select
+        } else {
+            self.active_tool
+        }
+    }
+
     /// Handles a left mouse press on a page while annotation mode is active.
     /// When `outcome.consumed` is `false`, the viewer performs native PDF text
     /// selection / link clicking (1B).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pointer_down(&mut self, hit: PageHit, double_click: bool) -> PointerDownOutcome {
+        self.pointer_down_with_select(hit, double_click, false)
+    }
+
+    /// Handles a left mouse press on a page with optional temporary `Ctrl`/`Cmd`
+    /// Select-tool lending (Illustrator / VectorCraft behaviour).
+    pub fn pointer_down_with_select(
+        &mut self,
+        hit: PageHit,
+        double_click: bool,
+        temp_select: bool,
+    ) -> PointerDownOutcome {
         if !self.mode_open {
             return PointerDownOutcome::default();
         }
         self.history.break_coalesce();
+        let tool = self.effective_tool(temp_select);
 
         // 0. VectorCraft `typewidget.rs`: clicking / double-clicking the Point↔Area
         //    conversion circle beside a selected text box toggles its kind in place.
@@ -373,8 +413,8 @@ impl AnnotationState {
         // 2. Text & Bubble tools: pressing an existing matching annotation lets you drag
         //    to reposition it (or click without dragging / double-click to edit); clicking
         //    or dragging empty page starts Point/Auto (click) or Fixed-width Area (drag).
-        if matches!(self.active_tool, ToolId::Text | ToolId::Bubble) {
-            let is_bubble = self.active_tool == ToolId::Bubble;
+        if matches!(tool, ToolId::Text | ToolId::Bubble) {
+            let is_bubble = tool == ToolId::Bubble;
             if self.visible
                 && let Some(list) = self.annotations.get(&hit.source)
                 && let Some(hit_id) =
@@ -396,9 +436,18 @@ impl AnnotationState {
                         recorded_edit: false,
                     };
                 }
+                let orig_index = self
+                    .annotations
+                    .get(&hit.source)
+                    .and_then(|list| list.iter().position(|a| a.id == ann.id))
+                    .unwrap_or(0);
                 self.selected = Some((hit.source, ann.id));
                 self.drag = Some(ActiveDrag::Move {
                     source: hit.source,
+                    orig_index,
+                    current_source: hit.source,
+                    current_tf: hit.transform,
+                    current_page_points: hit.page_points,
                     id: ann.id,
                     original: ann,
                     start_vis: hit.point_vis,
@@ -438,11 +487,11 @@ impl AnnotationState {
             };
         }
 
-        // 3. Select tool (1B Smart Unified Select):
+        // 3. Select tool (1B Smart Unified Select, also lent temporarily via Ctrl/Cmd):
         //    Double-clicking a text or bubble annotation opens inline IME editor.
         //    Clicking an annotation selects it (and starts Move drag for movable shapes).
         //    Clicking empty space clears selection and passes through to PDF text/links!
-        if self.active_tool == ToolId::Select {
+        if tool == ToolId::Select {
             if self.visible
                 && let Some(list) = self.annotations.get(&hit.source)
                 && let Some(hit_id) =
@@ -464,10 +513,15 @@ impl AnnotationState {
                         recorded_edit: false,
                     };
                 }
+                let orig_index = list.iter().position(|a| a.id == hit_id).unwrap_or(0);
                 self.selected = Some((hit.source, hit_id));
                 if !matches!(original.shape, Shape::Highlight { .. }) {
                     self.drag = Some(ActiveDrag::Move {
                         source: hit.source,
+                        orig_index,
+                        current_source: hit.source,
+                        current_tf: hit.transform,
+                        current_page_points: hit.page_points,
                         id: hit_id,
                         original,
                         start_vis: hit.point_vis,
@@ -489,17 +543,17 @@ impl AnnotationState {
         }
 
         // 4. Ready geometric / freehand drawing tool: start drawing on this page.
-        if !self.active_tool.descriptor().is_ready() || self.active_tool == ToolId::Highlight {
+        if !tool.descriptor().is_ready() || tool == ToolId::Highlight {
             return PointerDownOutcome::default();
         }
         if !self.visible {
             self.visible = true;
         }
         self.selected = None;
-        let style = self.style_for(self.active_tool);
+        let style = self.style_for(tool);
         self.drag = Some(ActiveDrag::Draw {
             source: hit.source,
-            tool: self.active_tool,
+            tool,
             start_vis: hit.point_vis,
             last_vis: hit.point_vis,
             current_vis: hit.point_vis,
@@ -514,8 +568,46 @@ impl AnnotationState {
         }
     }
 
-    /// Updates an in-flight drag on pointer motion.
+    /// For an in-flight `Move` drag, returns the projected screen-space center
+    /// of the moved annotation at `screen_pos` so callers can resolve the target
+    /// page under the annotation body when the cursor rests inside a page gap.
+    pub fn move_preview_center_screen(
+        &self,
+        screen_pos: Point,
+        origin_tf: PageTransform,
+        shift: bool,
+    ) -> Option<Point> {
+        let ActiveDrag::Move {
+            original,
+            start_vis,
+            page_points,
+            ..
+        } = self.drag.as_ref()?
+        else {
+            return None;
+        };
+        let point_vis = origin_tf.screen_to_vis(screen_pos);
+        let (dx, dy) = bbox::move_delta(*start_vis, point_vis, shift);
+        let orig_center = original.visual_bounds(origin_tf, *page_points).center();
+        Some(origin_tf.vis_to_screen(VisPoint::new(orig_center.x + dx, orig_center.y + dy)))
+    }
+
+    /// Updates an in-flight drag on pointer motion within its originating page.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pointer_drag(&mut self, point_vis: VisPoint, tf: PageTransform, mods: PointerMods) {
+        self.pointer_drag_with_target(tf.vis_to_screen(point_vis), tf, None, mods);
+    }
+
+    /// Updates an in-flight drag on pointer motion, transferring `Move` (and
+    /// `Alt`-clone) gestures seamlessly onto `target` when dragged across pages.
+    pub fn pointer_drag_with_target(
+        &mut self,
+        screen_pos: Point,
+        tf: PageTransform,
+        target: Option<(PageSourceId, PageTransform, Size)>,
+        mods: PointerMods,
+    ) {
+        let point_vis = tf.screen_to_vis(screen_pos);
         let Some(mut drag) = self.drag.take() else {
             return;
         };
@@ -578,6 +670,10 @@ impl AnnotationState {
             ActiveDrag::TextHighlight { .. } => {}
             ActiveDrag::Move {
                 source,
+                orig_index,
+                current_source,
+                current_tf,
+                current_page_points,
                 id,
                 original,
                 start_vis,
@@ -590,45 +686,81 @@ impl AnnotationState {
                     return;
                 }
                 *began = true;
-                let (dx, dy) = bbox::move_delta(*start_vis, point_vis, mods.shift);
-                let moved = original.translated(tf, dx, dy);
+                let (dx_vis, dy_vis) = bbox::move_delta(*start_vis, point_vis, mods.shift);
+                let screen_dx = dx_vis * tf.px_per_unit();
+                let screen_dy = dy_vis * tf.px_per_unit();
+
+                let (dst_source, dst_tf, dst_page_points) = match target {
+                    Some((ts, ttf, tpp)) => (ts, ttf, tpp),
+                    None => (*current_source, *current_tf, *current_page_points),
+                };
+                let moved = original.moved_across_pages(tf, dst_tf, screen_dx, screen_dy);
 
                 if mods.alt {
                     let cid = match *clone_id {
-                        Some(cid) => cid,
+                        Some(cid) => {
+                            let mut cloned = moved;
+                            cloned.id = cid;
+                            if *current_source != dst_source {
+                                if let Some(list) = self.annotations.get_mut(current_source) {
+                                    list.retain(|a| a.id != cid);
+                                }
+                                self.annotations.entry(dst_source).or_default().push(cloned);
+                            } else if let Some(list) = self.annotations.get_mut(&dst_source)
+                                && let Some(slot) = list.iter_mut().find(|a| a.id == cid)
+                            {
+                                *slot = cloned;
+                            }
+                            cid
+                        }
                         None => {
                             let cid = self.allocate_id();
                             *clone_id = Some(cid);
-                            let list = self.annotations.entry(*source).or_default();
-                            if let Some(slot) = list.iter_mut().find(|a| a.id == *id) {
+                            // Ensure the original stays untouched on its home page.
+                            if *current_source != *source {
+                                if let Some(list) = self.annotations.get_mut(current_source) {
+                                    list.retain(|a| a.id != *id);
+                                }
+                                let list = self.annotations.entry(*source).or_default();
+                                let pos = (*orig_index).min(list.len());
+                                list.insert(pos, original.clone());
+                            } else if let Some(list) = self.annotations.get_mut(source)
+                                && let Some(slot) = list.iter_mut().find(|a| a.id == *id)
+                            {
                                 *slot = original.clone();
                             }
-                            let mut cloned = moved.clone();
+                            let mut cloned = moved;
                             cloned.id = cid;
-                            list.push(cloned);
+                            self.annotations.entry(dst_source).or_default().push(cloned);
                             cid
                         }
                     };
-                    if let Some(list) = self.annotations.get_mut(source)
-                        && let Some(slot) = list.iter_mut().find(|a| a.id == cid)
-                    {
-                        let mut cloned = moved;
-                        cloned.id = cid;
-                        *slot = cloned;
-                    }
-                    self.selected = Some((*source, cid));
+                    *current_source = dst_source;
+                    *current_tf = dst_tf;
+                    *current_page_points = dst_page_points;
+                    self.selected = Some((dst_source, cid));
                 } else {
-                    if let Some(cid) = clone_id.take()
-                        && let Some(list) = self.annotations.get_mut(source)
-                    {
-                        list.retain(|a| a.id != cid);
+                    if let Some(cid) = clone_id.take() {
+                        if let Some(list) = self.annotations.get_mut(current_source) {
+                            list.retain(|a| a.id != cid);
+                        }
+                        // `id` is still resting on `*source`.
+                        *current_source = *source;
                     }
-                    if let Some(list) = self.annotations.get_mut(source)
+                    if *current_source != dst_source {
+                        if let Some(list) = self.annotations.get_mut(current_source) {
+                            list.retain(|a| a.id != *id);
+                        }
+                        self.annotations.entry(dst_source).or_default().push(moved);
+                    } else if let Some(list) = self.annotations.get_mut(&dst_source)
                         && let Some(slot) = list.iter_mut().find(|a| a.id == *id)
                     {
                         *slot = moved;
                     }
-                    self.selected = Some((*source, *id));
+                    *current_source = dst_source;
+                    *current_tf = dst_tf;
+                    *current_page_points = dst_page_points;
+                    self.selected = Some((dst_source, *id));
                 }
             }
             ActiveDrag::ResizeBox {
@@ -784,6 +916,10 @@ impl AnnotationState {
             }
             ActiveDrag::Move {
                 source,
+                orig_index,
+                current_source,
+                current_tf,
+                current_page_points,
                 id,
                 original,
                 began,
@@ -804,35 +940,59 @@ impl AnnotationState {
                     }
                     false
                 } else if let Some(cid) = clone_id {
-                    if let Some(cloned) = self
+                    let cloned = self
                         .annotations
-                        .get(&source)
-                        .and_then(|list| list.iter().find(|a| a.id == cid))
-                        .cloned()
-                    {
+                        .get_mut(&current_source)
+                        .and_then(|list| list.iter_mut().find(|a| a.id == cid))
+                        .map(|slot| {
+                            *slot = slot.clamped_visible_on_page(current_tf, current_page_points);
+                            slot.clone()
+                        });
+                    if let Some(cloned) = cloned {
                         self.history.push(AnnotationCommand::Add {
-                            source,
+                            source: current_source,
                             ann: cloned,
                         });
                         true
                     } else {
                         false
                     }
-                } else if let Some(after) = self
-                    .annotations
-                    .get(&source)
-                    .and_then(|list| list.iter().find(|a| a.id == id))
-                    .cloned()
-                    && after != original
-                {
-                    self.history.push(AnnotationCommand::Replace {
-                        source,
-                        before: original,
-                        after,
-                    });
-                    true
                 } else {
-                    false
+                    let after = self
+                        .annotations
+                        .get_mut(&current_source)
+                        .and_then(|list| list.iter_mut().find(|a| a.id == id))
+                        .map(|slot| {
+                            *slot = slot.clamped_visible_on_page(current_tf, current_page_points);
+                            slot.clone()
+                        });
+                    if let Some(after) = after {
+                        if current_source != source {
+                            self.history.push(AnnotationCommand::Batch(vec![
+                                AnnotationCommand::Remove {
+                                    source,
+                                    index: orig_index,
+                                    ann: original,
+                                },
+                                AnnotationCommand::Add {
+                                    source: current_source,
+                                    ann: after,
+                                },
+                            ]));
+                            true
+                        } else if after != original {
+                            self.history.push(AnnotationCommand::Replace {
+                                source,
+                                before: original,
+                                after,
+                            });
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
                 }
             }
             ActiveDrag::ResizeBox {
@@ -878,63 +1038,114 @@ impl AnnotationState {
         }
     }
 
-    /// Returns an override cursor for the annotation layer, or `None` to fall
-    /// through to the viewer's native text/link cursor.
+    /// Returns an override cursor for the annotation layer without modifiers.
+    #[cfg(test)]
     pub fn hover_cursor(&self, hit: Option<PageHit>) -> Option<mouse::Interaction> {
+        self.hover_cursor_with_mods(hit, keyboard::Modifiers::default())
+            .map(|c| c.interaction)
+    }
+
+    /// Returns a VectorCraft-matched cursor (standard `iced` interaction plus
+    /// optional Windows DPI-aware SVG cursor), or `None` to fall through to
+    /// the viewer's native PDF text/link cursor.
+    pub fn hover_cursor_with_mods(
+        &self,
+        hit: Option<PageHit>,
+        mods: keyboard::Modifiers,
+    ) -> Option<ResolvedCursor> {
         if !self.mode_open {
             return None;
         }
+        let standard = |interaction| ResolvedCursor {
+            interaction,
+            custom: CustomCursor::None,
+        };
+        let custom = |interaction, custom| ResolvedCursor {
+            interaction,
+            custom,
+        };
+
         if let Some(drag) = &self.drag {
             return Some(match drag {
-                ActiveDrag::Draw { .. } => mouse::Interaction::Crosshair,
+                ActiveDrag::Draw { .. } => {
+                    custom(mouse::Interaction::Crosshair, CustomCursor::OpenCrosshair)
+                }
                 ActiveDrag::TextPlace { began_area, .. } => {
                     if *began_area {
-                        mouse::Interaction::Crosshair
+                        custom(mouse::Interaction::Crosshair, CustomCursor::OpenCrosshair)
                     } else {
-                        mouse::Interaction::Text
+                        standard(mouse::Interaction::Text)
                     }
                 }
-                ActiveDrag::TextHighlight { .. } => mouse::Interaction::Text,
-                ActiveDrag::Move { .. } | ActiveDrag::ResizeBubbleTail { .. } => {
-                    mouse::Interaction::Grabbing
+                ActiveDrag::TextHighlight { .. } => standard(mouse::Interaction::Text),
+                ActiveDrag::Move { .. } => {
+                    if mods.alt() {
+                        custom(mouse::Interaction::Copy, CustomCursor::SelectionCopy)
+                    } else {
+                        custom(mouse::Interaction::Grabbing, CustomCursor::SelectionArrow)
+                    }
                 }
-                ActiveDrag::ResizeBox { handle, .. } => handle.cursor(),
-                ActiveDrag::ResizeEndpoint { .. } => mouse::Interaction::Crosshair,
+                ActiveDrag::ResizeBubbleTail { .. } => {
+                    custom(mouse::Interaction::Grabbing, CustomCursor::Grabbing)
+                }
+                ActiveDrag::ResizeBox { handle, .. } => standard(handle.cursor()),
+                ActiveDrag::ResizeEndpoint { .. } => {
+                    custom(mouse::Interaction::Crosshair, CustomCursor::OpenCrosshair)
+                }
             });
         }
 
-        let hit = hit?;
-        if self.visible
-            && let Some(sel_id) = self.selected_on(hit.source)
-            && let Some(ann) = self
-                .annotations
-                .get(&hit.source)
-                .and_then(|list| list.iter().find(|a| a.id == sel_id))
-        {
-            if hit_type_widget(ann, hit.point_vis, hit.transform, hit.page_points) {
-                return Some(mouse::Interaction::Pointer);
-            }
-            if let Some(handle) =
-                hit_selection_handle(ann, hit.point_vis, hit.transform, hit.page_points)
-            {
-                return Some(handle.cursor());
-            }
-            if ((self.active_tool == ToolId::Text && matches!(ann.shape, Shape::Text { .. }))
-                || (self.active_tool == ToolId::Bubble
-                    && matches!(ann.shape, Shape::Bubble { .. })))
-                && super::super::hit_test::hit_annotation(
-                    ann,
-                    hit.point_vis,
-                    hit.transform,
-                    hit.page_points,
-                )
-            {
-                return Some(mouse::Interaction::Grab);
-            }
-        }
+        let temp_select = mods.command() && !self.is_text_editing();
+        let tool = self.effective_tool(temp_select);
 
-        if self.active_tool == ToolId::Select {
+        if let Some(hit) = hit {
             if self.visible
+                && let Some(sel_id) = self.selected_on(hit.source)
+                && let Some(ann) = self
+                    .annotations
+                    .get(&hit.source)
+                    .and_then(|list| list.iter().find(|a| a.id == sel_id))
+            {
+                if hit_type_widget(ann, hit.point_vis, hit.transform, hit.page_points) {
+                    return Some(custom(
+                        mouse::Interaction::Pointer,
+                        CustomCursor::TypeWidget,
+                    ));
+                }
+                if let Some(handle) =
+                    hit_selection_handle(ann, hit.point_vis, hit.transform, hit.page_points)
+                {
+                    return Some(ResolvedCursor {
+                        interaction: handle.cursor(),
+                        custom: match handle {
+                            SelectionHandle::LineStart | SelectionHandle::LineEnd => {
+                                CustomCursor::OpenCrosshair
+                            }
+                            SelectionHandle::Box(_) | SelectionHandle::BubbleTail => {
+                                CustomCursor::None
+                            }
+                        },
+                    });
+                }
+                if ((tool == ToolId::Text && matches!(ann.shape, Shape::Text { .. }))
+                    || (tool == ToolId::Bubble && matches!(ann.shape, Shape::Bubble { .. })))
+                    && super::super::hit_test::hit_annotation(
+                        ann,
+                        hit.point_vis,
+                        hit.transform,
+                        hit.page_points,
+                    )
+                {
+                    return Some(if mods.alt() {
+                        custom(mouse::Interaction::Copy, CustomCursor::SelectionCopy)
+                    } else {
+                        custom(mouse::Interaction::Grab, CustomCursor::SelectionMove)
+                    });
+                }
+            }
+
+            if tool == ToolId::Select
+                && self.visible
                 && let Some(list) = self.annotations.get(&hit.source)
                 && let Some(hit_id) =
                     hit_topmost_annotation(list, hit.point_vis, hit.transform, hit.page_points)
@@ -944,20 +1155,53 @@ impl AnnotationState {
                     .find(|a| a.id == hit_id)
                     .is_some_and(|a| matches!(a.shape, Shape::Highlight { .. }));
                 return Some(if is_highlight {
-                    mouse::Interaction::Pointer
+                    standard(mouse::Interaction::Pointer)
+                } else if mods.alt() {
+                    custom(mouse::Interaction::Copy, CustomCursor::SelectionCopy)
                 } else {
-                    mouse::Interaction::Grab
+                    custom(mouse::Interaction::Grab, CustomCursor::SelectionMove)
                 });
             }
+        }
+
+        if tool == ToolId::Select {
+            if temp_select && self.active_tool != ToolId::Select {
+                return Some(custom(
+                    mouse::Interaction::Idle,
+                    CustomCursor::SelectionArrow,
+                ));
+            }
+            // Permanent Select over empty page/canvas: let the viewer check PDF
+            // links/text first, then fall back to `CustomCursor::SelectionArrow`.
             None
-        } else if matches!(self.active_tool, ToolId::Highlight | ToolId::Text) {
-            Some(mouse::Interaction::Text)
-        } else if self.active_tool.descriptor().is_ready() {
-            Some(mouse::Interaction::Crosshair)
         } else {
-            None
+            match tool {
+                ToolId::Highlight | ToolId::Text => Some(standard(mouse::Interaction::Text)),
+                ToolId::Freehand => Some(if mods.shift() {
+                    custom(mouse::Interaction::Crosshair, CustomCursor::PencilStraight)
+                } else {
+                    custom(mouse::Interaction::Crosshair, CustomCursor::PencilNew)
+                }),
+                ToolId::Bubble => Some(custom(
+                    mouse::Interaction::Crosshair,
+                    CustomCursor::BubbleCrosshair,
+                )),
+                ToolId::Rect | ToolId::Ellipse | ToolId::Line | ToolId::Arrow => Some(custom(
+                    mouse::Interaction::Crosshair,
+                    CustomCursor::OpenCrosshair,
+                )),
+                ToolId::Select => None,
+            }
         }
     }
+}
+
+/// Resolved cursor for the annotation layer: standard `iced` interaction plus
+/// an optional VectorCraft custom SVG cursor rendered at native DPI on Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedCursor {
+    pub interaction: mouse::Interaction,
+    pub custom: CustomCursor,
 }
 
 /// Convenience helper for building a [`PageHit`] from viewport coordinates.

@@ -455,42 +455,99 @@ impl Annotation {
 
     /// Returns a translated copy shifted by `(dx, dy)` in visual page space.
     pub fn translated(&self, tf: PageTransform, dx: f32, dy: f32) -> Self {
-        let shift = |norm: NormPoint| {
+        self.map_norm_points(|norm| {
             let v = tf.norm_to_vis(norm);
             tf.vis_to_norm(VisPoint::new(v.x + dx, v.y + dy))
+        })
+    }
+
+    /// Re-projects this annotation from `src_tf` onto `dst_tf` after shifting
+    /// every vertex by `(screen_dx, screen_dy)` in viewport-local logical pixels.
+    /// Keeps exact visual size and pointer lock even across pages with different
+    /// dimensions or rotations.
+    pub fn moved_across_pages(
+        &self,
+        src_tf: PageTransform,
+        dst_tf: PageTransform,
+        screen_dx: f32,
+        screen_dy: f32,
+    ) -> Self {
+        self.map_norm_points(|norm| {
+            let p = src_tf.norm_to_screen(norm);
+            let moved = iced::Point::new(p.x + screen_dx, p.y + screen_dy);
+            dst_tf.vis_to_norm(dst_tf.screen_to_vis(moved))
+        })
+    }
+
+    /// Ensures at least a grabbable portion of this annotation stays inside the
+    /// visible page bounds `[0, aspect] x [0, 1]` so it can never be lost off-page.
+    pub fn clamped_visible_on_page(&self, tf: PageTransform, page_points: Size) -> Self {
+        let bounds = self.visual_bounds(tf, page_points);
+        let aspect = tf.aspect();
+        let min_x = tf
+            .px_to_vis(16.0)
+            .min(bounds.width().max(tf.px_to_vis(8.0)) * 0.5)
+            .min(aspect * 0.5);
+        let min_y = tf
+            .px_to_vis(16.0)
+            .min(bounds.height().max(tf.px_to_vis(8.0)) * 0.5)
+            .min(0.5);
+
+        let dx = if bounds.x1 < min_x {
+            min_x - bounds.x1
+        } else if bounds.x0 > aspect - min_x {
+            (aspect - min_x) - bounds.x0
+        } else {
+            0.0
         };
+        let dy = if bounds.y1 < min_y {
+            min_y - bounds.y1
+        } else if bounds.y0 > 1.0 - min_y {
+            (1.0 - min_y) - bounds.y0
+        } else {
+            0.0
+        };
+
+        if dx.abs() < 1e-6 && dy.abs() < 1e-6 {
+            self.clone()
+        } else {
+            self.translated(tf, dx, dy)
+        }
+    }
+
+    fn map_norm_points(&self, map: impl Fn(NormPoint) -> NormPoint) -> Self {
         let shape = match &self.shape {
             Shape::Rect { a, b } => Shape::Rect {
-                a: shift(*a),
-                b: shift(*b),
+                a: map(*a),
+                b: map(*b),
             },
             Shape::Ellipse { a, b } => Shape::Ellipse {
-                a: shift(*a),
-                b: shift(*b),
+                a: map(*a),
+                b: map(*b),
             },
             Shape::Line { start, end } => Shape::Line {
-                start: shift(*start),
-                end: shift(*end),
+                start: map(*start),
+                end: map(*end),
             },
             Shape::Arrow { start, end } => Shape::Arrow {
-                start: shift(*start),
-                end: shift(*end),
+                start: map(*start),
+                end: map(*end),
             },
             Shape::Highlight { quads } => Shape::Highlight {
-                quads: quads.iter().map(|(a, b)| (shift(*a), shift(*b))).collect(),
+                quads: quads.iter().map(|(a, b)| (map(*a), map(*b))).collect(),
             },
             Shape::Freehand { points } => Shape::Freehand {
-                points: points.iter().map(|(p, pr)| (shift(*p), *pr)).collect(),
+                points: points.iter().map(|(p, pr)| (map(*p), *pr)).collect(),
             },
             Shape::Text {
                 anchor,
                 kind,
                 content,
             } => Shape::Text {
-                anchor: shift(*anchor),
+                anchor: map(*anchor),
                 kind: match *kind {
                     TextKind::Point => TextKind::Point,
-                    TextKind::Area { end } => TextKind::Area { end: shift(end) },
+                    TextKind::Area { end } => TextKind::Area { end: map(end) },
                 },
                 content: content.clone(),
             },
@@ -500,10 +557,10 @@ impl Annotation {
                 tail,
                 content,
             } => Shape::Bubble {
-                anchor: shift(*anchor),
+                anchor: map(*anchor),
                 kind: match *kind {
                     TextKind::Point => TextKind::Point,
-                    TextKind::Area { end } => TextKind::Area { end: shift(end) },
+                    TextKind::Area { end } => TextKind::Area { end: map(end) },
                 },
                 tail: *tail,
                 content: content.clone(),

@@ -518,35 +518,46 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
         }
     });
 
-    let mut header = row![
+    let can_delete = app.annotation.selected().is_some();
+    let del_color = if can_delete {
+        palette.danger
+    } else {
+        palette.faint
+    };
+    let del_btn = button(container(Icon::Delete.view(13.0, del_color)).center(22.0))
+        .padding(0)
+        .on_press_maybe(
+            can_delete.then_some(Message::Annotation(AnnotationMessage::DeleteSelected)),
+        )
+        .style(move |_, status| theme::ghost_button(palette, status, false));
+
+    let delete_control: Element<'_, Message> = if can_delete {
+        tooltip(
+            del_btn,
+            crate::ui::hint(
+                palette,
+                lang.pick("删除标注  Delete", "Delete annotation  Delete"),
+            ),
+            tooltip::Position::Top,
+        )
+        .gap(6)
+        .delay(Duration::from_millis(350))
+        .into()
+    } else {
+        del_btn.into()
+    };
+
+    let header = row![
         text(descriptor.label(lang))
             .size(theme::TEXT_SMALL)
             .font(crate::ui::strong())
             .color(palette.text),
         space().width(Fill),
         preview_swatch,
+        delete_control,
     ]
     .spacing(6)
     .align_y(Center);
-
-    if app.annotation.selected().is_some() {
-        let del_btn = button(container(Icon::Delete.view(13.0, palette.danger)).center(22.0))
-            .padding(0)
-            .on_press(Message::Annotation(AnnotationMessage::DeleteSelected))
-            .style(move |_, status| theme::ghost_button(palette, status, false));
-        header = header.push(
-            tooltip(
-                del_btn,
-                crate::ui::hint(
-                    palette,
-                    lang.pick("删除标注  Delete", "Delete annotation  Delete"),
-                ),
-                tooltip::Position::Top,
-            )
-            .gap(6)
-            .delay(Duration::from_millis(350)),
-        );
-    }
 
     let mut content = column![header].spacing(10).width(Fill);
 

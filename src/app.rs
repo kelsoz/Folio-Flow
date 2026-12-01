@@ -2460,7 +2460,9 @@ impl App {
                             ));
                         }
 
-                        if self.annotation.active_tool == ToolId::Highlight {
+                        let temp_select = self.modifiers.command();
+                        let effective_tool = self.annotation.effective_tool(temp_select);
+                        if effective_tool == ToolId::Highlight {
                             if self.viewer.page_at_screen(at).is_some() {
                                 let initial = self.text_highlight_pages(at, at, granularity);
                                 self.annotation
@@ -2473,7 +2475,11 @@ impl App {
                             }
                         } else if let Some(hit) = self.annotation_page_hit(at) {
                             let double_click = granularity == crate::engine::Granularity::Word;
-                            let outcome = self.annotation.pointer_down(hit, double_click);
+                            let outcome = self.annotation.pointer_down_with_select(
+                                hit,
+                                double_click,
+                                temp_select,
+                            );
                             if outcome.recorded_edit {
                                 self.record_annotation_undo();
                             }
@@ -2513,7 +2519,25 @@ impl App {
                                 alt: self.modifiers.alt(),
                                 space: self.annotation_space_held,
                             };
-                            self.annotation.pointer_drag(tf.screen_to_vis(at), tf, mods);
+                            let target = self
+                                .viewer
+                                .page_at_screen(at)
+                                .or_else(|| {
+                                    self.annotation
+                                        .move_preview_center_screen(at, tf, mods.shift)
+                                        .and_then(|center| self.viewer.page_at_screen(center))
+                                })
+                                .map(|(slot, rect, page_size)| {
+                                    let target_source = self.viewer_order.source_at(slot);
+                                    let rotation = self.edits.current().rotation_of(target_source);
+                                    (
+                                        target_source,
+                                        PageTransform::new(rect, rotation),
+                                        Size::new(page_size.width, page_size.height),
+                                    )
+                                });
+                            self.annotation
+                                .pointer_drag_with_target(at, tf, target, mods);
                         }
                     } else {
                         self.viewer.drag(at);

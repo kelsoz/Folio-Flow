@@ -503,3 +503,234 @@ fn continuous_slider_drags_and_arrow_nudges_coalesce_cleanly() {
     assert!(state.undo());
     assert_eq!(state.selected_annotation().unwrap(), &initial);
 }
+
+#[test]
+fn command_modifier_temporarily_switches_tools_to_select_and_maps_vectorcraft_cursors() {
+    use crate::app::native_window::CustomCursor;
+    use iced::keyboard;
+
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+
+    // Draw a rectangle first so we have a movable object on the page.
+    state.update(AnnotationMessage::SelectTool(ToolId::Rect));
+    let rect_tl = hit_at(200.0, 180.0);
+    assert!(state.pointer_down(rect_tl, false).consumed);
+    let rect_br = hit_at(360.0, 300.0);
+    state.pointer_drag(rect_br.point_vis, rect_br.transform, PointerMods::default());
+    assert!(state.pointer_up().recorded_edit);
+    let rect_id = state.selected().unwrap().1;
+    let orig_shape = state.selected_annotation().unwrap().shape.clone();
+
+    // Switch to Freehand: resting cursor is VectorCraft `PencilNew`; Shift gives `PencilStraight`.
+    state.update(AnnotationMessage::SelectTool(ToolId::Freehand));
+    let empty_hit = hit_at(500.0, 480.0);
+    // Left edge midpoint (200, 240) is `Handle::Left`; pick (200, 210) on the plain edge.
+    let edge_hit = hit_at(200.0, 210.0);
+    assert_eq!(
+        state
+            .hover_cursor_with_mods(Some(empty_hit), keyboard::Modifiers::default())
+            .map(|c| c.custom),
+        Some(CustomCursor::PencilNew)
+    );
+    assert_eq!(
+        state
+            .hover_cursor_with_mods(Some(empty_hit), keyboard::Modifiers::SHIFT)
+            .map(|c| c.custom),
+        Some(CustomCursor::PencilStraight)
+    );
+
+    // Holding Ctrl/Cmd lends Select without changing `active_tool` or property popover descriptor.
+    assert_eq!(state.effective_tool(true), ToolId::Select);
+    assert_eq!(state.active_tool, ToolId::Freehand);
+    assert_eq!(
+        state.property_descriptor().map(|d| d.id),
+        Some(ToolId::Freehand)
+    );
+    assert_eq!(
+        state
+            .hover_cursor_with_mods(Some(empty_hit), keyboard::Modifiers::COMMAND)
+            .map(|c| c.custom),
+        Some(CustomCursor::SelectionArrow)
+    );
+    assert_eq!(
+        state
+            .hover_cursor_with_mods(Some(edge_hit), keyboard::Modifiers::COMMAND)
+            .map(|c| c.custom),
+        Some(CustomCursor::SelectionMove)
+    );
+    assert_eq!(
+        state
+            .hover_cursor_with_mods(
+                Some(edge_hit),
+                keyboard::Modifiers::COMMAND | keyboard::Modifiers::ALT
+            )
+            .map(|c| c.custom),
+        Some(CustomCursor::SelectionCopy)
+    );
+
+    // Clicking & dragging the rectangle edge while holding Ctrl/Cmd moves it (and continues
+    // cleanly even if Ctrl/Cmd is released mid-drag), then returns to Freehand on release!
+    assert!(
+        state
+            .pointer_down_with_select(edge_hit, false, true)
+            .consumed
+    );
+    assert_eq!(state.selected(), Some((0, rect_id)));
+    assert!(state.is_dragging());
+    let moved_hit = hit_at(260.0, 270.0);
+    state.pointer_drag(
+        moved_hit.point_vis,
+        moved_hit.transform,
+        PointerMods::default(),
+    );
+    assert_eq!(
+        state
+            .hover_cursor_with_mods(Some(moved_hit), keyboard::Modifiers::ALT)
+            .map(|c| c.custom),
+        Some(CustomCursor::SelectionCopy)
+    );
+    assert!(state.pointer_up().recorded_edit);
+    assert_ne!(state.selected_annotation().unwrap().shape, orig_shape);
+    assert_eq!(state.active_tool, ToolId::Freehand);
+
+    // Bubble tool shows `BubbleCrosshair`, Rect/Line/Arrow/Ellipse show `OpenCrosshair`,
+    // and Highlight also lends Select when Ctrl/Cmd is held.
+    state.update(AnnotationMessage::SelectTool(ToolId::Bubble));
+    assert_eq!(
+        state
+            .hover_cursor_with_mods(Some(empty_hit), keyboard::Modifiers::default())
+            .map(|c| c.custom),
+        Some(CustomCursor::BubbleCrosshair)
+    );
+    state.update(AnnotationMessage::SelectTool(ToolId::Rect));
+    assert_eq!(
+        state
+            .hover_cursor_with_mods(Some(empty_hit), keyboard::Modifiers::default())
+            .map(|c| c.custom),
+        Some(CustomCursor::OpenCrosshair)
+    );
+    state.update(AnnotationMessage::SelectTool(ToolId::Highlight));
+    assert_eq!(state.effective_tool(true), ToolId::Select);
+
+    // During inline text editing, Ctrl/Cmd does NOT hijack into Select (so Ctrl+C/V/A work).
+    state.update(AnnotationMessage::SelectTool(ToolId::Text));
+    assert!(state.pointer_down(empty_hit, false).consumed);
+    assert!(state.pointer_up().focus_text_input);
+    assert!(state.is_text_editing());
+    assert_eq!(state.effective_tool(true), ToolId::Text);
+}
+
+#[test]
+fn moving_and_alt_cloning_annotations_across_pages_preserves_geometry_undo_and_clamps_offpage() {
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+
+    let p0_rect = Rectangle::new(Point::new(100.0, 50.0), Size::new(600.0, 800.0));
+    let p0_size = Size::new(612.0, 792.0);
+    let tf0 = PageTransform::new(p0_rect, 0);
+
+    // Page 1 sits below Page 0 with a different aspect ratio and 90° clockwise rotation.
+    let p1_rect = Rectangle::new(Point::new(80.0, 864.0), Size::new(640.0, 480.0));
+    let p1_size = Size::new(792.0, 612.0);
+    let tf1 = PageTransform::new(p1_rect, 1);
+
+    // Draw a 100×80 screen-pixel rectangle on Page 0 at screen (200..300, 150..230).
+    state.update(AnnotationMessage::SelectTool(ToolId::Rect));
+    let start = make_page_hit(0, p0_rect, 0, p0_size, Point::new(200.0, 150.0));
+    assert!(state.pointer_down(start, false).consumed);
+    state.pointer_drag_with_target(
+        Point::new(300.0, 230.0),
+        tf0,
+        Some((0, tf0, p0_size)),
+        PointerMods::default(),
+    );
+    assert!(state.pointer_up().recorded_edit);
+    let rect_id = state.selected().unwrap().1;
+
+    // 1. Move the rectangle from Page 0 down onto Page 1 (dx = +40, dy = +800 px -> screen (240..340, 950..1030)).
+    state.update(AnnotationMessage::SelectTool(ToolId::Select));
+    let grab = make_page_hit(0, p0_rect, 0, p0_size, Point::new(200.0, 170.0));
+    assert!(state.pointer_down(grab, false).consumed);
+    state.pointer_drag_with_target(
+        Point::new(240.0, 970.0),
+        tf0,
+        Some((1, tf1, p1_size)),
+        PointerMods::default(),
+    );
+    assert_eq!(state.selected(), Some((1, rect_id)));
+    assert!(state.page_annotations(0).unwrap_or_default().is_empty());
+    assert_eq!(state.page_annotations(1).unwrap().len(), 1);
+    assert!(state.pointer_up().recorded_edit);
+
+    // Verify exact screen-pixel position & dimensions preserved across different page size & rotation!
+    let moved_ann = state.selected_annotation().unwrap();
+    let moved_bounds = moved_ann.visual_bounds(tf1, p1_size);
+    let moved_tl = tf1.vis_to_screen(VisPoint::new(moved_bounds.x0, moved_bounds.y0));
+    let moved_br = tf1.vis_to_screen(VisPoint::new(moved_bounds.x1, moved_bounds.y1));
+    assert!((moved_tl.x - 240.0).abs() < 0.5, "tl={moved_tl:?}");
+    assert!((moved_tl.y - 950.0).abs() < 0.5, "tl={moved_tl:?}");
+    assert!((moved_br.x - 340.0).abs() < 0.5, "br={moved_br:?}");
+    assert!((moved_br.y - 1030.0).abs() < 0.5, "br={moved_br:?}");
+
+    // Single Undo returns it cleanly to Page 0; Redo moves it back to Page 1.
+    assert!(state.undo());
+    assert_eq!(state.selected(), Some((0, rect_id)));
+    assert_eq!(state.page_annotations(0).unwrap().len(), 1);
+    assert!(state.page_annotations(1).unwrap_or_default().is_empty());
+    assert!(state.redo());
+    assert_eq!(state.selected(), Some((1, rect_id)));
+    assert!(state.page_annotations(0).unwrap_or_default().is_empty());
+    assert_eq!(state.page_annotations(1).unwrap().len(), 1);
+
+    // 2. Escape mid cross-page move reverts back to Page 1 and leaves Page 0 empty.
+    let grab_p1 = make_page_hit(1, p1_rect, 1, p1_size, Point::new(240.0, 970.0));
+    assert!(state.pointer_down(grab_p1, false).consumed);
+    state.pointer_drag_with_target(
+        Point::new(220.0, 200.0),
+        tf1,
+        Some((0, tf0, p0_size)),
+        PointerMods::default(),
+    );
+    assert_eq!(state.selected(), Some((0, rect_id)));
+    assert!(state.cancel_drag());
+    assert_eq!(state.selected(), Some((1, rect_id)));
+    assert!(state.page_annotations(0).unwrap_or_default().is_empty());
+    assert_eq!(state.page_annotations(1).unwrap().len(), 1);
+
+    // 3. Alt-clone across pages from Page 1 back onto Page 0 keeps original on Page 1.
+    assert!(state.pointer_down(grab_p1, false).consumed);
+    state.pointer_drag_with_target(
+        Point::new(260.0, 300.0),
+        tf1,
+        Some((0, tf0, p0_size)),
+        PointerMods {
+            alt: true,
+            ..PointerMods::default()
+        },
+    );
+    let cloned_id = state.selected().unwrap().1;
+    assert_ne!(cloned_id, rect_id);
+    assert_eq!(state.selected(), Some((0, cloned_id)));
+    assert_eq!(state.page_annotations(1).unwrap().len(), 1);
+    assert_eq!(state.page_annotations(0).unwrap().len(), 1);
+    assert!(state.pointer_up().recorded_edit);
+
+    // Undo removes only the clone on Page 0; original on Page 1 stays intact.
+    assert!(state.undo());
+    assert!(state.page_annotations(0).unwrap_or_default().is_empty());
+    assert_eq!(state.page_annotations(1).unwrap().len(), 1);
+
+    // 4. Dragging completely off into the dark outer margin clamps back onto Page 1 on release.
+    assert!(state.pointer_down(grab_p1, false).consumed);
+    state.pointer_drag_with_target(Point::new(-500.0, 990.0), tf1, None, PointerMods::default());
+    assert!(state.pointer_up().recorded_edit);
+    let clamped_bounds = state
+        .selected_annotation()
+        .unwrap()
+        .visual_bounds(tf1, p1_size);
+    assert!(
+        clamped_bounds.x1 > 0.0 && clamped_bounds.x0 < tf1.aspect(),
+        "clamped bounds must remain visible on page: {clamped_bounds:?}"
+    );
+}

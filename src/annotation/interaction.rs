@@ -183,7 +183,14 @@ pub enum ActiveDrag {
         previews: Vec<(PageSourceId, Annotation)>,
     },
     Move {
+        /// Page where the annotation lived when the move drag started.
         source: PageSourceId,
+        /// Original index in `annotations[source]` (restored on Undo or Escape cancel).
+        orig_index: usize,
+        /// Page currently holding the live moved/cloned annotation (may differ on cross-page drags).
+        current_source: PageSourceId,
+        current_tf: PageTransform,
+        current_page_points: Size,
         id: AnnotationId,
         original: Annotation,
         start_vis: VisPoint,

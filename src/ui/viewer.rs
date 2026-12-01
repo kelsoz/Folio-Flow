@@ -2260,9 +2260,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 }
                 state.drag = Drag::None;
                 state.last_click = None;
+                state.modifiers = keyboard::Modifiers::default();
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-                state.modifiers = *modifiers;
+                if state.modifiers != *modifiers {
+                    state.modifiers = *modifiers;
+                    if self.annotations.is_some_and(|o| o.state.mode_open) {
+                        shell.request_redraw();
+                    }
+                }
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if self.viewer.presenting => {
                 state.drag = Drag::None;
@@ -2471,9 +2477,12 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
             Drag::Select { click: None } => {
                 if let Some(overlay) = self.annotations
                     && !self.viewer.presenting
-                    && let Some(cursor_icon) = overlay.state.hover_cursor(None)
+                    && overlay.state.is_dragging()
+                    && let Some(resolved) =
+                        overlay.state.hover_cursor_with_mods(None, state.modifiers)
                 {
-                    return cursor_icon;
+                    crate::app::native_window::request_tool_cursor(resolved.custom);
+                    return resolved.interaction;
                 }
                 return mouse::Interaction::Text;
             }
@@ -2511,8 +2520,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                         position,
                     )
                 });
-            if let Some(cursor_icon) = overlay.state.hover_cursor(hit) {
-                return cursor_icon;
+            if let Some(resolved) = overlay.state.hover_cursor_with_mods(hit, state.modifiers) {
+                crate::app::native_window::request_tool_cursor(resolved.custom);
+                return resolved.interaction;
             }
         }
 
@@ -2521,6 +2531,17 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
         } else if self.viewer.is_over_text(position) {
             mouse::Interaction::Text
         } else {
+            // In annotation mode, empty canvas/paper uses our dedicated VectorCraft
+            // `SelectionArrow` so it matches `SelectionMove`/`SelectionCopy` size
+            // identically and gives a clear visual cue that annotation mode is active.
+            if let Some(overlay) = self.annotations
+                && !self.viewer.presenting
+                && overlay.state.mode_open
+            {
+                crate::app::native_window::request_tool_cursor(
+                    crate::app::native_window::CustomCursor::SelectionArrow,
+                );
+            }
             mouse::Interaction::Idle
         }
     }

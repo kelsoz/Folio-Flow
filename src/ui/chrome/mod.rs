@@ -9,9 +9,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, mouse};
-use iced::widget::{
-    button, container, mouse_area, row, scrollable, slider, space, text, text_input, tooltip,
-};
+use iced::widget::{button, container, mouse_area, row, scrollable, slider, space, text, tooltip};
 use iced::{Center, Color, Element, Event, Fill, Length, Point, Rectangle, Size, Vector};
 
 use crate::annotation::AnnotationMessage;
@@ -490,23 +488,6 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
     };
 
     let editable = doc.is_some() && app.opening.is_none() && !app.document_busy();
-    let pages = row![
-        block_window_drag(
-            text_input("", &app.page_input)
-                .on_input_maybe(doc.is_some().then_some(Message::PageInput))
-                .on_submit(Message::PageSubmit)
-                .size(theme::TEXT_SMALL)
-                .padding([3, 4])
-                .width(34)
-                .align_x(Center)
-                .style(move |_, status| theme::input(palette, status)),
-        ),
-        text(format!("/ {}", app.viewer.page_count().max(1)))
-            .size(11)
-            .color(palette.muted),
-    ]
-    .spacing(4)
-    .align_y(Center);
 
     row![
         tool(
@@ -518,7 +499,6 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
             app.more_open,
         ),
         container(title).width(Fill).clip(true),
-        container(pages).padding([0, 6]),
         divider(palette),
         tool(
             app,

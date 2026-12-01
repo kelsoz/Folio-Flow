@@ -456,6 +456,7 @@ struct CanvasState {
     previous: Option<iced::advanced::mouse::click::Click>,
     scroll_drag: Option<ScrollDrag>,
     drag_target: Option<u32>,
+    hovered: Option<u32>,
     previous_order: Vec<u32>,
     previous_doc: Option<u64>,
     previous_view: Option<ViewMode>,
@@ -669,6 +670,21 @@ impl canvas::Program<Message> for Canvas<'_> {
                         .and_capture(),
                     );
                 }
+
+                let next_hover = cursor.position_over(bounds).and_then(|pos| {
+                    self.state
+                        .geometry()
+                        .hit_test(local(pos, bounds), self.viewer.page_count())
+                });
+                if next_hover != state.hovered {
+                    state.hovered = next_hover;
+                    return Some(Action::request_redraw());
+                }
+            }
+            iced::Event::Mouse(mouse::Event::CursorLeft) => {
+                if state.hovered.take().is_some() {
+                    return Some(Action::request_redraw());
+                }
             }
             iced::Event::Mouse(mouse::Event::ButtonReleased(button)) => {
                 let Some(position) = cursor.position() else {
@@ -749,6 +765,14 @@ impl canvas::Program<Message> for Canvas<'_> {
                 .position()
                 .is_some_and(|position| pressed.position.distance(position) > DRAG_SLACK)
         });
+        let hovered_slot = if dragging || state.scroll_drag.is_some() {
+            None
+        } else {
+            cursor
+                .position_over(bounds)
+                .and_then(|pos| geometry.hit_test(local(pos, bounds), page_count))
+                .or(state.hovered)
+        };
 
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.palette.canvas);
 
@@ -784,45 +808,52 @@ impl canvas::Program<Message> for Canvas<'_> {
                     .get(&source)
                     .map(Slide::offset)
                     .unwrap_or((0.0, 0.0));
-                let mut cell = geometry.cell_rect(visible_slot);
-                cell.y -= self.state.offset;
-                cell.x += dx;
-                cell.y += dy;
-                let selected = self.state.selected.contains(&source);
-
-                let solid_accent_card =
-                    selected && self.palette.chrome == theme::ChromeStyle::MacOs;
-                if selected {
-                    let path = canvas::Path::rounded_rectangle(
-                        cell.position(),
-                        cell.size(),
-                        border::radius(self.palette.radii().card),
-                    );
-                    frame.fill(
-                        &path,
-                        if solid_accent_card {
-                            self.palette.accent
-                        } else {
-                            self.palette.accent_soft
-                        },
-                    );
-                }
-
                 let max_picture = geometry.thumbnail_rect(visible_slot);
                 let document_slot = self.document_order.slot_of(source).unwrap_or(slot);
-                let picture = fit_page(
+                let fitted = fit_page(
                     doc.pages[document_slot as usize],
                     max_picture.width,
                     max_picture.height,
                 );
                 let picture = Rectangle {
-                    x: max_picture.x + (max_picture.width - picture.0) / 2.0 + dx,
-                    y: max_picture.y - self.state.offset
-                        + (max_picture.height - picture.1) / 2.0
-                        + dy,
-                    width: picture.0,
-                    height: picture.1,
+                    x: (max_picture.x + (max_picture.width - fitted.0) / 2.0 + dx).round(),
+                    y: (max_picture.y - self.state.offset
+                        + (max_picture.height - fitted.1) / 2.0
+                        + dy)
+                        .round(),
+                    width: fitted.0.round(),
+                    height: fitted.1.round(),
                 };
+
+                const CARD_PAD_X: f32 = 7.0;
+                const CARD_PAD_TOP: f32 = 6.0;
+                const CARD_PAD_BOTTOM: f32 = 6.0;
+                const PAGE_NUMBER_GAP: f32 = 5.0;
+                const PAGE_NUMBER_HEIGHT: f32 = 15.0;
+
+                let card = Rectangle {
+                    x: picture.x - CARD_PAD_X,
+                    y: picture.y - CARD_PAD_TOP,
+                    width: picture.width + CARD_PAD_X * 2.0,
+                    height: CARD_PAD_TOP
+                        + picture.height
+                        + PAGE_NUMBER_GAP
+                        + PAGE_NUMBER_HEIGHT
+                        + CARD_PAD_BOTTOM,
+                };
+
+                let selected = self.state.selected.contains(&source);
+                let hovered = hovered_slot == Some(slot);
+                let (card_bg, label_color) =
+                    theme::thumbnail_card_colors(self.palette, selected, hovered);
+                if let Some(bg) = card_bg {
+                    let path = canvas::Path::rounded_rectangle(
+                        card.position(),
+                        card.size(),
+                        border::radius(self.palette.radii().sidebar_row),
+                    );
+                    frame.fill(&path, bg);
+                }
 
                 if rotating.is_none() {
                     if let Some(handle) = self
@@ -839,17 +870,11 @@ impl canvas::Program<Message> for Canvas<'_> {
                 frame.fill_text(canvas::Text {
                     content: (slot + 1).to_string(),
                     position: Point::new(
-                        max_picture.center_x() + dx,
-                        max_picture.y + max_picture.height + 7.0 - self.state.offset + dy,
+                        picture.center_x(),
+                        picture.y + picture.height + PAGE_NUMBER_GAP,
                     ),
-                    max_width: cell.width,
-                    color: if solid_accent_card {
-                        self.palette.on_accent
-                    } else if selected {
-                        self.palette.text
-                    } else {
-                        self.palette.muted
-                    },
+                    max_width: card.width,
+                    color: label_color,
                     size: 12.0.into(),
                     line_height: LineHeight::default(),
                     font: font(),
@@ -894,7 +919,7 @@ impl canvas::Program<Message> for Canvas<'_> {
                             }
                         }
                     };
-                    animation.draw_thumbnail(&mut frame, page, target);
+                    animation.draw_thumbnail(&mut frame, page, old, target);
                 }
             }
 

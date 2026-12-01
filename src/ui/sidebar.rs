@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-#[cfg(test)]
 use std::time::Duration;
 use std::time::Instant;
 
@@ -17,7 +16,7 @@ use iced::advanced::text::{Alignment, LineHeight, Shaping};
 use iced::advanced::widget::{self, Tree, Widget};
 use iced::advanced::{Clipboard, Shell};
 use iced::widget::canvas::{self, Action, Frame, Geometry};
-use iced::widget::{button, column, container, row, scrollable, space, text};
+use iced::widget::{button, column, container, row, scrollable, space, text, text_input, tooltip};
 use iced::{
     Center, Color, Element, Event, Fill, Length, Padding, Point, Rectangle, Size, Task, border,
     keyboard, mouse, window,
@@ -32,12 +31,17 @@ use crate::ui::theme::{self, Palette};
 use crate::ui::{file_drop, font, viewer::Viewer};
 
 pub const HEADER: f32 = 56.0;
+pub const FOOTER: f32 = 54.0;
 
 pub fn header_height(style: theme::ChromeStyle) -> f32 {
     match style {
         theme::ChromeStyle::Windows => HEADER,
         theme::ChromeStyle::MacOs => theme::MAC_CHROME_HEIGHT + HEADER,
     }
+}
+
+pub fn footer_height() -> f32 {
+    FOOTER
 }
 pub const RESIZE_INSET: f32 = 2.0;
 pub const RESIZE_OUTSET: f32 = 8.0;
@@ -523,6 +527,8 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
         ..container::Style::default()
     });
 
+    let footer = footer_bar(app);
+
     if palette.chrome == theme::ChromeStyle::MacOs {
         let header = container(tabs)
             .width(Fill)
@@ -534,17 +540,8 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
                 left: 12.0,
             })
             .align_x(Center);
-        let clipped_body = container(body)
-            .width(Fill)
-            .height(Fill)
-            .padding(Padding {
-                top: 0.0,
-                right: 0.0,
-                bottom: 10.0,
-                left: 0.0,
-            })
-            .clip(true);
-        return container(column![header, clipped_body])
+        let clipped_body = container(body).width(Fill).height(Fill).clip(true);
+        return container(column![header, clipped_body, footer])
             .width(width)
             .height(Fill)
             .style(move |_| theme::macos_sidebar_panel(palette))
@@ -562,10 +559,104 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
         })
         .align_x(Center);
 
-    container(column![header, body])
+    container(column![header, body, footer])
         .width(width)
         .height(Fill)
         .style(move |_| theme::floating_panel(palette))
+        .into()
+}
+
+fn footer_bar(app: &App) -> Element<'_, Message> {
+    let palette = app.palette;
+    let lang = app.language;
+    let doc = app.viewer.document();
+    let editable = doc.is_some() && app.opening.is_none() && !app.document_busy();
+    let can_delete = editable && app.can_delete();
+
+    let footer_icon_button =
+        |icon: Icon, size: f32, tip: &'static str, msg: Option<Message>| -> Element<'_, Message> {
+            let color = if msg.is_some() {
+                palette.muted
+            } else {
+                palette.faint
+            };
+            let btn = button(container(icon.view(size, color)).center(28.0))
+                .width(28.0)
+                .height(28.0)
+                .padding(0)
+                .on_press_maybe(msg)
+                .style(move |_, status| theme::ghost_button(palette, status, false));
+            tooltip(btn, crate::ui::hint(palette, tip), tooltip::Position::Top)
+                .gap(6)
+                .delay(Duration::from_millis(400))
+                .into()
+        };
+
+    let insert_btn = footer_icon_button(
+        Icon::CirclePlus,
+        16.0,
+        lang.pick("在当前页后插入空白页", "Insert blank page after current"),
+        editable.then_some(Message::InsertBlankPage),
+    );
+
+    let delete_btn = footer_icon_button(
+        Icon::Delete,
+        15.0,
+        lang.pick("删除当前页", "Delete current page"),
+        can_delete.then_some(Message::DeletePages),
+    );
+
+    let total_label = if doc.is_some() {
+        format!("/ {}", app.viewer.page_count().max(1))
+    } else {
+        "/ —".to_string()
+    };
+
+    let page_jump = row![
+        text_input("", &app.page_input)
+            .on_input_maybe(doc.is_some().then_some(Message::PageInput))
+            .on_submit(Message::PageSubmit)
+            .size(theme::TEXT_SMALL)
+            .padding([3, 4])
+            .width(36)
+            .align_x(Center)
+            .style(move |_, status| theme::input(palette, status)),
+        text(total_label).size(11).color(palette.muted),
+    ]
+    .spacing(5)
+    .align_y(Center);
+
+    let controls = row![insert_btn, page_jump, delete_btn]
+        .spacing(8)
+        .align_y(Center);
+
+    let pill = container(controls)
+        .height(36.0)
+        .padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 0.0,
+            left: 8.0,
+        })
+        .align_x(Center)
+        .align_y(Center)
+        .style(move |_| container::Style {
+            background: Some(palette.raised.into()),
+            border: border::rounded(palette.radii().tab_group),
+            ..container::Style::default()
+        });
+
+    container(pill)
+        .width(Fill)
+        .height(FOOTER)
+        .padding(Padding {
+            top: 6.0,
+            right: 12.0,
+            bottom: 12.0,
+            left: 12.0,
+        })
+        .align_x(Center)
+        .align_y(Center)
         .into()
 }
 
@@ -1346,29 +1437,18 @@ impl canvas::Program<Message> for Canvas<'_> {
                         + PAGE_NUMBER_HEIGHT
                         + CARD_PAD_BOTTOM,
                 };
-                let solid_accent_card =
-                    (active || selected) && self.palette.chrome == theme::ChromeStyle::MacOs;
-                if active || selected {
+                let (card_bg, label_color) = theme::thumbnail_card_colors(
+                    self.palette,
+                    active || selected,
+                    hovered == Some(source),
+                );
+                if let Some(bg) = card_bg {
                     let path = canvas::Path::rounded_rectangle(
                         card.position(),
                         card.size(),
                         border::radius(self.palette.radii().sidebar_row),
                     );
-                    frame.fill(
-                        &path,
-                        if solid_accent_card {
-                            self.palette.accent
-                        } else {
-                            self.palette.accent_soft
-                        },
-                    );
-                } else if hovered == Some(source) {
-                    let path = canvas::Path::rounded_rectangle(
-                        card.position(),
-                        card.size(),
-                        border::radius(self.palette.radii().sidebar_row),
-                    );
-                    frame.fill(&path, self.palette.hover);
+                    frame.fill(&path, bg);
                 }
 
                 if rotating.is_none() {
@@ -1387,13 +1467,7 @@ impl canvas::Program<Message> for Canvas<'_> {
                     content: (slot + 1).to_string(),
                     position: Point::new(center_x, picture.y + picture.height + PAGE_NUMBER_GAP),
                     max_width: bounds.width,
-                    color: if solid_accent_card {
-                        self.palette.on_accent
-                    } else if active || selected {
-                        self.palette.text
-                    } else {
-                        self.palette.muted
-                    },
+                    color: label_color,
                     size: 11.0.into(),
                     line_height: LineHeight::default(),
                     font: font(),
@@ -1449,7 +1523,7 @@ impl canvas::Program<Message> for Canvas<'_> {
                             }
                         }
                     };
-                    animation.draw_thumbnail(&mut frame, page, target);
+                    animation.draw_thumbnail(&mut frame, page, old, target);
                 }
             }
 

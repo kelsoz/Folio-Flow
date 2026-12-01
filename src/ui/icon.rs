@@ -65,6 +65,7 @@ icons! {
     RotateLeft => "rotate-ccw",
     RotateRight => "rotate-cw",
     Extract => "scissors",
+    CirclePlus => "circle-plus",
     Delete => "trash-2",
     Minimize => "minimize",
     Maximize => "maximize",

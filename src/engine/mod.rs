@@ -277,9 +277,15 @@ pub(crate) struct EditRequest {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) enum ImportSource {
+    File(PathBuf),
+    Blank { width_pt: f32, height_pt: f32 },
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct ImportRequest {
     pub edit: EditRequest,
-    pub path: PathBuf,
+    pub source: ImportSource,
     pub slot: u32,
 }
 
@@ -463,6 +469,23 @@ impl Engine {
         let id = next_request_id();
         self.with_queue(|queue| queue.import = Some((id, request)));
         id
+    }
+
+    pub fn insert_blank_page(
+        &self,
+        edit: EditRequest,
+        slot: u32,
+        width_pt: f32,
+        height_pt: f32,
+    ) -> u64 {
+        self.import_pages(ImportRequest {
+            edit,
+            source: ImportSource::Blank {
+                width_pt,
+                height_pt,
+            },
+            slot,
+        })
     }
 
     pub fn apply_edit(&self, request: EditRequest) -> u64 {
@@ -1011,7 +1034,7 @@ pub(crate) mod tests {
                 sources: vec![2, 0],
                 rotations: vec![(2, 1)],
             },
-            path: import_path,
+            source: ImportSource::File(import_path),
             slot: 1,
         });
         let imported = fixture.wait(|event| match event {
@@ -2185,7 +2208,7 @@ pub(crate) mod tests {
                 sources: vec![0, 1, 2],
                 rotations: vec![],
             },
-            path: image_path.clone(),
+            source: ImportSource::File(image_path.clone()),
             slot: 1,
         });
         let (info, first, count) = fixture.wait(|event| match event {
@@ -2337,7 +2360,7 @@ pub(crate) mod tests {
                 sources: vec![2, 0, 1],
                 rotations: vec![],
             },
-            path: fixture_path(),
+            source: ImportSource::File(fixture_path()),
             slot: 1,
         });
         fixture.doc = fixture.wait(|event| {

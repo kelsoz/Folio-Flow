@@ -1150,37 +1150,59 @@ impl<'p> Session<'_, 'p> {
                 .pages_mut()
                 .append(&baseline)
                 .map_err(|e| e.to_string())?;
-            let extension = request
-                .path
-                .extension()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            if extension == "pdf" {
-                let incoming = self
-                    .pdfium
-                    .load_pdf_from_file(&request.path, None)
-                    .map_err(|e| describe_open_error(&e))?;
-                if first_source + incoming.pages().len() as u32 > u16::MAX as u32 {
-                    return Err(crate::i18n::pick(
-                        "合并后的 PDF 页数超出支持范围",
-                        "Combined PDF exceeds the maximum supported page count",
-                    )
-                    .into());
+            match &request.source {
+                super::ImportSource::File(path) => {
+                    let extension = path
+                        .extension()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_ascii_lowercase();
+                    if extension == "pdf" {
+                        let incoming = self
+                            .pdfium
+                            .load_pdf_from_file(path, None)
+                            .map_err(|e| describe_open_error(&e))?;
+                        if first_source + incoming.pages().len() as u32 > u16::MAX as u32 {
+                            return Err(crate::i18n::pick(
+                                "合并后的 PDF 页数超出支持范围",
+                                "Combined PDF exceeds the maximum supported page count",
+                            )
+                            .into());
+                        }
+                        combined
+                            .pages_mut()
+                            .append(&incoming)
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        if first_source == u16::MAX as u32 {
+                            return Err(crate::i18n::pick(
+                                "PDF 页数超出支持范围",
+                                "PDF exceeds the maximum supported page count",
+                            )
+                            .into());
+                        }
+                        raster::append_image_file(&mut combined, path)?;
+                    }
                 }
-                combined
-                    .pages_mut()
-                    .append(&incoming)
-                    .map_err(|e| e.to_string())?;
-            } else {
-                if first_source == u16::MAX as u32 {
-                    return Err(crate::i18n::pick(
-                        "PDF 页数超出支持范围",
-                        "PDF exceeds the maximum supported page count",
-                    )
-                    .into());
+                super::ImportSource::Blank {
+                    width_pt,
+                    height_pt,
+                } => {
+                    if first_source == u16::MAX as u32 {
+                        return Err(crate::i18n::pick(
+                            "PDF 页数超出支持范围",
+                            "PDF exceeds the maximum supported page count",
+                        )
+                        .into());
+                    }
+                    combined
+                        .pages_mut()
+                        .create_page_at_end(PdfPagePaperSize::Custom(
+                            PdfPoints::new(width_pt.max(72.0)),
+                            PdfPoints::new(height_pt.max(72.0)),
+                        ))
+                        .map_err(|e| e.to_string())?;
                 }
-                raster::append_image_file(&mut combined, &request.path)?;
             }
             let count = combined.pages().len() as u32 - first_source;
             if count == 0 {

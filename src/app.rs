@@ -273,6 +273,7 @@ pub enum Message {
     Undo,
     Redo,
     Rotate(i8),
+    InsertBlankPage,
     DeletePages,
     Extract,
     ExtractTo {
@@ -503,8 +504,16 @@ impl EditAnimation {
     }
 
     pub(crate) fn transform(&self, page: &PageEditAnimation, target: Rectangle) -> EditTransform {
+        self.transform_from(page, page.snapshot.rect, target)
+    }
+
+    fn transform_from(
+        &self,
+        page: &PageEditAnimation,
+        old: Rectangle,
+        target: Rectangle,
+    ) -> EditTransform {
         let progress = self.progress.value;
-        let old = page.snapshot.rect;
         let center = Point::new(
             old.center_x() + (target.center_x() - old.center_x()) * progress,
             old.center_y() + (target.center_y() - old.center_y()) * progress,
@@ -539,13 +548,13 @@ impl EditAnimation {
         &self,
         frame: &mut canvas::Frame,
         page: &PageEditAnimation,
+        old: Rectangle,
         target: Rectangle,
     ) {
         let Some(handle) = &page.snapshot.thumbnail else {
             return;
         };
-        let transform = self.transform(page, target);
-        let old = page.snapshot.rect;
+        let transform = self.transform_from(page, old, target);
 
         frame.with_save(|frame| {
             frame.translate(Vector::new(transform.center.x, transform.center.y));
@@ -886,9 +895,10 @@ impl App {
         app.viewer.set_viewport(view);
         app.sidebar.height = (window_size.height
             - top_layout.sidebar_top
-            - theme::sidebar_bottom_for(app.chrome_style))
-        .max(0.0)
-            - sidebar::header_height(app.chrome_style);
+            - theme::sidebar_bottom_for(app.chrome_style)
+            - sidebar::header_height(app.chrome_style)
+            - sidebar::footer_height())
+        .max(0.0);
         app.view_mode = if app.options.organizer {
             ViewMode::Organizer
         } else {
@@ -3047,6 +3057,43 @@ impl App {
                 );
                 self.commit_edit(next);
             }
+            Message::InsertBlankPage => {
+                let Some(doc) = self.document().cloned() else {
+                    return Task::none();
+                };
+                if self.opening.is_some() || self.document_busy() {
+                    return Task::none();
+                }
+                if self.annotation.commit_text_edit() {
+                    self.record_annotation_undo();
+                }
+                let active_page = self.current_page();
+                let slot = (active_page + 1).min(self.order.as_sources().len() as u32);
+                let (width_pt, height_pt) = doc
+                    .pages
+                    .get(active_page as usize)
+                    .map(|p| (p.width, p.height))
+                    .unwrap_or((595.0, 842.0));
+                let request = self.engine.insert_blank_page(
+                    engine::EditRequest {
+                        doc: doc.id,
+                        sources: self.edits.current().order.as_sources().to_vec(),
+                        rotations: self.edits.current().rotations().collect(),
+                    },
+                    slot,
+                    width_pt,
+                    height_pt,
+                );
+                self.pending_edit = Some(PendingEdit {
+                    request,
+                    doc: doc.id,
+                    imported: true,
+                    previous: self.edits.clone(),
+                    animation: None,
+                    focus: None,
+                    selection: Vec::new(),
+                });
+            }
             Message::DeletePages => {
                 let targets = self.target_slots();
                 if !self.can_delete() {
@@ -3347,9 +3394,10 @@ impl App {
                 let top_layout = self.top_chrome_layout();
                 self.sidebar.height = (self.window_size.height
                     - top_layout.sidebar_top
-                    - theme::sidebar_bottom_for(self.chrome_style))
-                .max(0.0)
-                    - sidebar::header_height(self.chrome_style);
+                    - theme::sidebar_bottom_for(self.chrome_style)
+                    - sidebar::header_height(self.chrome_style)
+                    - sidebar::footer_height())
+                .max(0.0);
                 let insets = self.reader_insets_at(self.window_size.width);
                 self.viewer.set_viewport(Size::new(
                     (self.window_size.width - insets.left - insets.right).max(1.0),
@@ -3843,7 +3891,7 @@ impl App {
                             sources: self.edits.current().order.as_sources().to_vec(),
                             rotations: self.edits.current().rotations().collect(),
                         },
-                        path,
+                        source: engine::ImportSource::File(path),
                         slot: target.slot,
                     });
                     self.pending_edit = Some(PendingEdit {
@@ -9107,5 +9155,33 @@ mod tests {
         assert_eq!(app.document().unwrap().path, doc_a);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn insert_blank_page_adds_page_after_active_and_undoes_cleanly() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            chrome: Some(theme::ChromeStyle::MacOs),
+            ..Options::default()
+        });
+        settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+        let initial_pages = app.viewer.page_count();
+        assert!(initial_pages >= 2);
+
+        // Move to page 1 (0-based index 0) and insert a blank page right after it.
+        app.viewer.go_to_page(0);
+        let _ = app.update(Message::InsertBlankPage);
+        settle(&mut app, |a| !a.document_busy());
+        assert_eq!(app.viewer.page_count(), initial_pages + 1);
+        assert!(app.is_dirty());
+        // Focus moves to the newly inserted blank page (index 1, 1-based page 2).
+        assert_eq!(app.current_page(), 1);
+        assert_eq!(app.page_input, "2");
+
+        // Undo removes the inserted blank page cleanly.
+        let _ = app.update(Message::Undo);
+        settle(&mut app, |a| !a.document_busy());
+        assert_eq!(app.viewer.page_count(), initial_pages);
+        assert!(!app.is_dirty());
     }
 }

@@ -415,6 +415,12 @@ pub struct Palette {
     pub on_accent: Color,
     /// Selected rows and toggled buttons.
     pub accent_soft: Color,
+    /// Restrained active/selected card fill shared by sidebar and organizer thumbnails
+    /// (decoupled from toolbar icon `accent` so large thumbnail cards stay subtle).
+    pub thumbnail_active: Color,
+    /// Subtle hover fill shared by sidebar and organizer thumbnails (distinct from
+    /// `thumbnail_active` so active vs. hovered hierarchy stays clear in both themes).
+    pub thumbnail_hover: Color,
     pub selection: Color,
     /// Search matches, and the one the reader is on. Both sit on the paper,
     /// which is white in either theme.
@@ -455,6 +461,8 @@ impl Palette {
         accent: rgb(0xc4c6cc),
         on_accent: rgb(0x222325),
         accent_soft: rgb(0x3b3c3f),
+        thumbnail_active: rgb(0x434549),
+        thumbnail_hover: rgb(0x353639),
         selection: rgba(0x4d8ef5, 0.36),
         found: rgba(0xffc400, 0.40),
         found_current: rgba(0xff7a00, 0.58),
@@ -479,6 +487,8 @@ impl Palette {
         accent: rgb(0x303135),
         on_accent: rgb(0xffffff),
         accent_soft: rgb(0xd8d8dc),
+        thumbnail_active: rgb(0xd6d6db),
+        thumbnail_hover: rgb(0xe4e4e7),
         selection: rgba(0x2f6fe4, 0.30),
         found: rgba(0xffc400, 0.40),
         found_current: rgba(0xff7a00, 0.58),
@@ -513,12 +523,14 @@ impl Palette {
                     self.accent = rgb(0x0a84ff);
                     self.on_accent = rgb(0xffffff);
                     self.accent_soft = rgba(0x0a84ff, 0.22);
+                    self.thumbnail_active = rgba(0x0a84ff, 0.26);
                     self.selection = rgba(0x0a84ff, 0.32);
                 } else {
                     // macOS Light Mode system blue (`#007AFF`)
                     self.accent = rgb(0x007aff);
                     self.on_accent = rgb(0xffffff);
                     self.accent_soft = rgba(0x007aff, 0.16);
+                    self.thumbnail_active = rgba(0x007aff, 0.18);
                     self.selection = rgba(0x007aff, 0.26);
                 }
                 self
@@ -551,6 +563,22 @@ pub fn canvas(palette: Palette) -> container::Style {
         background: Some(palette.canvas.into()),
         text_color: Some(palette.text),
         ..container::Style::default()
+    }
+}
+
+/// Shared thumbnail card fill and page-number label color for both the
+/// navigation sidebar and the page organizer view.
+pub fn thumbnail_card_colors(
+    palette: Palette,
+    active: bool,
+    hovered: bool,
+) -> (Option<Color>, Color) {
+    if active {
+        (Some(palette.thumbnail_active), palette.text)
+    } else if hovered {
+        (Some(palette.thumbnail_hover), palette.text)
+    } else {
+        (None, palette.muted)
     }
 }
 

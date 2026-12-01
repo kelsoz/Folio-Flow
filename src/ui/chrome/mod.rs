@@ -12,8 +12,9 @@ use iced::advanced::{Clipboard, Shell, mouse};
 use iced::widget::{
     button, container, mouse_area, row, scrollable, slider, space, text, text_input, tooltip,
 };
-use iced::{Border, Center, Color, Element, Event, Fill, Length, Point, Rectangle, Size, Vector};
+use iced::{Center, Color, Element, Event, Fill, Length, Point, Rectangle, Size, Vector};
 
+use crate::annotation::AnnotationMessage;
 use crate::app::{App, Message, ToolbarControl, ViewMode, WindowAction};
 use crate::ui::icon::Icon;
 use crate::ui::organizer;
@@ -23,8 +24,8 @@ use crate::ui::viewer::{Fit, MAX_ZOOM, MIN_ZOOM};
 const FULL_WIDTH: f32 = 1280.0;
 const FILE_WIDTH: f32 = 342.0;
 const READ_WIDTH: f32 = 640.0;
-const ACTION_WIDTH: f32 = 300.0;
-const WIDE_ACTION_WIDTH: f32 = 520.0;
+#[cfg(test)]
+const ACTION_WIDTH: f32 = 277.0;
 const WINDOW_WIDTH: f32 = 116.0;
 const SLIDER_WIDTH: f32 = 96.0;
 const SLIDER_LABEL_WIDTH: f32 = 44.0;
@@ -50,6 +51,9 @@ fn read_tools_content_width(app: &App, include_open: bool, include_sidebar: bool
         leading_tools += 1.0;
     }
     let mut width = leading_tools * TOOL_SIZE + DIVIDER_WIDTH + leading_tools * TOOL_GAP;
+    if include_sidebar {
+        width += TOOL_GAP + DIVIDER_WIDTH;
+    }
     width += TOOL_GAP + SLIDER_LABEL_WIDTH + SLIDER_GAP + SLIDER_WIDTH;
 
     if app.view_mode == ViewMode::Reader {
@@ -63,6 +67,7 @@ fn read_tools_content_width(app: &App, include_open: bool, include_sidebar: bool
     }
 
     width += 4.0 * (TOOL_GAP + TOOL_SIZE);
+    width += TOOL_GAP + DIVIDER_WIDTH + TOOL_GAP + TOOL_SIZE;
     width
 }
 
@@ -365,7 +370,7 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
             ToolbarControl::Undo,
             Icon::Undo,
             lang.pick("撤销  Ctrl+Z", "Undo  Ctrl+Z"),
-            (editable && app.edits.can_undo()).then_some(Message::Undo),
+            (editable && app.can_undo()).then_some(Message::Undo),
             false,
         ),
         tool(
@@ -373,7 +378,7 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
             ToolbarControl::Redo,
             Icon::Redo,
             lang.pick("重做  Ctrl+Y", "Redo  Ctrl+Y"),
-            (editable && app.edits.can_redo()).then_some(Message::Redo),
+            (editable && app.can_redo()).then_some(Message::Redo),
             false,
         ),
     ]
@@ -404,14 +409,16 @@ fn read_tools(app: &App, include_open: bool, include_sidebar: bool) -> Element<'
         ));
     }
     if include_sidebar {
-        tools = tools.push(tool(
-            app,
-            ToolbarControl::Sidebar,
-            Icon::Sidebar,
-            lang.pick("侧栏  Ctrl+B", "Sidebar  Ctrl+B"),
-            Some(Message::ToggleSidebar),
-            app.sidebar.open,
-        ));
+        tools = tools
+            .push(tool(
+                app,
+                ToolbarControl::Sidebar,
+                Icon::Sidebar,
+                lang.pick("侧栏  Ctrl+B", "Sidebar  Ctrl+B"),
+                Some(Message::ToggleSidebar),
+                app.sidebar.open,
+            ))
+            .push(divider(palette));
     }
     tools = tools
         .push(tool(
@@ -541,121 +548,95 @@ fn read_tools(app: &App, include_open: bool, include_sidebar: bool) -> Element<'
             lang.pick("删除页面  Delete", "Delete pages  Delete"),
             (editable && app.can_delete()).then_some(Message::DeletePages),
             false,
+        ))
+        .push(divider(palette))
+        .push(tool(
+            app,
+            ToolbarControl::Annotate,
+            Icon::Annotate,
+            lang.pick("标注工具栏", "Annotation tools"),
+            (doc.is_some() && mode == ViewMode::Reader)
+                .then_some(Message::Annotation(AnnotationMessage::ToggleMode)),
+            doc.is_some() && mode == ViewMode::Reader && app.annotation.mode_open,
         ));
 
     tools.width(Length::Shrink).into()
 }
 
-fn action_tools(app: &App, wide: bool) -> Element<'_, Message> {
-    let lang = app.language;
-    let doc = app.viewer.document();
-    let when_open = |message: Message| doc.is_some().then_some(message);
-
-    row![
-        operation(
-            app,
-            ToolbarControl::Search,
-            Icon::Search,
-            lang.pick("查找", "Find"),
-            when_open(Message::Find),
-            wide,
-        ),
-        operation(
-            app,
-            ToolbarControl::Print,
-            Icon::Print,
-            lang.pick("打印", "Print"),
-            when_open(Message::Print),
-            wide,
-        ),
-        operation(
-            app,
-            ToolbarControl::Compress,
-            Icon::Compress,
-            lang.pick("压缩", "Compress"),
-            (doc.is_some() && app.opening.is_none() && !app.document_busy())
-                .then_some(Message::Compact),
-            wide,
-        ),
-        operation(
-            app,
-            ToolbarControl::Export,
-            Icon::Export,
-            lang.pick("导出", "Export"),
-            when_open(Message::Export),
-            wide,
-        ),
-        tool(
-            app,
-            ToolbarControl::Theme,
-            Icon::Settings,
-            lang.pick("设置", "Settings"),
-            Some(Message::ShowSettings),
-            false,
-        ),
-    ]
-    .spacing(2)
-    .align_y(Center)
-    .width(Length::Shrink)
-    .into()
+/// Declarative descriptor for a button in the top-right action toolbar.
+/// Adding or removing an item here updates both Windows and macOS capsules.
+struct ActionItem {
+    control: ToolbarControl,
+    icon: Icon,
+    label_zh: &'static str,
+    label_en: &'static str,
+    message: fn(&App) -> Option<Message>,
 }
 
-fn action_capsule(app: &App, wide: bool) -> Element<'_, Message> {
-    let palette = app.palette;
-    let lang = app.language;
-    let doc = app.viewer.document();
-    let when_open = |message: Message| doc.is_some().then_some(message);
+const ACTION_ITEMS: &[ActionItem] = &[
+    ActionItem {
+        control: ToolbarControl::Search,
+        icon: Icon::Search,
+        label_zh: "查找",
+        label_en: "Find",
+        message: |app| app.viewer.document().is_some().then_some(Message::Find),
+    },
+    ActionItem {
+        control: ToolbarControl::Print,
+        icon: Icon::Print,
+        label_zh: "打印",
+        label_en: "Print",
+        message: |app| app.viewer.document().is_some().then_some(Message::Print),
+    },
+    ActionItem {
+        control: ToolbarControl::Compress,
+        icon: Icon::Compress,
+        label_zh: "压缩",
+        label_en: "Compress",
+        message: |app| {
+            (app.viewer.document().is_some() && app.opening.is_none() && !app.document_busy())
+                .then_some(Message::Compact)
+        },
+    },
+    ActionItem {
+        control: ToolbarControl::Export,
+        icon: Icon::Export,
+        label_zh: "导出",
+        label_en: "Export",
+        message: |app| app.viewer.document().is_some().then_some(Message::Export),
+    },
+    ActionItem {
+        control: ToolbarControl::Theme,
+        icon: Icon::Settings,
+        label_zh: "设置",
+        label_en: "Settings",
+        message: |_| Some(Message::ShowSettings),
+    },
+];
 
-    row![
-        operation(
+fn action_tools(app: &App) -> Element<'_, Message> {
+    let lang = app.language;
+    let mut items = row![].spacing(TOOL_GAP).align_y(Center);
+    for item in ACTION_ITEMS {
+        items = items.push(tool(
             app,
-            ToolbarControl::Search,
-            Icon::Search,
-            lang.pick("查找", "Find"),
-            when_open(Message::Find),
-            wide,
-        ),
-        operation(
-            app,
-            ToolbarControl::Print,
-            Icon::Print,
-            lang.pick("打印", "Print"),
-            when_open(Message::Print),
-            wide,
-        ),
-        operation(
-            app,
-            ToolbarControl::Compress,
-            Icon::Compress,
-            lang.pick("压缩", "Compress"),
-            (doc.is_some() && app.opening.is_none() && !app.document_busy())
-                .then_some(Message::Compact),
-            wide,
-        ),
-        operation(
-            app,
-            ToolbarControl::Export,
-            Icon::Export,
-            lang.pick("导出", "Export"),
-            when_open(Message::Export),
-            wide,
-        ),
-        space().width(Fill),
-        tool(
-            app,
-            ToolbarControl::Theme,
-            Icon::Settings,
-            lang.pick("设置", "Settings"),
-            Some(Message::ShowSettings),
+            item.control,
+            item.icon,
+            lang.pick(item.label_zh, item.label_en),
+            (item.message)(app),
             false,
-        ),
-        divider(palette),
-        window_controls(app),
-    ]
-    .spacing(2)
-    .align_y(Center)
-    .width(Fill)
-    .into()
+        ));
+    }
+    items.width(Length::Shrink).into()
+}
+
+fn action_capsule(app: &App) -> Element<'_, Message> {
+    let palette = app.palette;
+    row![action_tools(app), divider(palette), window_controls(app)]
+        .spacing(TOOL_GAP)
+        .align_y(Center)
+        .width(Length::Shrink)
+        .into()
 }
 
 fn hover_area<'a>(content: Element<'a, Message>, control: ToolbarControl) -> Element<'a, Message> {
@@ -779,42 +760,6 @@ fn window_tool<'a>(
     )
 }
 
-fn operation<'a>(
-    app: &'a App,
-    control: ToolbarControl,
-    icon: Icon,
-    label: &'a str,
-    message: Option<Message>,
-    wide: bool,
-) -> Element<'a, Message> {
-    if !wide {
-        return tool(app, control, icon, label, message, false);
-    }
-
-    let palette = app.palette;
-    let hover = app.toolbar_hover(control);
-    let color = if message.is_none() {
-        palette.faint
-    } else {
-        palette.muted
-    };
-
-    let button: Element<'a, Message> = button(
-        container(
-            row![icon.view(16.0, color), text(label).size(12)]
-                .spacing(6)
-                .align_y(Center),
-        )
-        .height(theme::CONTROL)
-        .align_y(Center),
-    )
-    .padding([0, 7])
-    .on_press_maybe(message)
-    .style(move |_, status| theme::ghost_button_motion(palette, status, false, hover))
-    .into();
-    hover_area(button, control)
-}
-
 fn divider(palette: Palette) -> Element<'static, Message> {
     container(space().width(1).height(18))
         .style(move |_| theme::rule(palette))
@@ -865,7 +810,7 @@ fn slider_style(palette: Palette) -> slider::Style {
                 palette.accent.into(),
             ),
             width: 3.0,
-            border: Border::default(),
+            border: iced::border::rounded(1.5),
         },
         handle: slider::Handle {
             shape: slider::HandleShape::Circle {

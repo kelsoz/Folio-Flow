@@ -217,10 +217,15 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
 
     if app.viewer.document().is_some() {
         let content: Element<'a, Message> = match app.view_mode {
-            ViewMode::Reader => viewer::view(
+            ViewMode::Reader => viewer::view_with_annotations(
                 &app.viewer,
                 palette,
                 app.edit_animation.as_ref(),
+                Some(viewer::AnnotationOverlay {
+                    state: &app.annotation,
+                    order: &app.viewer_order,
+                    edits: app.edits.current(),
+                }),
                 Message::Viewer,
             ),
             ViewMode::Organizer => organizer::view(app),
@@ -238,6 +243,9 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         };
 
         layers = layers.push(container(content).width(Fill).height(Fill).padding(padding));
+        if let Some(text_overlay) = crate::annotation::ui::text_editor_overlay(app, size) {
+            layers = layers.push(text_overlay);
+        }
     } else if app.opening.is_some() {
         layers = layers.push(space().width(Fill).height(Fill));
     } else {
@@ -324,6 +332,10 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
 
     if !app.immersive {
         layers = layers.push(chrome::view(app, size.width));
+    }
+
+    if let Some(annotation_overlay) = crate::annotation::ui::view(app, size, top_layout) {
+        layers = layers.push(annotation_overlay);
     }
 
     if !app.presenting()

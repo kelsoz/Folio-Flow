@@ -1,6 +1,7 @@
 // Release builds are a GUI application on Windows: no console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod annotation;
 mod app;
 mod bench;
 mod engine;

@@ -24,6 +24,7 @@ use iced::window;
 use iced::{Border, Color, Element, Event, Length, Point, Rectangle, Shadow, Size, Vector, border};
 use lru::LruCache;
 
+use crate::annotation::AnnotationState;
 use crate::app::{EditAnimation, EditKind};
 use crate::engine::text::{self, Rect};
 use crate::engine::{
@@ -32,7 +33,7 @@ use crate::engine::{
 };
 use crate::trace;
 use crate::ui::frosted::{self, BackdropPage, BlurredThumbnail};
-use crate::ui::order::PageOrder;
+use crate::ui::order::{EditState, PageOrder};
 use crate::ui::theme::Palette;
 
 /// Space around the page stack, in logical pixels.
@@ -687,6 +688,26 @@ impl Viewer {
             width: width as f32 / scale,
             height: height as f32 / scale,
         }
+    }
+
+    /// Returns the visible page slot containing viewport-local `point`, together
+    /// with its rendered rectangle and logical page dimensions in points.
+    pub(crate) fn page_at_screen(&self, point: Point) -> Option<(u32, Rectangle, PageSize)> {
+        for page in self.visible_pages() {
+            let rect = self.page_rect(page);
+            if rect.contains(point) {
+                return Some((page, rect, self.size(page)));
+            }
+        }
+        None
+    }
+
+    /// Returns the rendered rectangle and point dimensions of a specific page slot.
+    pub(crate) fn page_geometry(&self, page: u32) -> Option<(Rectangle, PageSize)> {
+        if page >= self.page_count() {
+            return None;
+        }
+        Some((self.page_rect(page), self.size(page)))
     }
 
     // --- Navigation -------------------------------------------------------
@@ -1815,6 +1836,39 @@ impl Viewer {
         })
     }
 
+    /// Computes line-aligned PDF text highlight rectangles between two viewport
+    /// points, returning `(page_slot, page_size, rects)` for every touched page.
+    pub(crate) fn text_highlight_quads(
+        &self,
+        start: Point,
+        end: Point,
+        granularity: Granularity,
+    ) -> Vec<(u32, PageSize, Vec<Rect>)> {
+        let (Some(anchor), Some(focus)) = (self.locate(start), self.locate(end)) else {
+            return Vec::new();
+        };
+        if anchor == focus && granularity == Granularity::Char {
+            return Vec::new();
+        }
+        let anchor_text = self.texts.peek(&anchor.page).map(Arc::as_ref);
+        let (from, to) = if anchor.precedes(&focus, anchor_text) {
+            (anchor, focus)
+        } else {
+            (focus, anchor)
+        };
+
+        let mut out = Vec::new();
+        for page in from.page..=to.page {
+            if let Some(text) = self.texts.peek(&page) {
+                let rects = text.rects(text::selected_range(text, page, &from, &to, granularity));
+                if !rects.is_empty() {
+                    out.push((page, self.size(page), rects));
+                }
+            }
+        }
+        out
+    }
+
     // --- Search -----------------------------------------------------------
 
     /// Forgets the matches of the last search and returns the page the next
@@ -2047,16 +2101,36 @@ pub enum Interaction {
     },
 }
 
+/// Read-only view of annotation state passed into the virtualized page widget.
+#[derive(Clone, Copy)]
+pub struct AnnotationOverlay<'a> {
+    pub state: &'a AnnotationState,
+    pub order: &'a PageOrder,
+    pub edits: &'a EditState,
+}
+
+#[cfg(test)]
 pub fn view<'a, Message: 'a>(
     viewer: &'a Viewer,
     palette: Palette,
     animation: Option<&'a EditAnimation>,
     on_interaction: impl Fn(Interaction) -> Message + 'a,
 ) -> Element<'a, Message> {
+    view_with_annotations(viewer, palette, animation, None, on_interaction)
+}
+
+pub fn view_with_annotations<'a, Message: 'a>(
+    viewer: &'a Viewer,
+    palette: Palette,
+    animation: Option<&'a EditAnimation>,
+    annotations: Option<AnnotationOverlay<'a>>,
+    on_interaction: impl Fn(Interaction) -> Message + 'a,
+) -> Element<'a, Message> {
     Element::new(View {
         viewer,
         palette,
         animation,
+        annotations,
         on_interaction: Box::new(on_interaction),
     })
 }
@@ -2065,6 +2139,7 @@ struct View<'a, Message> {
     viewer: &'a Viewer,
     palette: Palette,
     animation: Option<&'a EditAnimation>,
+    annotations: Option<AnnotationOverlay<'a>>,
     on_interaction: Box<dyn Fn(Interaction) -> Message + 'a>,
 }
 
@@ -2365,7 +2440,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
 
         match state.drag {
             Drag::Pan { .. } => return mouse::Interaction::Grabbing,
-            Drag::Select { click: None } => return mouse::Interaction::Text,
+            Drag::Select { click: None } => {
+                if let Some(overlay) = self.annotations
+                    && !self.viewer.presenting
+                    && let Some(cursor_icon) = overlay.state.hover_cursor(None)
+                {
+                    return cursor_icon;
+                }
+                return mouse::Interaction::Text;
+            }
             Drag::Scrollbar { .. } => return mouse::Interaction::Idle,
             // A press that may yet be a click shows what is under it.
             Drag::Select { click: Some(_) } | Drag::None => {}
@@ -2379,8 +2462,33 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
             && position.x >= bounds.width - SCROLLBAR_WIDTH - 2.0 * SCROLLBAR_INSET;
 
         if in_gutter {
-            mouse::Interaction::Idle
-        } else if self.viewer.link_at(position).is_some() {
+            return mouse::Interaction::Idle;
+        }
+
+        if let Some(overlay) = self.annotations
+            && !self.viewer.presenting
+            && overlay.state.mode_open
+        {
+            let hit = self
+                .viewer
+                .page_at_screen(position)
+                .map(|(page, rect, page_size)| {
+                    let source = overlay.order.source_at(page);
+                    let rotation = overlay.edits.rotation_of(source);
+                    crate::annotation::state::make_page_hit(
+                        source,
+                        rect,
+                        rotation,
+                        Size::new(page_size.width, page_size.height),
+                        position,
+                    )
+                });
+            if let Some(cursor_icon) = overlay.state.hover_cursor(hit) {
+                return cursor_icon;
+            }
+        }
+
+        if self.viewer.link_at(position).is_some() {
             mouse::Interaction::Pointer
         } else if self.viewer.is_over_text(position) {
             mouse::Interaction::Text
@@ -2655,6 +2763,49 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                         self.palette.selection,
                     );
                 }
+            }
+
+            if let Some(overlay) = self.annotations
+                && overlay.state.visible
+            {
+                let mut frame = canvas::Frame::new(renderer, bounds.size());
+                let mut selected_to_draw = None;
+                let show_selection = overlay.state.mode_open && !viewer.presenting;
+
+                for page in pages.clone() {
+                    let target = viewer.page_rect(page);
+                    let rect = self
+                        .animation
+                        .map_or(target, |animation| animation.reader_rect(page, target));
+                    let source = overlay.order.source_at(page);
+                    let rotation = overlay.edits.rotation_of(source);
+                    let size = viewer.size(page);
+                    let page_points = Size::new(size.width, size.height);
+                    let tf = crate::annotation::geometry::PageTransform::new(rect, rotation);
+                    if let Some(selected) = crate::annotation::render::draw_page_annotations(
+                        &mut frame,
+                        overlay.state,
+                        source,
+                        tf,
+                        page_points,
+                        show_selection,
+                    ) {
+                        selected_to_draw = Some((selected, tf, page_points));
+                    }
+                }
+
+                if let Some((selected, tf, page_points)) = selected_to_draw {
+                    crate::annotation::render::draw_selection_overlay(
+                        &mut frame,
+                        selected,
+                        tf,
+                        page_points,
+                    );
+                }
+
+                renderer.with_translation(origin, |renderer| {
+                    renderer.draw_geometry(frame.into_geometry());
+                });
             }
 
             if let Some(thumb) = viewer.scrollbar() {

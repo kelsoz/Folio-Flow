@@ -129,6 +129,11 @@ pub enum Event {
         request: u64,
         info: Arc<DocInfo>,
     },
+    /// Lossless Folio Flow annotations extracted from the opened PDF's tagged Stamp layers.
+    AnnotationsLoaded {
+        doc: u64,
+        loaded: crate::annotation::pdf_sync::LoadedDocumentAnnotations,
+    },
     Edited {
         request: u64,
         info: Arc<DocInfo>,
@@ -277,6 +282,7 @@ pub(crate) enum Job {
         dest: PathBuf,
         settings: raster::Settings,
         pages: Option<Vec<u32>>,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
     },
     Estimate {
         request: u64,
@@ -290,19 +296,23 @@ pub(crate) enum Job {
     Print {
         request: u64,
         target: print::Target,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
     },
     Save {
         request: u64,
         dest: PathBuf,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
     },
     Extract {
         request: u64,
         dest: PathBuf,
         pages: Vec<u32>,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
     },
     Compact {
         request: u64,
         dest: PathBuf,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
     },
 }
 
@@ -457,6 +467,16 @@ impl Engine {
         settings: raster::Settings,
         pages: Option<Vec<u32>>,
     ) -> u64 {
+        self.export_raster_with_annotations(dest, settings, pages, None)
+    }
+
+    pub fn export_raster_with_annotations(
+        &self,
+        dest: PathBuf,
+        settings: raster::Settings,
+        pages: Option<Vec<u32>>,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+    ) -> u64 {
         let request = next_request_id();
         self.with_queue(|queue| {
             queue.jobs.push_back(Job::Raster {
@@ -464,6 +484,7 @@ impl Engine {
                 dest,
                 settings,
                 pages,
+                annotations,
             })
         });
         request
@@ -494,33 +515,89 @@ impl Engine {
         request
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn print(&self, target: print::Target) -> u64 {
+        self.print_with_annotations(target, None)
+    }
+
+    pub fn print_with_annotations(
+        &self,
+        target: print::Target,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+    ) -> u64 {
         let request = next_request_id();
-        self.with_queue(|queue| queue.jobs.push_back(Job::Print { request, target }));
+        self.with_queue(|queue| {
+            queue.jobs.push_back(Job::Print {
+                request,
+                target,
+                annotations,
+            })
+        });
         request
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn save(&self, dest: PathBuf) -> u64 {
+        self.save_with_annotations(dest, None)
+    }
+
+    pub fn save_with_annotations(
+        &self,
+        dest: PathBuf,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+    ) -> u64 {
         let request = next_request_id();
-        self.with_queue(|queue| queue.jobs.push_back(Job::Save { request, dest }));
+        self.with_queue(|queue| {
+            queue.jobs.push_back(Job::Save {
+                request,
+                dest,
+                annotations,
+            })
+        });
         request
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn extract(&self, dest: PathBuf, pages: Vec<u32>) -> u64 {
+        self.extract_with_annotations(dest, pages, None)
+    }
+
+    pub fn extract_with_annotations(
+        &self,
+        dest: PathBuf,
+        pages: Vec<u32>,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+    ) -> u64 {
         let request = next_request_id();
         self.with_queue(|queue| {
             queue.jobs.push_back(Job::Extract {
                 request,
                 dest,
                 pages,
+                annotations,
             })
         });
         request
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn compact(&self, dest: PathBuf) -> u64 {
+        self.compact_with_annotations(dest, None)
+    }
+
+    pub fn compact_with_annotations(
+        &self,
+        dest: PathBuf,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+    ) -> u64 {
         let request = next_request_id();
-        self.with_queue(|queue| queue.jobs.push_back(Job::Compact { request, dest }));
+        self.with_queue(|queue| {
+            queue.jobs.push_back(Job::Compact {
+                request,
+                dest,
+                annotations,
+            })
+        });
         request
     }
 }

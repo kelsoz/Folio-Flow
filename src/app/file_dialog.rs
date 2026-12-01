@@ -384,12 +384,18 @@ impl App {
             progress: Some(0.0),
         });
         let job_path = path.clone();
+        let annotations = self.annotation_export_snapshot();
         let request = match operation {
             dialog::Operation::Markdown => self.engine.export_markdown_pages(path, pages),
-            dialog::Operation::Compact => self.engine.compact(path),
-            dialog::Operation::Raster(settings) => {
-                self.engine.export_raster_pages(path, settings, pages)
-            }
+            dialog::Operation::Compact => self
+                .engine
+                .compact_with_annotations(path, Some(annotations)),
+            dialog::Operation::Raster(settings) => self.engine.export_raster_with_annotations(
+                path,
+                settings,
+                pages,
+                Some(annotations),
+            ),
         };
         let kind = match operation {
             dialog::Operation::Markdown => JobKind::Export,

@@ -205,6 +205,7 @@ impl Slide {
 pub struct Motion {
     pub sidebar: Spring,
     pub find: Spring,
+    pub annotation: Spring,
     pub view: Tween,
     last: Option<Instant>,
 }
@@ -214,6 +215,7 @@ impl Default for Motion {
         Self {
             sidebar: Spring::new(1.0),
             find: Spring::new(0.0),
+            annotation: Spring::new(0.0),
             view: Tween::new(1.0),
             last: None,
         }
@@ -229,6 +231,10 @@ impl Motion {
         self.find.retarget(if open { 1.0 } else { 0.0 });
     }
 
+    pub fn set_annotation(&mut self, open: bool) {
+        self.annotation.retarget(if open { 1.0 } else { 0.0 });
+    }
+
     pub fn switch_view(&mut self) {
         self.view.start(1.0, Duration::from_millis(240));
     }
@@ -241,12 +247,16 @@ impl Motion {
 
         let sidebar = self.sidebar.advance(dt);
         let find = self.find.advance(dt);
+        let annotation = self.annotation.advance(dt);
         let view = self.view.advance(now);
-        sidebar || find || view
+        sidebar || find || annotation || view
     }
 
     pub fn is_active(&self, now: Instant) -> bool {
-        self.sidebar.is_active() || self.find.is_active() || self.view.is_active(now)
+        self.sidebar.is_active()
+            || self.find.is_active()
+            || self.annotation.is_active()
+            || self.view.is_active(now)
     }
 
     pub fn view_veil(&self) -> f32 {

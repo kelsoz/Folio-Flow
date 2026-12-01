@@ -119,6 +119,10 @@ impl EditState {
             .iter()
             .map(|(source, turns)| (*source, *turns))
     }
+
+    pub fn rotation_of(&self, source: u32) -> u8 {
+        self.rotations.get(&source).copied().unwrap_or(0)
+    }
 }
 
 #[derive(Debug, Clone)]

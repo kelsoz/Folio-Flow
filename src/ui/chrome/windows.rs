@@ -6,9 +6,9 @@ use iced::{Center, Element, Fill, Length, Padding};
 use crate::app::{App, Message};
 
 use super::{
-    ACTION_WIDTH, CAPSULE_PADDING_X, CAPSULE_PADDING_Y, FILE_WIDTH, FULL_WIDTH, WIDE_ACTION_WIDTH,
-    WINDOW_WIDTH, action_capsule, capsule, capsule_scroller, compact_capsule_width, drag_area,
-    drag_space, file_capsule, read_tools, window_controls,
+    CAPSULE_PADDING_X, CAPSULE_PADDING_Y, FILE_WIDTH, FULL_WIDTH, WINDOW_WIDTH, action_capsule,
+    capsule, capsule_scroller, compact_capsule_width, drag_area, drag_space, file_capsule,
+    read_tools, window_controls,
 };
 
 pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
@@ -40,26 +40,26 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
         .align_y(Center)
         .into()
     } else {
-        let action_width = if width >= 1560.0 {
-            WIDE_ACTION_WIDTH
-        } else {
-            ACTION_WIDTH
-        };
         row![
-            capsule(file_capsule(app), FILE_WIDTH, height, palette),
-            drag_space(Fill, height),
+            drag_area(
+                container(capsule(file_capsule(app), FILE_WIDTH, height, palette))
+                    .width(Fill)
+                    .height(height)
+                    .align_x(iced::Left)
+                    .align_y(Center),
+            ),
             capsule(
                 read_tools(app, false, true),
                 Length::Shrink,
                 height,
-                palette
-            ),
-            drag_space(Fill, height),
-            capsule(
-                action_capsule(app, width >= 1560.0),
-                action_width,
-                height,
                 palette,
+            ),
+            drag_area(
+                container(capsule(action_capsule(app), Length::Shrink, height, palette))
+                    .width(Fill)
+                    .height(height)
+                    .align_x(iced::Right)
+                    .align_y(Center),
             ),
         ]
         .align_y(Center)

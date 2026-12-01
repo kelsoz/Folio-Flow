@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use iced::Task;
-use iced::keyboard::{self, Key, key::Named};
+use iced::keyboard;
 #[cfg(not(target_os = "macos"))]
 use iced::window;
 
@@ -172,43 +172,6 @@ impl App {
         self.refresh_page_input();
         self.sync();
         Task::none()
-    }
-
-    pub(super) fn presentation_key_pressed(
-        &mut self,
-        key: Key,
-        modifiers: keyboard::Modifiers,
-    ) -> Task<Message> {
-        match key.as_ref() {
-            Key::Named(Named::ArrowRight)
-            | Key::Named(Named::ArrowDown)
-            | Key::Named(Named::PageDown) => self.presentation_step(1),
-            Key::Named(Named::ArrowLeft)
-            | Key::Named(Named::ArrowUp)
-            | Key::Named(Named::PageUp) => self.presentation_step(-1),
-            Key::Named(Named::Space) if modifiers.shift() => self.presentation_step(-1),
-            Key::Named(Named::Space) => self.presentation_step(1),
-            Key::Named(Named::Home) => {
-                self.navigate(navigation::Request {
-                    destination: navigation::Destination::LoadedSlot { page: 0, top: None },
-                    effect: navigation::Effect::Present,
-                    record: false,
-                });
-                Task::none()
-            }
-            Key::Named(Named::End) => {
-                self.navigate(navigation::Request {
-                    destination: navigation::Destination::LoadedSlot {
-                        page: self.viewer.page_count().saturating_sub(1),
-                        top: None,
-                    },
-                    effect: navigation::Effect::Present,
-                    record: false,
-                });
-                Task::none()
-            }
-            _ => Task::none(),
-        }
     }
 
     pub(super) fn presentation_mouse_moved(&mut self) {

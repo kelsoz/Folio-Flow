@@ -69,6 +69,18 @@ icons! {
     Maximize => "maximize",
     Restore => "restore",
     Compress => "file-archive",
+    Annotate => "pen-line",
+    Select => "mouse-pointer-2",
+    Highlight => "highlighter",
+    Freehand => "pencil",
+    Rect => "square",
+    Ellipse => "circle",
+    Line => "line-tool",
+    Arrow => "move-up-right",
+    TextTool => "type",
+    Bubble => "message-circle",
+    Eye => "eye",
+    EyeOff => "eye-off",
 }
 
 /// Device pixels per logical pixel, as `f32` bits. Widgets are not told the

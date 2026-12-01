@@ -13,3 +13,7 @@
 ._*
 Thumbs.db
 desktop.ini
+
+# Serena LSP cache and local runtime files (keep project.yml)
+/.serena/*
+!/.serena/project.yml

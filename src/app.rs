@@ -5,6 +5,7 @@ mod macos_menu;
 pub(crate) mod native_window;
 mod navigation;
 mod presentation;
+mod shortcuts;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,10 @@ use iced::widget::scrollable;
 use iced::window;
 use iced::{Element, Point, Rectangle, Size, Subscription, Task, Vector};
 
+use crate::annotation::geometry::PageTransform;
+use crate::annotation::interaction::{PageHit, PointerMods};
+use crate::annotation::state::make_page_hit;
+use crate::annotation::{AnnotationMessage, AnnotationState, tool::ToolId};
 use crate::engine::{self, DocInfo, Engine, JobKind, Target, print};
 use crate::i18n::Language;
 use crate::motion::{Motion, Tween};
@@ -100,7 +105,14 @@ impl<T> std::fmt::Debug for Once<T> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UndoEntry {
+    PageEdit,
+    Annotation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ViewMode {
+    #[default]
     Reader,
     Organizer,
 }
@@ -164,6 +176,7 @@ pub enum ToolbarControl {
     RotateRight,
     Extract,
     Delete,
+    Annotate,
     Search,
     Print,
     Compress,
@@ -185,6 +198,7 @@ pub enum Message {
     /// Native macOS application menu bar action.
     MenuCommand(macos_menu::MenuCommand),
     Viewer(Interaction),
+    Annotation(AnnotationMessage),
     SetView(ViewMode),
     SetReadingLayout(bool),
     ToggleImmersive,
@@ -556,6 +570,11 @@ pub struct App {
     pub(super) navigation: navigation::History,
     pub organizer: organizer::State,
     pub sidebar: sidebar::State,
+    pub annotation: AnnotationState,
+    undo_timeline: Vec<UndoEntry>,
+    redo_timeline: Vec<UndoEntry>,
+    annotation_consumed_press: bool,
+    annotation_space_held: bool,
     sidebar_resize_origin: Option<Option<f32>>,
     reader_sidebar_open: bool,
     pdf_layout_before_image: Option<(bool, bool)>,
@@ -690,6 +709,11 @@ impl App {
             navigation: navigation::History::default(),
             organizer: organizer::State::default(),
             sidebar: sidebar::State::default(),
+            annotation: AnnotationState::default(),
+            undo_timeline: Vec::new(),
+            redo_timeline: Vec::new(),
+            annotation_consumed_press: false,
+            annotation_space_held: false,
             sidebar_resize_origin: None,
             reader_sidebar_open: true,
             pdf_layout_before_image: None,
@@ -850,7 +874,7 @@ impl App {
         match self.viewer.document() {
             Some(doc) if !doc.title.is_empty() => format!(
                 "{}{} — Folio Flow",
-                if self.edits.dirty() { "● " } else { "" },
+                if self.is_dirty() { "● " } else { "" },
                 doc.title
             ),
             _ => "Folio Flow".into(),
@@ -919,6 +943,219 @@ impl App {
             let view = self.page_view_size_at(self.window_size);
             self.viewer.set_viewport(view);
         }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.edits.can_undo() || self.annotation.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.edits.can_redo() || self.annotation.can_redo()
+    }
+
+    fn record_annotation_undo(&mut self) {
+        self.undo_timeline.push(UndoEntry::Annotation);
+        self.redo_timeline.clear();
+    }
+
+    fn record_page_edit_undo(&mut self) {
+        self.undo_timeline.push(UndoEntry::PageEdit);
+        self.redo_timeline.clear();
+        self.annotation.clear_redo();
+    }
+
+    fn perform_undo(&mut self) {
+        while let Some(entry) = self.undo_timeline.pop() {
+            match entry {
+                UndoEntry::Annotation if self.annotation.can_undo() => {
+                    if self.annotation.undo() {
+                        self.redo_timeline.push(UndoEntry::Annotation);
+                    }
+                    return;
+                }
+                UndoEntry::PageEdit if self.edits.can_undo() => {
+                    self.undo_edit();
+                    self.redo_timeline.push(UndoEntry::PageEdit);
+                    return;
+                }
+                _ => continue,
+            }
+        }
+        if self.annotation.can_undo() {
+            if self.annotation.undo() {
+                self.redo_timeline.push(UndoEntry::Annotation);
+            }
+        } else if self.edits.can_undo() {
+            self.undo_edit();
+            self.redo_timeline.push(UndoEntry::PageEdit);
+        }
+    }
+
+    fn perform_redo(&mut self) {
+        while let Some(entry) = self.redo_timeline.pop() {
+            match entry {
+                UndoEntry::Annotation if self.annotation.can_redo() => {
+                    if self.annotation.redo() {
+                        self.undo_timeline.push(UndoEntry::Annotation);
+                    }
+                    return;
+                }
+                UndoEntry::PageEdit if self.edits.can_redo() => {
+                    self.redo_edit();
+                    self.undo_timeline.push(UndoEntry::PageEdit);
+                    return;
+                }
+                _ => continue,
+            }
+        }
+        if self.annotation.can_redo() {
+            if self.annotation.redo() {
+                self.undo_timeline.push(UndoEntry::Annotation);
+            }
+        } else if self.edits.can_redo() {
+            self.redo_edit();
+            self.undo_timeline.push(UndoEntry::PageEdit);
+        }
+    }
+
+    pub(crate) fn annotation_text_overlay_layout(
+        &self,
+        window: Size,
+    ) -> Option<(Point, Option<Size>, f32)> {
+        let edit = self.annotation.active_text_edit()?;
+        let slot = self.viewer_order.slot_of(edit.source)?;
+        let (page_rect, page_size) = self.viewer.page_geometry(slot)?;
+        let tf = PageTransform::new(page_rect, self.edits.current().rotation_of(edit.source));
+        let insets = if self.immersive {
+            iced::Padding::ZERO
+        } else {
+            self.reader_insets_at(window.width)
+        };
+        let page_pts = Size::new(page_size.width, page_size.height);
+        if let Some((body_rect, _, m)) =
+            crate::annotation::interaction::live_bubble_edit_rect(edit, tf, page_pts)
+        {
+            return Some((
+                Point::new(
+                    insets.left + body_rect.x + m.pad_x,
+                    insets.top + body_rect.y + m.pad_y,
+                ),
+                Some(Size::new(
+                    (body_rect.width - m.pad_x * 2.0).max(m.font_px * 2.0),
+                    (body_rect.height - m.pad_y * 2.0).max(m.row_h),
+                )),
+                m.font_px,
+            ));
+        }
+        let font_px = tf.stroke_px(edit.style.font_size, page_pts).max(6.0);
+        let (local_tl, area_size) = match edit.kind {
+            crate::annotation::model::TextKind::Point => (tf.norm_to_screen(edit.anchor), None),
+            crate::annotation::model::TextKind::Area { end } => {
+                let p0 = tf.norm_to_screen(edit.anchor);
+                let p1 = tf.norm_to_screen(end);
+                let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
+                let sz = Size::new(
+                    (p1.x - p0.x).abs().max(font_px),
+                    (p1.y - p0.y)
+                        .abs()
+                        .max(font_px * edit.style.line_height.max(1.0)),
+                );
+                (tl, Some(sz))
+            }
+        };
+        Some((
+            Point::new(insets.left + local_tl.x, insets.top + local_tl.y),
+            area_size,
+            font_px,
+        ))
+    }
+
+    fn annotation_page_transform(&self, source: u32) -> Option<PageTransform> {
+        let slot = self.viewer_order.slot_of(source)?;
+        let (rect, _) = self.viewer.page_geometry(slot)?;
+        let rotation = self.edits.current().rotation_of(source);
+        Some(PageTransform::new(rect, rotation))
+    }
+
+    fn text_highlight_pages(
+        &self,
+        start: Point,
+        end: Point,
+        granularity: crate::engine::Granularity,
+    ) -> Vec<(u32, Vec<(crate::annotation::geometry::NormPoint, crate::annotation::geometry::NormPoint)>)>
+    {
+        use crate::annotation::geometry::VisPoint;
+        self.viewer
+            .text_highlight_quads(start, end, granularity)
+            .into_iter()
+            .filter_map(|(slot, page_size, rects)| {
+                let (page_rect, _) = self.viewer.page_geometry(slot)?;
+                let source = self.viewer_order.source_at(slot);
+                let rotation = self.edits.current().rotation_of(source);
+                let tf = PageTransform::new(page_rect, rotation);
+                let aspect = tf.aspect();
+                let w = page_size.width.max(1e-4);
+                let h = page_size.height.max(1e-4);
+                let quads = rects
+                    .into_iter()
+                    .map(|r| {
+                        let a = tf.vis_to_norm(VisPoint::new((r.x0 / w) * aspect, r.y0 / h));
+                        let b = tf.vis_to_norm(VisPoint::new((r.x1 / w) * aspect, r.y1 / h));
+                        (a, b)
+                    })
+                    .collect();
+                Some((source, quads))
+            })
+            .collect()
+    }
+
+    fn annotation_page_hit(&self, at: Point) -> Option<PageHit> {
+        if let Some((slot, rect, page_size)) = self.viewer.page_at_screen(at) {
+            let source = self.viewer_order.source_at(slot);
+            let rotation = self.edits.current().rotation_of(source);
+            return Some(make_page_hit(
+                source,
+                rect,
+                rotation,
+                Size::new(page_size.width, page_size.height),
+                at,
+            ));
+        }
+        // Allow grabbing handles and the Point/Area Type widget circle slightly outside paper bounds.
+        if let Some((source, _)) = self.annotation.selected()
+            && let Some(slot) = self.viewer_order.slot_of(source)
+            && let Some((rect, page_size)) = self.viewer.page_geometry(slot)
+        {
+            let needs_wide_pad = self.annotation.selected_annotation().is_some_and(|a| {
+                matches!(
+                    a.shape,
+                    crate::annotation::model::Shape::Text { .. }
+                        | crate::annotation::model::Shape::Bubble { .. }
+                )
+            });
+            let pad = if needs_wide_pad {
+                crate::annotation::interaction::TYPE_WIDGET_OFFSET_PX + 8.0
+            } else {
+                crate::annotation::interaction::HANDLE_HIT_PX + 2.0
+            };
+            let expanded = Rectangle {
+                x: rect.x - pad,
+                y: rect.y - pad,
+                width: rect.width + pad * 2.0,
+                height: rect.height + pad * 2.0,
+            };
+            if expanded.contains(at) {
+                let rotation = self.edits.current().rotation_of(source);
+                return Some(make_page_hit(
+                    source,
+                    rect,
+                    rotation,
+                    Size::new(page_size.width, page_size.height),
+                    at,
+                ));
+            }
+        }
+        None
     }
 
     pub(super) fn cancel_sidebar_resize(&mut self) -> bool {
@@ -1045,10 +1282,26 @@ impl App {
         ui::view(self)
     }
 
+    fn is_dirty(&self) -> bool {
+        self.edits.dirty() || self.annotation.is_dirty()
+    }
+
+    pub(super) fn annotation_export_snapshot(
+        &mut self,
+    ) -> crate::annotation::rasterize::AnnotationExportSnapshot {
+        if self.annotation.commit_text_edit() {
+            self.record_annotation_undo();
+        }
+        self.annotation
+            .export_snapshot(self.viewer_order.as_sources(), |source| {
+                self.edits.current().rotation_of(source)
+            })
+    }
+
     fn save_reading(&mut self) {
         if !self.remember_reading
             || self.reading_suppressed
-            || self.edits.dirty()
+            || self.is_dirty()
             || self.document_busy()
         {
             return;
@@ -1346,7 +1599,7 @@ impl App {
             );
             return Task::none();
         }
-        if self.edits.dirty() {
+        if self.is_dirty() {
             self.show_dialog(dialog::Kind::Leave);
             self.leave_action = Some(action);
             return Task::none();
@@ -1397,6 +1650,12 @@ impl App {
         self.viewer.clear_document();
         self.sidebar.clear_document();
         self.organizer.set_document(0);
+        self.annotation.clear_document();
+        self.undo_timeline.clear();
+        self.redo_timeline.clear();
+        self.annotation_consumed_press = false;
+        self.annotation_space_held = false;
+        self.motion.set_annotation(false);
         if self.view_mode == ViewMode::Organizer {
             self.view_mode = ViewMode::Reader;
             self.sidebar.open = self.reader_sidebar_open;
@@ -1516,6 +1775,7 @@ impl App {
         let selection = self.selected_sources();
         let focus = self.focus_source();
         if self.edits.commit(next) {
+            self.record_page_edit_undo();
             self.start_engine_edit(previous, selection, focus);
         }
     }
@@ -1643,11 +1903,17 @@ impl App {
             self.sidebar.open = false;
             self.sidebar_animating = false;
             self.motion.set_sidebar(false);
+            if self.annotation.suspend_for_organizer() {
+                self.motion.set_annotation(false);
+            }
         } else if mode != self.view_mode {
             self.organizer_animating = false;
             if self.reader_sidebar_open && !self.sidebar.open {
                 self.sidebar.open = true;
                 self.motion.set_sidebar(true);
+            }
+            if self.annotation.restore_from_organizer() {
+                self.motion.set_annotation(true);
             }
         }
 
@@ -1926,9 +2192,9 @@ impl App {
             language: self.language,
             has_document,
             busy: self.document_busy(),
-            dirty: self.edits.dirty(),
-            can_undo: self.edits.can_undo(),
-            can_redo: self.edits.can_redo(),
+            dirty: self.is_dirty(),
+            can_undo: self.can_undo(),
+            can_redo: self.can_redo(),
             can_extract: has_target,
             can_delete: has_target && self.can_delete(),
             can_find_step: self.find.open && self.viewer.match_count() > 0,
@@ -2022,7 +2288,10 @@ impl App {
         if self.presenting()
             && matches!(
                 &message,
-                Message::ToggleImmersive | Message::SetReadingLayout(_) | Message::SetView(_)
+                Message::ToggleImmersive
+                    | Message::SetReadingLayout(_)
+                    | Message::SetView(_)
+                    | Message::Annotation(_)
             )
         {
             return Task::none();
@@ -2133,16 +2402,125 @@ impl App {
                     at,
                     granularity,
                     extend,
-                } => self.viewer.press(at, granularity, extend),
-                Interaction::Dragged { at } => self.viewer.drag(at),
-                Interaction::Released => {}
+                } => {
+                    if !self.presenting() && self.annotation.mode_open {
+                        // VectorCraft `text.rs`: clicking outside while inline text editing is
+                        // active commits and exits edit mode without immediately creating another
+                        // text box or triggering a PDF link on that same click.
+                        if self.annotation.is_text_editing() {
+                            if self.annotation.commit_text_edit() {
+                                self.record_annotation_undo();
+                            }
+                            self.annotation_consumed_press = true;
+                            return iced::widget::operation::focus(iced::widget::Id::new("document"));
+                        }
+
+                        if self.annotation.active_tool == ToolId::Highlight {
+                            if self.viewer.page_at_screen(at).is_some() {
+                                let initial = self.text_highlight_pages(at, at, granularity);
+                                self.annotation
+                                    .begin_text_highlight(at, granularity, initial);
+                                self.annotation_consumed_press = true;
+                                self.viewer.clear_selection();
+                            } else {
+                                self.annotation_consumed_press = false;
+                                self.annotation.clear_selection();
+                            }
+                        } else if let Some(hit) = self.annotation_page_hit(at) {
+                            let double_click = granularity == crate::engine::Granularity::Word;
+                            let outcome = self.annotation.pointer_down(hit, double_click);
+                            if outcome.recorded_edit {
+                                self.record_annotation_undo();
+                            }
+                            if outcome.consumed {
+                                self.annotation_consumed_press = true;
+                                self.viewer.clear_selection();
+                                if outcome.focus_text_input {
+                                    return iced::widget::operation::focus(
+                                        AnnotationState::TEXT_FIELD,
+                                    );
+                                }
+                            } else {
+                                self.annotation_consumed_press = false;
+                                self.annotation.clear_selection();
+                                self.viewer.press(at, granularity, extend);
+                            }
+                        } else {
+                            self.annotation_consumed_press = false;
+                            self.annotation.clear_selection();
+                            self.viewer.press(at, granularity, extend);
+                        }
+                    } else {
+                        self.annotation_consumed_press = false;
+                        self.viewer.press(at, granularity, extend);
+                    }
+                }
+                Interaction::Dragged { at } => {
+                    if let Some((start, granularity)) = self.annotation.text_highlight_drag() {
+                        let pages = self.text_highlight_pages(start, at, granularity);
+                        self.annotation.update_text_highlight(pages);
+                    } else if self.annotation.is_dragging() {
+                        if let Some(source) = self.annotation.dragging_source()
+                            && let Some(tf) = self.annotation_page_transform(source)
+                        {
+                            let mods = PointerMods {
+                                shift: self.modifiers.shift(),
+                                alt: self.modifiers.alt(),
+                                space: self.annotation_space_held,
+                            };
+                            self.annotation
+                                .pointer_drag(tf.screen_to_vis(at), tf, mods);
+                        }
+                    } else {
+                        self.viewer.drag(at);
+                    }
+                }
+                Interaction::Released => {
+                    if self.annotation.is_dragging() {
+                        let outcome = self.annotation.pointer_up();
+                        self.annotation_space_held = false;
+                        if outcome.recorded_edit {
+                            self.record_annotation_undo();
+                        }
+                        if outcome.focus_text_input {
+                            return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
+                        }
+                    }
+                }
                 Interaction::Clicked { at } => {
-                    if let Some(target) = self.viewer.link_at(at).map(|link| link.target.clone()) {
+                    if self.annotation_consumed_press {
+                        self.annotation_consumed_press = false;
+                    } else if let Some(target) =
+                        self.viewer.link_at(at).map(|link| link.target.clone())
+                    {
                         self.follow(target);
                     }
                 }
                 Interaction::ScrolledTo { fraction } => self.viewer.scroll_to_fraction(fraction),
             },
+            Message::Annotation(annotation_message) => {
+                if matches!(annotation_message, AnnotationMessage::ToggleMode)
+                    && (self.view_mode != ViewMode::Reader || self.viewer.document().is_none())
+                {
+                    return Task::none();
+                }
+                let effect = self.annotation.update(annotation_message);
+                if effect.recorded_edit {
+                    self.record_annotation_undo();
+                }
+                if effect.mode_changed {
+                    if !self.annotation.mode_open {
+                        self.annotation_space_held = false;
+                    }
+                    self.motion.set_annotation(self.annotation.mode_open);
+                }
+                if effect.focus_text_input {
+                    return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
+                }
+                if effect.focus_document {
+                    return iced::widget::operation::focus(iced::widget::Id::new("document"));
+                }
+            }
             Message::ToggleImmersive => {
                 if self.dialog.is_none() {
                     self.cancel_sidebar_resize();
@@ -2462,8 +2840,8 @@ impl App {
                 };
                 self.viewer.set_fit(fit);
             }
-            Message::Undo => self.undo_edit(),
-            Message::Redo => self.redo_edit(),
+            Message::Undo => self.perform_undo(),
+            Message::Redo => self.perform_redo(),
             Message::Rotate(quarter_turns) => {
                 let targets = self.target_slots();
                 if targets.is_empty() {
@@ -2558,7 +2936,10 @@ impl App {
                         expires: None,
                         progress: Some(0.0),
                     });
-                    let request = self.engine.extract(path.clone(), pages);
+                    let annotations = self.annotation_export_snapshot();
+                    let request =
+                        self.engine
+                            .extract_with_annotations(path.clone(), pages, Some(annotations));
                     self.pending_job = Some(PendingJob {
                         request,
                         doc,
@@ -2580,14 +2961,17 @@ impl App {
                 if self.document_busy() || self.opening.is_some() {
                     return Task::none();
                 }
+                if self.annotation.commit_text_edit() {
+                    self.record_annotation_undo();
+                }
                 if crate::formats::is_image(&doc.path) {
-                    return if self.edits.dirty() {
+                    return if self.is_dirty() {
                         self.handle(Message::SaveAs)
                     } else {
                         Task::none()
                     };
                 }
-                if !self.edits.dirty() {
+                if !self.is_dirty() {
                     self.notify(
                         self.language.pick("没有未保存的更改", "No unsaved changes"),
                         Tone::Info,
@@ -2601,7 +2985,10 @@ impl App {
                     expires: None,
                     progress: None,
                 });
-                let request = self.engine.save(doc.path.clone());
+                let annotations = self.annotation_export_snapshot();
+                let request = self
+                    .engine
+                    .save_with_annotations(doc.path.clone(), Some(annotations));
                 self.pending_job = Some(PendingJob {
                     request,
                     doc: doc.id,
@@ -2683,7 +3070,10 @@ impl App {
                         expires: None,
                         progress: None,
                     });
-                    let request = self.engine.save(path.clone());
+                    let annotations = self.annotation_export_snapshot();
+                    let request = self
+                        .engine
+                        .save_with_annotations(path.clone(), Some(annotations));
                     self.pending_job = Some(PendingJob {
                         request,
                         doc,
@@ -2704,7 +3094,7 @@ impl App {
                         return self.finish_leave(action);
                     }
                     LeaveChoice::Save => {
-                        if !self.edits.dirty() {
+                        if !self.is_dirty() {
                             let action = self.leave_action.take().unwrap();
                             return self.finish_leave(action);
                         }
@@ -2862,7 +3252,10 @@ impl App {
                         expires: None,
                         progress: Some(0.0),
                     });
-                    let request = self.engine.print(target);
+                    let annotations = self.annotation_export_snapshot();
+                    let request = self
+                        .engine
+                        .print_with_annotations(target, Some(annotations));
                     self.pending_print = Some((request, doc));
                 }
                 Some(Err(error))
@@ -2967,6 +3360,22 @@ impl App {
                     return Task::none();
                 } else if self.find.open {
                     return self.close_find();
+                } else if self.annotation.is_text_editing() {
+                    if self.annotation.commit_text_edit() {
+                        self.record_annotation_undo();
+                    }
+                    return iced::widget::operation::focus(iced::widget::Id::new("document"));
+                } else if self.annotation.cancel_drag() {
+                    self.annotation_space_held = false;
+                    return Task::none();
+                } else if self.annotation.selected().is_some() {
+                    self.annotation.clear_selection();
+                    return Task::none();
+                } else if self.annotation.mode_open && self.annotation.active_tool != ToolId::Select
+                {
+                    self.annotation
+                        .update(AnnotationMessage::SelectTool(ToolId::Select));
+                    return Task::none();
                 }
 
                 match self.view_mode {
@@ -2977,10 +3386,14 @@ impl App {
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 return self.key_pressed(key, modifiers);
             }
+            Message::Key(keyboard::Event::KeyReleased { key, .. }) => {
+                if matches!(key.as_ref(), Key::Named(Named::Space)) {
+                    self.annotation_space_held = false;
+                }
+            }
             Message::Key(keyboard::Event::ModifiersChanged(modifiers)) => {
                 self.modifiers = modifiers;
             }
-            Message::Key(_) => {}
             Message::FileHovered(path) => {
                 if self.document_busy() || self.opening.is_some() || self.dialog.is_some() {
                     return Task::none();
@@ -3166,6 +3579,10 @@ impl App {
                 }
                 trace::mark("opened received");
                 self.opening = None;
+                self.annotation.clear_document();
+                self.annotation_consumed_press = false;
+                self.annotation_space_held = false;
+                self.motion.set_annotation(false);
                 let doc = info;
 
                 if self.remember_reading
@@ -3288,6 +3705,7 @@ impl App {
                 self.edits.commit(next);
                 pending.focus = Some(first_source);
                 pending.selection = (first_source..first_source + count).collect();
+                self.record_page_edit_undo();
                 self.external_drop = file_drop::State {
                     settling_doc: Some(info.id),
                     ..file_drop::State::default()
@@ -3322,6 +3740,11 @@ impl App {
                 self.edits.restore(pending.previous);
                 self.order = self.edits.current().order.clone();
                 self.notify(self.language.cannot_edit(&error), Tone::Error);
+            }
+            engine::Event::AnnotationsLoaded { doc, loaded } => {
+                if Some(doc) == current {
+                    self.annotation.load_document_annotations(loaded);
+                }
             }
             engine::Event::OpenFailed {
                 request,
@@ -3687,6 +4110,12 @@ impl App {
         self.record_recent(info.path.clone());
         self.sync_instance_documents();
         self.sidebar.update_document(&info);
+        let saved_sources = self.viewer_order.as_sources().to_vec();
+        self.annotation.remap_after_save(&saved_sources, |source| {
+            self.edits.current().rotation_of(source)
+        });
+        self.undo_timeline.clear();
+        self.redo_timeline.clear();
         self.navigation.remap_after_save(&self.viewer_order);
         self.order.reset(self.viewer.page_count());
         self.edits.reset(self.viewer.page_count());
@@ -3753,173 +4182,160 @@ impl App {
         Task::none()
     }
 
+    #[cfg(test)]
     fn document_shortcut(&self, key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
-        if !modifiers.command() {
-            return None;
-        }
-        #[cfg(target_os = "macos")]
-        if modifiers.control() {
-            // Do not hijack macOS system shortcuts such as Ctrl+Cmd+F (native full screen).
-            return None;
-        }
-
-        match key.as_ref() {
-            Key::Character("o") => Some(Message::OpenDialog),
-            Key::Character("p") => Some(Message::Print),
-            Key::Character("e") => Some(Message::Export),
-            Key::Character("b") => Some(Message::ToggleSidebar),
-            Key::Character("f") => Some(Message::Find),
-            Key::Character("s") if modifiers.shift() => Some(Message::SaveAs),
-            Key::Character("s") => Some(Message::Save),
-            Key::Character("z") if modifiers.shift() => Some(Message::Redo),
-            Key::Character("z") => Some(Message::Undo),
-            Key::Character("y") => Some(Message::Redo),
-            Key::Character("r") if modifiers.shift() => Some(Message::Rotate(-1)),
-            Key::Character("r") => Some(Message::Rotate(1)),
+        use shortcuts::ShortcutAction;
+        match shortcuts::resolve_document_shortcut(key, modifiers)? {
+            ShortcutAction::OpenDialog => Some(Message::OpenDialog),
+            ShortcutAction::Print => Some(Message::Print),
+            ShortcutAction::Export => Some(Message::Export),
+            ShortcutAction::ToggleSidebar => Some(Message::ToggleSidebar),
+            ShortcutAction::Find => Some(Message::Find),
+            ShortcutAction::SaveAs => Some(Message::SaveAs),
+            ShortcutAction::Save => Some(Message::Save),
+            ShortcutAction::Redo => Some(Message::Redo),
+            ShortcutAction::Undo => Some(Message::Undo),
+            ShortcutAction::Rotate(turns) => Some(Message::Rotate(turns)),
             _ => None,
         }
     }
 
+    fn shortcut_context(&self) -> shortcuts::ShortcutContext {
+        shortcuts::ShortcutContext {
+            dialog_open: self.dialog.is_some(),
+            presenting: self.presenting(),
+            find_open: self.find.open,
+            view_mode: self.view_mode,
+            annotation_mode: self.annotation.mode_open,
+            annotation_selected: self.annotation.selected().is_some(),
+            annotation_text_editing: self.annotation.is_text_editing(),
+        }
+    }
+
     fn key_pressed(&mut self, key: Key, modifiers: keyboard::Modifiers) -> Task<Message> {
-        if self.dialog.is_some() {
-            return if key == Key::Named(Named::Escape) {
-                self.handle(Message::DialogClose)
-            } else {
-                Task::none()
-            };
-        }
-        if self.presenting() {
-            return self.presentation_key_pressed(key, modifiers);
-        }
-        if let Some(message) = self.document_shortcut(&key, modifiers) {
-            return self.handle(message);
-        }
+        use shortcuts::ShortcutAction;
 
-        match key.as_ref() {
-            Key::Named(Named::F5) if modifiers.shift() => return self.start_presentation(true),
-            Key::Named(Named::F5) => return self.start_presentation(false),
-            _ => {}
-        }
+        let Some(action) = shortcuts::resolve(self.shortcut_context(), &key, modifiers) else {
+            return Task::none();
+        };
 
-        if self.view_mode == ViewMode::Organizer {
-            return self.organizer_key_pressed(key, modifiers);
-        }
-
-        let command = modifiers.command();
-        let step = step_match(&modifiers);
-
-        match key.as_ref() {
-            Key::Character("g") if command && self.find.open => {
+        match action {
+            ShortcutAction::CloseDialog => return self.handle(Message::DialogClose),
+            ShortcutAction::PresentationStep(direction) => {
+                return self.presentation_step(direction);
+            }
+            ShortcutAction::PresentationEdge { end } => {
+                let page = if end {
+                    self.viewer.page_count().saturating_sub(1)
+                } else {
+                    0
+                };
+                self.navigate(navigation::Request {
+                    destination: navigation::Destination::LoadedSlot { page, top: None },
+                    effect: navigation::Effect::Present,
+                    record: false,
+                });
+            }
+            ShortcutAction::OpenDialog => return self.handle(Message::OpenDialog),
+            ShortcutAction::Print => return self.handle(Message::Print),
+            ShortcutAction::Export => return self.handle(Message::Export),
+            ShortcutAction::ToggleSidebar => return self.handle(Message::ToggleSidebar),
+            ShortcutAction::Find => return self.handle(Message::Find),
+            ShortcutAction::Save => return self.handle(Message::Save),
+            ShortcutAction::SaveAs => return self.handle(Message::SaveAs),
+            ShortcutAction::Undo => return self.handle(Message::Undo),
+            ShortcutAction::Redo => return self.handle(Message::Redo),
+            ShortcutAction::Rotate(turns) => return self.handle(Message::Rotate(turns)),
+            ShortcutAction::StartPresentation { from_current } => {
+                return self.start_presentation(from_current);
+            }
+            ShortcutAction::FindStep {
+                step,
+                switch_to_reader,
+            } => {
+                if switch_to_reader {
+                    self.set_view(ViewMode::Reader);
+                }
                 return self.handle(Message::FindStep(step));
             }
-            Key::Named(Named::F3) if self.find.open => {
-                return self.handle(Message::FindStep(step));
+            ShortcutAction::AnnotationSpaceDown => {
+                self.annotation_space_held = true;
             }
-            Key::Named(Named::F3) => return self.handle(Message::Find),
-            Key::Named(Named::Enter) if self.find.open => {
-                return self.handle(Message::FindStep(step));
+            ShortcutAction::AnnotationSelectTool(tool) => {
+                let effect = self
+                    .annotation
+                    .update(AnnotationMessage::SelectTool(tool));
+                if effect.recorded_edit {
+                    self.record_annotation_undo();
+                }
+                if effect.focus_document {
+                    return iced::widget::operation::focus(iced::widget::Id::new("document"));
+                }
             }
-            Key::Character("c") if command => {
+            ShortcutAction::AnnotationDeleteSelected => {
+                if self.annotation.delete_selected() {
+                    self.record_annotation_undo();
+                }
+            }
+            ShortcutAction::AnnotationNudge { dx_px, dy_px } => {
+                if let Some((source, _)) = self.annotation.selected()
+                    && let Some(tf) = self.annotation_page_transform(source)
+                    && self.annotation.nudge_selected(tf, dx_px, dy_px)
+                {
+                    self.record_annotation_undo();
+                }
+            }
+            ShortcutAction::CopySelection => {
                 if let Some((from, to, granularity)) = self.viewer.selection() {
                     self.engine.copy(from, to, granularity);
                 }
             }
-            Key::Character("a") if command => self.viewer.select_all(),
-            Key::Character("=" | "+") if command => self.viewer.zoom_step(1),
-            Key::Character("-") if command => self.viewer.zoom_step(-1),
-            Key::Character("0") if command => return self.handle(Message::ZoomReset),
-            Key::Character("1") if command => self.viewer.set_fit(Fit::Width),
-            Key::Character("2") if command => self.viewer.set_fit(Fit::Page),
-            Key::Named(Named::ArrowLeft) if modifiers.alt() && !command && !modifiers.shift() => {
-                return self.handle(Message::NavigateBack);
+            ShortcutAction::ReaderSelectAll => self.viewer.select_all(),
+            ShortcutAction::ZoomStep(step) => self.viewer.zoom_step(step),
+            ShortcutAction::ZoomReset => return self.handle(Message::ZoomReset),
+            ShortcutAction::Fit(fit) => self.viewer.set_fit(fit),
+            ShortcutAction::NavigateBack => return self.handle(Message::NavigateBack),
+            ShortcutAction::NavigateForward => return self.handle(Message::NavigateForward),
+            ShortcutAction::StepPage(step) => self.viewer.step_page(step),
+            ShortcutAction::ScrollBy { dx, dy } => self.viewer.scroll_by(dx, dy),
+            ShortcutAction::ScrollViewport(ratio) => self.viewer.scroll_by_viewport(ratio),
+            ShortcutAction::JumpEdge { end } => {
+                self.jump(navigation::Destination::Edge { end });
             }
-            Key::Named(Named::ArrowRight) if modifiers.alt() && !command && !modifiers.shift() => {
-                return self.handle(Message::NavigateForward);
+            ShortcutAction::OrganizerSelectAll => {
+                let count = self.viewer.page_count();
+                self.organizer.select_all(count, &self.order);
             }
-            #[cfg(target_os = "macos")]
-            Key::Character("[") if command && !modifiers.alt() && !modifiers.shift() => {
-                return self.handle(Message::NavigateBack);
-            }
-            #[cfg(target_os = "macos")]
-            Key::Character("]") if command && !modifiers.alt() && !modifiers.shift() => {
-                return self.handle(Message::NavigateForward);
-            }
-            Key::Named(Named::ArrowDown) => self.viewer.step_page(1),
-            Key::Named(Named::ArrowUp) => self.viewer.step_page(-1),
-            Key::Named(Named::ArrowRight) => self.viewer.scroll_by(56.0, 0.0),
-            Key::Named(Named::ArrowLeft) => self.viewer.scroll_by(-56.0, 0.0),
-            Key::Named(Named::PageDown) => self.viewer.scroll_by_viewport(1.0),
-            Key::Named(Named::PageUp) => self.viewer.scroll_by_viewport(-1.0),
-            Key::Named(Named::Space) if modifiers.shift() => self.viewer.scroll_by_viewport(-1.0),
-            Key::Named(Named::Space) => self.viewer.scroll_by_viewport(1.0),
-            Key::Named(Named::Home) => self.jump(navigation::Destination::Edge { end: false }),
-            Key::Named(Named::End) => self.jump(navigation::Destination::Edge { end: true }),
-            _ => {}
-        }
-
-        Task::none()
-    }
-
-    fn organizer_key_pressed(&mut self, key: Key, modifiers: keyboard::Modifiers) -> Task<Message> {
-        let command = modifiers.command();
-        let count = self.viewer.page_count();
-        let columns = self.organizer.columns().max(1) as i32;
-
-        match key.as_ref() {
-            Key::Character("g") if command && self.find.open => {
-                self.set_view(ViewMode::Reader);
-                return self.handle(Message::FindStep(step_match(&modifiers)));
-            }
-            Key::Named(Named::F3) if self.find.open => {
-                self.set_view(ViewMode::Reader);
-                return self.handle(Message::FindStep(step_match(&modifiers)));
-            }
-            Key::Named(Named::F3) => return self.handle(Message::Find),
-            Key::Named(Named::Enter) if self.find.open => {
-                self.set_view(ViewMode::Reader);
-                return self.handle(Message::FindStep(step_match(&modifiers)));
-            }
-            Key::Character("a") if command => self.organizer.select_all(count, &self.order),
-            Key::Character("1") if command => self.set_view(ViewMode::Reader),
-            Key::Character("2") if command => self.set_view(ViewMode::Organizer),
-            Key::Character("=" | "+") if command => {
-                self.organizer.track =
-                    (self.organizer.track + 20.0).clamp(organizer::MIN_TRACK, organizer::MAX_TRACK);
+            ShortcutAction::SetView(mode) => self.set_view(mode),
+            ShortcutAction::OrganizerGridDelta(delta) => {
+                let count = self.viewer.page_count();
+                self.organizer.track = (self.organizer.track + delta)
+                    .clamp(organizer::MIN_TRACK, organizer::MAX_TRACK);
                 self.organizer.clamp(count);
             }
-            Key::Character("-") if command => {
-                self.organizer.track =
-                    (self.organizer.track - 20.0).clamp(organizer::MIN_TRACK, organizer::MAX_TRACK);
-                self.organizer.clamp(count);
-            }
-            Key::Character("0") if command => {
+            ShortcutAction::OrganizerGridReset => {
+                let count = self.viewer.page_count();
                 self.organizer.track = organizer::DEFAULT_TRACK;
                 self.organizer.clamp(count);
             }
-            Key::Named(Named::Delete) => return self.handle(Message::DeletePages),
-            Key::Named(Named::ArrowDown) => self.organizer.move_by(columns, count, &self.order),
-            Key::Named(Named::ArrowUp) => self.organizer.move_by(-columns, count, &self.order),
-            Key::Named(Named::ArrowRight) => self.organizer.move_by(1, count, &self.order),
-            Key::Named(Named::ArrowLeft) => self.organizer.move_by(-1, count, &self.order),
-            Key::Named(Named::PageDown) => {
+            ShortcutAction::DeletePages => return self.handle(Message::DeletePages),
+            ShortcutAction::OrganizerMove { cols, rows } => {
+                let count = self.viewer.page_count();
+                let columns = self.organizer.columns().max(1) as i32;
                 self.organizer
-                    .scroll_by(self.organizer.size.height * 0.9, count);
+                    .move_by(cols + rows * columns, count, &self.order);
             }
-            Key::Named(Named::PageUp) => {
+            ShortcutAction::OrganizerScrollViewport(ratio) => {
+                let count = self.viewer.page_count();
                 self.organizer
-                    .scroll_by(-self.organizer.size.height * 0.9, count);
+                    .scroll_by(self.organizer.size.height * ratio, count);
             }
-            Key::Named(Named::Space) if modifiers.shift() => {
-                self.organizer
-                    .scroll_by(-self.organizer.size.height * 0.9, count);
+            ShortcutAction::OrganizerEdge { end } => {
+                let count = self.viewer.page_count();
+                let delta = if end { count as i32 } else { -(count as i32) };
+                self.organizer.move_by(delta, count, &self.order);
             }
-            Key::Named(Named::Space) => {
-                self.organizer
-                    .scroll_by(self.organizer.size.height * 0.9, count);
-            }
-            Key::Named(Named::Home) => self.organizer.move_by(-(count as i32), count, &self.order),
-            Key::Named(Named::End) => self.organizer.move_by(count as i32, count, &self.order),
-            Key::Named(Named::Enter) => {
+            ShortcutAction::OrganizerOpenFocused => {
                 if let Some(source) = self.organizer.focused()
                     && self.viewer_slot(source).is_some()
                 {
@@ -3931,7 +4347,6 @@ impl App {
                     });
                 }
             }
-            _ => {}
         }
 
         Task::none()

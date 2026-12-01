@@ -1,0 +1,650 @@
+//! Core annotation data types, decoupled from UI theme colors.
+
+use iced::Size;
+use iced::advanced::graphics::text::Paragraph;
+use iced::advanced::text::{self as iced_text, Paragraph as _};
+use serde::{Deserialize, Serialize};
+
+use super::bbox::ScaleTransform;
+use super::bubble::{BubbleTail, layout_bubble};
+pub use super::color::{PRESET_COLORS, rgba_with_opacity};
+use super::geometry::{NormPoint, PageTransform, VisPoint, VisRect, rotate_norm};
+use super::tool::ToolId;
+
+/// Stable page identifier (maps to `PageOrder` source IDs, independent of display slot).
+pub type PageSourceId = u32;
+
+/// Unique identifier for an annotation instance within the document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AnnotationId(pub u64);
+
+/// Default line spacing multiplier inside a text paragraph (`1.5` = 150%).
+pub const DEFAULT_TEXT_LINE_HEIGHT: f32 = 1.5;
+/// Default paragraph spacing multiplier across hard line breaks (`2.5` = 250%).
+pub const DEFAULT_TEXT_PARAGRAPH_SPACING: f32 = 2.5;
+
+fn default_text_line_height() -> f32 {
+    DEFAULT_TEXT_LINE_HEIGHT
+}
+
+fn default_text_paragraph_spacing() -> f32 {
+    DEFAULT_TEXT_PARAGRAPH_SPACING
+}
+
+/// Visual styling properties shared by annotation tools and created shapes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AnnotationStyle {
+    /// Primary stroke / ink / text color (RGB + alpha=1; effective opacity is stored separately).
+    pub color: [f32; 4],
+    /// Logical stroke or brush width (in logical px at 100% zoom).
+    pub stroke_width: f32,
+    /// Effective opacity (`0.1..=1.0`).
+    pub opacity: f32,
+    /// Whether closed shapes (rect / ellipse) render an interior fill.
+    pub fill_enabled: bool,
+    /// Fill color for closed shapes.
+    pub fill_color: [f32; 4],
+    /// Font size (in logical pt) for text annotations.
+    pub font_size: f32,
+    /// Line spacing multiplier inside a paragraph (`1.5` = 150%).
+    #[serde(default = "default_text_line_height")]
+    pub line_height: f32,
+    /// Paragraph spacing multiplier across hard line breaks (`2.5` = 250%).
+    #[serde(default = "default_text_paragraph_spacing")]
+    pub paragraph_spacing: f32,
+    /// Corner radius (logical px at 100% zoom) for `Shape::Rect` (`0.0` = sharp corners).
+    #[serde(default)]
+    pub corner_radius: f32,
+}
+
+impl AnnotationStyle {
+    pub fn default_shape() -> Self {
+        Self {
+            color: PRESET_COLORS[4], // Vermilion Red (#F44336)
+            stroke_width: 2.5,
+            opacity: 1.0,
+            fill_enabled: false,
+            fill_color: PRESET_COLORS[5], // Folio Gold (#FFC400)
+            font_size: 16.0,
+            line_height: DEFAULT_TEXT_LINE_HEIGHT,
+            paragraph_spacing: DEFAULT_TEXT_PARAGRAPH_SPACING,
+            corner_radius: 0.0,
+        }
+    }
+
+    pub fn default_highlight() -> Self {
+        Self {
+            color: PRESET_COLORS[5], // Folio Gold (#FFC400)
+            stroke_width: 18.0,
+            opacity: 0.38,
+            fill_enabled: false,
+            fill_color: PRESET_COLORS[5],
+            font_size: 16.0,
+            line_height: DEFAULT_TEXT_LINE_HEIGHT,
+            paragraph_spacing: DEFAULT_TEXT_PARAGRAPH_SPACING,
+            corner_radius: 0.0,
+        }
+    }
+
+    pub fn default_freehand() -> Self {
+        Self {
+            color: PRESET_COLORS[0], // Sky Blue (#03A9F4)
+            stroke_width: 3.0,
+            opacity: 1.0,
+            fill_enabled: false,
+            fill_color: PRESET_COLORS[0],
+            font_size: 16.0,
+            line_height: DEFAULT_TEXT_LINE_HEIGHT,
+            paragraph_spacing: DEFAULT_TEXT_PARAGRAPH_SPACING,
+            corner_radius: 0.0,
+        }
+    }
+
+    pub fn default_text() -> Self {
+        Self {
+            color: PRESET_COLORS[4], // Vermilion Red (#F44336)
+            stroke_width: 1.0,
+            opacity: 1.0,
+            fill_enabled: false,
+            fill_color: PRESET_COLORS[11],
+            font_size: 18.0,
+            line_height: DEFAULT_TEXT_LINE_HEIGHT,
+            paragraph_spacing: DEFAULT_TEXT_PARAGRAPH_SPACING,
+            corner_radius: 0.0,
+        }
+    }
+
+    pub fn default_bubble() -> Self {
+        Self {
+            color: PRESET_COLORS[6], // Folio Obsidian (#202123)
+            stroke_width: 1.0,
+            opacity: 1.0,
+            fill_enabled: false,
+            fill_color: PRESET_COLORS[11], // Folio Paper White (#FFFFFF)
+            font_size: 14.0,
+            line_height: DEFAULT_TEXT_LINE_HEIGHT,
+            paragraph_spacing: DEFAULT_TEXT_PARAGRAPH_SPACING,
+            corner_radius: 0.0,
+        }
+    }
+}
+
+/// Illustrator / VectorCraft text object kind:
+/// - [`TextKind::Point`]: placed by a click; grows freely horizontally & vertically.
+/// - [`TextKind::Area`]: dragged out as a box; wraps text within the frame and
+///   reflows live when its 8 bounding-box handles are resized.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub enum TextKind {
+    #[default]
+    Point,
+    Area {
+        /// Opposite corner of the text frame in unrotated page-normalized space.
+        end: NormPoint,
+    },
+}
+
+/// Geometry of a single vector annotation stored in unrotated page-normalized space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Shape {
+    /// Axis-aligned rectangle defined by two opposite corners (`a`, `b`).
+    Rect { a: NormPoint, b: NormPoint },
+    /// Axis-aligned ellipse inscribed in the box defined by (`a`, `b`).
+    Ellipse { a: NormPoint, b: NormPoint },
+    /// Straight line segment from `start` to `end`.
+    Line { start: NormPoint, end: NormPoint },
+    /// Directional arrow from `start` to `end` (arrowhead at `end`).
+    Arrow { start: NormPoint, end: NormPoint },
+    /// Line-aligned PDF text highlight quads `(a, b)` in unrotated normalized space.
+    Highlight { quads: Vec<(NormPoint, NormPoint)> },
+    /// Smooth freehand pen stroke; second tuple element reserves stylus pressure (`0.5` default).
+    Freehand { points: Vec<(NormPoint, f32)> },
+    /// Point Type or Area Type text annotation anchored at `anchor`.
+    Text {
+        anchor: NormPoint,
+        #[serde(default)]
+        kind: TextKind,
+        content: String,
+    },
+    /// Apple/Linear-style modern speech bubble with concave beak and inline pills.
+    Bubble {
+        /// Top-left corner of the bubble card in unrotated page-normalized space.
+        anchor: NormPoint,
+        /// `Point` = auto-fit capsule/card; `Area { end }` = fixed-width wrapping card.
+        #[serde(default)]
+        kind: TextKind,
+        /// Edge and normalized offset (`0.0..=1.0`) of the concave pointer beak.
+        #[serde(default)]
+        tail: BubbleTail,
+        content: String,
+    },
+}
+
+/// Positioned paragraph slice produced by [`layout_text_paragraphs`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PositionedParagraph<'a> {
+    pub text: &'a str,
+    pub y_offset: f32,
+}
+
+/// Splits `content` into `\n`-delimited paragraphs and lays them out with
+/// `line_height` (default `1.5` = 150%) within wrapped lines and
+/// `paragraph_spacing` (default `2.5` = 250%) baseline-to-baseline across paragraphs.
+pub fn layout_text_paragraphs<'a>(
+    content: &'a str,
+    font_px: f32,
+    max_width: f32,
+    line_height: f32,
+    paragraph_spacing: f32,
+) -> (Vec<PositionedParagraph<'a>>, Size) {
+    let font_px = font_px.max(6.0);
+    let line_h = line_height.max(1.0);
+    let line_px = font_px * line_h;
+    let para_extra = (paragraph_spacing - line_h).max(0.0) * font_px;
+
+    let parts: Vec<&str> = if content.is_empty() {
+        vec![""]
+    } else {
+        content.split('\n').collect()
+    };
+    let last_idx = parts.len().saturating_sub(1);
+    let mut laid_out = Vec::with_capacity(parts.len());
+    let mut y = 0.0_f32;
+    let mut max_w = 0.0_f32;
+
+    for (idx, part) in parts.into_iter().enumerate() {
+        laid_out.push(PositionedParagraph {
+            text: part,
+            y_offset: y,
+        });
+        let para_size = if part.is_empty() {
+            Size::new(0.0, line_px)
+        } else {
+            let paragraph = Paragraph::with_text(iced_text::Text {
+                content: part,
+                bounds: Size::new(max_width.max(font_px), f32::INFINITY),
+                size: font_px.into(),
+                line_height: iced_text::LineHeight::Relative(line_h),
+                font: crate::ui::font(),
+                align_x: iced_text::Alignment::Default,
+                align_y: iced::alignment::Vertical::Top,
+                shaping: iced_text::Shaping::Advanced,
+                wrapping: if max_width.is_finite() {
+                    iced_text::Wrapping::WordOrGlyph
+                } else {
+                    iced_text::Wrapping::None
+                },
+            });
+            let sz = paragraph.min_bounds();
+            Size::new(sz.width, sz.height.max(line_px))
+        };
+        max_w = max_w.max(para_size.width);
+        y += para_size.height;
+        if idx < last_idx {
+            y += para_extra;
+        }
+    }
+
+    (laid_out, Size::new(max_w.max(font_px), y.max(line_px)))
+}
+
+/// Measures rendered text size in logical pixels using the exact platform font,
+/// wrapping, line spacing, and paragraph spacing rules used by `render.rs`.
+pub fn measure_text_px(
+    content: &str,
+    font_px: f32,
+    max_width: f32,
+    line_height: f32,
+    paragraph_spacing: f32,
+) -> Size {
+    layout_text_paragraphs(content, font_px, max_width, line_height, paragraph_spacing).1
+}
+
+/// A single committed or preview annotation on a page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Annotation {
+    pub id: AnnotationId,
+    pub shape: Shape,
+    pub style: AnnotationStyle,
+}
+
+impl Annotation {
+    pub fn tool_id(&self) -> ToolId {
+        match &self.shape {
+            Shape::Rect { .. } => ToolId::Rect,
+            Shape::Ellipse { .. } => ToolId::Ellipse,
+            Shape::Line { .. } => ToolId::Line,
+            Shape::Arrow { .. } => ToolId::Arrow,
+            Shape::Highlight { .. } => ToolId::Highlight,
+            Shape::Freehand { .. } => ToolId::Freehand,
+            Shape::Text { .. } => ToolId::Text,
+            Shape::Bubble { .. } => ToolId::Bubble,
+        }
+    }
+
+    /// Bounding box in visual page space (`[0, aspect] x [0, 1]`).
+    pub fn visual_bounds(&self, tf: PageTransform, page_points: Size) -> VisRect {
+        match &self.shape {
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } => {
+                VisRect::from_points(tf.norm_to_vis(*a), tf.norm_to_vis(*b))
+            }
+            Shape::Line { start, end } | Shape::Arrow { start, end } => {
+                VisRect::from_points(tf.norm_to_vis(*start), tf.norm_to_vis(*end))
+            }
+            Shape::Highlight { quads } => {
+                let mut iter = quads
+                    .iter()
+                    .flat_map(|(a, b)| [tf.norm_to_vis(*a), tf.norm_to_vis(*b)]);
+                let Some(first) = iter.next() else {
+                    return VisRect::default();
+                };
+                let mut r = VisRect::new(first.x, first.y, first.x, first.y);
+                for pt in iter {
+                    r.x0 = r.x0.min(pt.x);
+                    r.y0 = r.y0.min(pt.y);
+                    r.x1 = r.x1.max(pt.x);
+                    r.y1 = r.y1.max(pt.y);
+                }
+                r
+            }
+            Shape::Freehand { points } => {
+                let mut iter = points.iter().map(|(p, _)| tf.norm_to_vis(*p));
+                let Some(first) = iter.next() else {
+                    return VisRect::default();
+                };
+                let mut r = VisRect::new(first.x, first.y, first.x, first.y);
+                for pt in iter {
+                    r.x0 = r.x0.min(pt.x);
+                    r.y0 = r.y0.min(pt.y);
+                    r.x1 = r.x1.max(pt.x);
+                    r.y1 = r.y1.max(pt.y);
+                }
+                r
+            }
+            Shape::Text {
+                anchor,
+                kind,
+                content,
+            } => match *kind {
+                TextKind::Area { end } => {
+                    VisRect::from_points(tf.norm_to_vis(*anchor), tf.norm_to_vis(end))
+                }
+                TextKind::Point => {
+                    let tl = tf.norm_to_vis(*anchor);
+                    let font_px = tf.stroke_px(self.style.font_size, page_points);
+                    let measured = measure_text_px(
+                        content,
+                        font_px,
+                        f32::INFINITY,
+                        self.style.line_height,
+                        self.style.paragraph_spacing,
+                    );
+                    VisRect::new(
+                        tl.x,
+                        tl.y,
+                        tl.x + tf.px_to_vis(measured.width),
+                        tl.y + tf.px_to_vis(measured.height),
+                    )
+                }
+            },
+            Shape::Bubble {
+                anchor,
+                kind,
+                content,
+                ..
+            } => {
+                let font_px = tf.stroke_px(self.style.font_size, page_points).max(8.0);
+                match *kind {
+                    TextKind::Point => {
+                        let tl = tf.norm_to_vis(*anchor);
+                        let layout = layout_bubble(content, font_px, None, 0.0);
+                        VisRect::new(
+                            tl.x,
+                            tl.y,
+                            tl.x + tf.px_to_vis(layout.body_size.width),
+                            tl.y + tf.px_to_vis(layout.body_size.height),
+                        )
+                    }
+                    TextKind::Area { end } => {
+                        let raw = VisRect::from_points(tf.norm_to_vis(*anchor), tf.norm_to_vis(end));
+                        let w_px = raw.width() * tf.px_per_unit();
+                        let h_px = raw.height() * tf.px_per_unit();
+                        let layout = layout_bubble(content, font_px, Some(w_px), h_px);
+                        VisRect::new(
+                            raw.x0,
+                            raw.y0,
+                            raw.x0 + tf.px_to_vis(layout.body_size.width),
+                            raw.y0 + tf.px_to_vis(layout.body_size.height),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns a translated copy shifted by `(dx, dy)` in visual page space.
+    pub fn translated(&self, tf: PageTransform, dx: f32, dy: f32) -> Self {
+        let shift = |norm: NormPoint| {
+            let v = tf.norm_to_vis(norm);
+            tf.vis_to_norm(VisPoint::new(v.x + dx, v.y + dy))
+        };
+        let shape = match &self.shape {
+            Shape::Rect { a, b } => Shape::Rect {
+                a: shift(*a),
+                b: shift(*b),
+            },
+            Shape::Ellipse { a, b } => Shape::Ellipse {
+                a: shift(*a),
+                b: shift(*b),
+            },
+            Shape::Line { start, end } => Shape::Line {
+                start: shift(*start),
+                end: shift(*end),
+            },
+            Shape::Arrow { start, end } => Shape::Arrow {
+                start: shift(*start),
+                end: shift(*end),
+            },
+            Shape::Highlight { quads } => Shape::Highlight {
+                quads: quads.iter().map(|(a, b)| (shift(*a), shift(*b))).collect(),
+            },
+            Shape::Freehand { points } => Shape::Freehand {
+                points: points.iter().map(|(p, pr)| (shift(*p), *pr)).collect(),
+            },
+            Shape::Text {
+                anchor,
+                kind,
+                content,
+            } => Shape::Text {
+                anchor: shift(*anchor),
+                kind: match *kind {
+                    TextKind::Point => TextKind::Point,
+                    TextKind::Area { end } => TextKind::Area { end: shift(end) },
+                },
+                content: content.clone(),
+            },
+            Shape::Bubble {
+                anchor,
+                kind,
+                tail,
+                content,
+            } => Shape::Bubble {
+                anchor: shift(*anchor),
+                kind: match *kind {
+                    TextKind::Point => TextKind::Point,
+                    TextKind::Area { end } => TextKind::Area { end: shift(end) },
+                },
+                tail: *tail,
+                content: content.clone(),
+            },
+        };
+        Self {
+            id: self.id,
+            shape,
+            style: self.style,
+        }
+    }
+
+    /// Returns a scaled copy transformed by `scale` in visual page space.
+    /// For [`TextKind::Area`], this resizes the text frame so wrapped text
+    /// reflows live without distorting `style.font_size` (exact VectorCraft rule).
+    pub fn scaled(&self, tf: PageTransform, scale: ScaleTransform) -> Self {
+        let map_pt = |norm: NormPoint| tf.vis_to_norm(scale.apply(tf.norm_to_vis(norm)));
+        let shape = match &self.shape {
+            Shape::Rect { a, b } => Shape::Rect {
+                a: map_pt(*a),
+                b: map_pt(*b),
+            },
+            Shape::Ellipse { a, b } => Shape::Ellipse {
+                a: map_pt(*a),
+                b: map_pt(*b),
+            },
+            Shape::Line { start, end } => Shape::Line {
+                start: map_pt(*start),
+                end: map_pt(*end),
+            },
+            Shape::Arrow { start, end } => Shape::Arrow {
+                start: map_pt(*start),
+                end: map_pt(*end),
+            },
+            Shape::Highlight { quads } => Shape::Highlight {
+                quads: quads
+                    .iter()
+                    .map(|(a, b)| (map_pt(*a), map_pt(*b)))
+                    .collect(),
+            },
+            Shape::Freehand { points } => Shape::Freehand {
+                points: points.iter().map(|(p, pr)| (map_pt(*p), *pr)).collect(),
+            },
+            Shape::Text {
+                anchor,
+                kind,
+                content,
+            } => match *kind {
+                TextKind::Point => Shape::Text {
+                    anchor: map_pt(*anchor),
+                    kind: TextKind::Point,
+                    content: content.clone(),
+                },
+                TextKind::Area { end } => {
+                    let p0 = scale.apply(tf.norm_to_vis(*anchor));
+                    let p1 = scale.apply(tf.norm_to_vis(end));
+                    let r = VisRect::from_points(p0, p1);
+                    Shape::Text {
+                        anchor: tf.vis_to_norm(VisPoint::new(r.x0, r.y0)),
+                        kind: TextKind::Area {
+                            end: tf.vis_to_norm(VisPoint::new(r.x1, r.y1)),
+                        },
+                        content: content.clone(),
+                    }
+                }
+            },
+            Shape::Bubble {
+                anchor,
+                kind,
+                tail,
+                content,
+            } => match *kind {
+                TextKind::Point => Shape::Bubble {
+                    anchor: map_pt(*anchor),
+                    kind: TextKind::Point,
+                    tail: *tail,
+                    content: content.clone(),
+                },
+                TextKind::Area { end } => {
+                    let p0 = scale.apply(tf.norm_to_vis(*anchor));
+                    let p1 = scale.apply(tf.norm_to_vis(end));
+                    let r = VisRect::from_points(p0, p1);
+                    Shape::Bubble {
+                        anchor: tf.vis_to_norm(VisPoint::new(r.x0, r.y0)),
+                        kind: TextKind::Area {
+                            end: tf.vis_to_norm(VisPoint::new(r.x1, r.y1)),
+                        },
+                        tail: *tail,
+                        content: content.clone(),
+                    }
+                }
+            },
+        };
+        Self {
+            id: self.id,
+            shape,
+            style: self.style,
+        }
+    }
+
+    /// Returns a copy whose normalized coordinates are baked into a page rotated
+    /// clockwise by `turns` quarter-turns (`0..4`), used when saving or exporting.
+    pub fn rotated(&self, turns: u8) -> Self {
+        let turns = turns % 4;
+        if turns == 0 {
+            return self.clone();
+        }
+        let rot = |p: NormPoint| {
+            let (rx, ry) = rotate_norm(p.x, p.y, turns);
+            NormPoint::new(rx, ry)
+        };
+        let shape = match &self.shape {
+            Shape::Rect { a, b } => Shape::Rect {
+                a: rot(*a),
+                b: rot(*b),
+            },
+            Shape::Ellipse { a, b } => Shape::Ellipse {
+                a: rot(*a),
+                b: rot(*b),
+            },
+            Shape::Line { start, end } => Shape::Line {
+                start: rot(*start),
+                end: rot(*end),
+            },
+            Shape::Arrow { start, end } => Shape::Arrow {
+                start: rot(*start),
+                end: rot(*end),
+            },
+            Shape::Highlight { quads } => Shape::Highlight {
+                quads: quads.iter().map(|(a, b)| (rot(*a), rot(*b))).collect(),
+            },
+            Shape::Freehand { points } => Shape::Freehand {
+                points: points.iter().map(|(p, pr)| (rot(*p), *pr)).collect(),
+            },
+            Shape::Text {
+                anchor,
+                kind,
+                content,
+            } => match *kind {
+                TextKind::Point => Shape::Text {
+                    anchor: rot(*anchor),
+                    kind: TextKind::Point,
+                    content: content.clone(),
+                },
+                TextKind::Area { end } => {
+                    let p0 = rot(*anchor);
+                    let p1 = rot(end);
+                    Shape::Text {
+                        anchor: NormPoint::new(p0.x.min(p1.x), p0.y.min(p1.y)),
+                        kind: TextKind::Area {
+                            end: NormPoint::new(p0.x.max(p1.x), p0.y.max(p1.y)),
+                        },
+                        content: content.clone(),
+                    }
+                }
+            },
+            Shape::Bubble {
+                anchor,
+                kind,
+                tail,
+                content,
+            } => match *kind {
+                TextKind::Point => Shape::Bubble {
+                    anchor: rot(*anchor),
+                    kind: TextKind::Point,
+                    tail: *tail,
+                    content: content.clone(),
+                },
+                TextKind::Area { end } => {
+                    let p0 = rot(*anchor);
+                    let p1 = rot(end);
+                    Shape::Bubble {
+                        anchor: NormPoint::new(p0.x.min(p1.x), p0.y.min(p1.y)),
+                        kind: TextKind::Area {
+                            end: NormPoint::new(p0.x.max(p1.x), p0.y.max(p1.y)),
+                        },
+                        tail: *tail,
+                        content: content.clone(),
+                    }
+                }
+            },
+        };
+        Self {
+            id: self.id,
+            shape,
+            style: self.style,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_text_spacing_uses_150_line_height_and_250_paragraph_spacing() {
+        let style = AnnotationStyle::default_text();
+        assert!((style.line_height - 1.5).abs() < 1e-6);
+        assert!((style.paragraph_spacing - 2.5).abs() < 1e-6);
+
+        let font_px = 20.0;
+        let (paras, total) = layout_text_paragraphs(
+            "第一段\n第二段",
+            font_px,
+            f32::INFINITY,
+            style.line_height,
+            style.paragraph_spacing,
+        );
+        assert_eq!(paras.len(), 2);
+        assert!((paras[0].y_offset - 0.0).abs() < 0.01);
+        // 250% baseline-to-baseline across paragraphs (20 * 2.5 = 50px).
+        assert!((paras[1].y_offset - font_px * 2.5).abs() < 0.5);
+        // Total height: para 1 (30px) + extra gap (20px) + para 2 (30px) = 80px.
+        assert!((total.height - font_px * 4.0).abs() < 0.5);
+    }
+}

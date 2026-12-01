@@ -101,16 +101,19 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
                     .map(|doc| (doc, None))
                     .map_err(|e| describe_open_error(&e))
             };
-            opened.map(|(document, baseline)| {
+            opened.map(|(mut document, baseline)| {
+                let loaded_annotations =
+                    crate::annotation::pdf_sync::extract_and_strip_annotations(&mut document);
                 (
                     Arc::new(describe(&document, next_document_id(), &path)),
                     document,
                     baseline,
+                    loaded_annotations,
                 )
             })
         };
 
-        let (info, document, source_baseline) = match opened {
+        let (info, document, source_baseline, loaded_annotations) = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 emit(Event::OpenFailed {
@@ -181,10 +184,17 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
             job: None,
         });
 
+        let opened_info = session.as_ref().expect("session installed").info.clone();
         emit(Event::Opened {
             request,
-            info: session.as_ref().expect("session installed").info.clone(),
+            info: opened_info.clone(),
         });
+        if !loaded_annotations.pages.is_empty() || !loaded_annotations.visible {
+            emit(Event::AnnotationsLoaded {
+                doc: opened_info.id,
+                loaded: loaded_annotations,
+            });
+        }
 
         let exit = session.as_mut().expect("session installed").serve();
 
@@ -405,6 +415,7 @@ enum Active<'p> {
         pages: Vec<u32>,
         done: usize,
         output: raster::Output<'p>,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
     },
     Estimate {
         request: u64,
@@ -428,6 +439,7 @@ enum Active<'p> {
     Save {
         request: u64,
         dest: PathBuf,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
     },
     Extract {
         request: u64,
@@ -438,6 +450,7 @@ enum Active<'p> {
     Compact {
         request: u64,
         dest: PathBuf,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
     },
 }
 
@@ -641,9 +654,12 @@ impl<'p> Session<'_, 'p> {
         } else {
             self.pdfium.load_pdf_from_file(&self.info.path, None)
         };
-        if let Ok(fresh) = fresh
+        if let Ok(mut fresh) = fresh
             && fresh.pages().len() as usize == self.info.pages.len()
         {
+            if !self.modified {
+                let _ = crate::annotation::pdf_sync::extract_and_strip_annotations(&mut fresh);
+            }
             self.pages.clear();
             self.document = fresh;
         }
@@ -862,7 +878,7 @@ impl<'p> Session<'_, 'p> {
             return Err(error);
         }
 
-        self.document = self
+        let mut reopened = self
             .pdfium
             .load_pdf_from_file(dest, None)
             .or_else(|_| self.pdfium.load_pdf_from_byte_vec(recovery, None))
@@ -870,11 +886,37 @@ impl<'p> Session<'_, 'p> {
                 crate::i18n::Language::Zh => format!("无法重新打开保存后的 PDF：{error}"),
                 crate::i18n::Language::En => format!("Could not reopen saved PDF: {error}"),
             })?;
+        let _ = crate::annotation::pdf_sync::extract_and_strip_annotations(&mut reopened);
+        self.document = reopened;
         self.reset_document_state(self.info.pages.len());
         Ok(())
     }
 
-    fn save_current(&mut self, dest: PathBuf) -> Result<Arc<DocInfo>, String> {
+    fn document_with_annotations(
+        &self,
+        annotations: Option<&crate::annotation::rasterize::AnnotationExportSnapshot>,
+    ) -> Result<Option<PdfDocument<'p>>, String> {
+        let Some(snapshot) = annotations.filter(|s| s.has_any_annotations()) else {
+            return Ok(None);
+        };
+        let bytes = self.document.save_to_bytes().map_err(|e| e.to_string())?;
+        let mut copy = self
+            .pdfium
+            .load_pdf_from_byte_vec(bytes, None)
+            .map_err(|e| e.to_string())?;
+        crate::annotation::pdf_sync::apply_annotations_to_document(
+            &mut copy,
+            snapshot,
+            crate::annotation::rasterize::STAMP_DPI,
+        )?;
+        Ok(Some(copy))
+    }
+
+    fn save_current(
+        &mut self,
+        dest: PathBuf,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+    ) -> Result<Arc<DocInfo>, String> {
         if crate::formats::is_image(&self.info.path)
             && (!crate::formats::is_pdf(&dest) || same_file(&dest, &self.info.path))
         {
@@ -884,11 +926,14 @@ impl<'p> Session<'_, 'p> {
             )
             .into());
         }
+        let stamped = self.document_with_annotations(annotations.as_ref())?;
+        let doc_to_save = stamped.as_ref().unwrap_or(&self.document);
         if same_file(&dest, &self.info.path) {
-            let temp = stage_save(&self.document, &dest)?;
+            let temp = stage_save(doc_to_save, &dest)?;
+            drop(stamped);
             self.replace_document(&temp, &dest)?;
         } else {
-            atomic_save(&self.document, &dest)?;
+            atomic_save(doc_to_save, &dest)?;
         }
 
         let info = Arc::new(self.saved_info(&dest));
@@ -1008,6 +1053,7 @@ impl<'p> Session<'_, 'p> {
                 let original = page.rotation().unwrap_or(PdfPageRenderRotation::None);
                 page.set_rotation(rotate(original, *turns));
             }
+            let _ = crate::annotation::pdf_sync::extract_and_strip_annotations(&mut output);
             return Ok(output);
         }
 
@@ -1050,6 +1096,7 @@ impl<'p> Session<'_, 'p> {
             }
         }
 
+        let _ = crate::annotation::pdf_sync::extract_and_strip_annotations(&mut output);
         Ok(output)
     }
 
@@ -1172,6 +1219,7 @@ impl<'p> Session<'_, 'p> {
                 dest,
                 settings,
                 pages,
+                annotations,
             } => {
                 let same_path = same_file(&dest, &self.info.path);
                 if same_path {
@@ -1205,6 +1253,7 @@ impl<'p> Session<'_, 'p> {
                         pages,
                         done: 0,
                         output,
+                        annotations,
                     },
                     Err(error) => {
                         (self.emit)(Event::JobFailed {
@@ -1265,7 +1314,21 @@ impl<'p> Session<'_, 'p> {
                     targets,
                 }
             }
-            Job::Print { request, target } => match if self.modified {
+            Job::Print {
+                request,
+                target,
+                annotations,
+            } => match if annotations
+                .as_ref()
+                .is_some_and(|s| s.has_visible_annotations())
+            {
+                self.document_with_annotations(annotations.as_ref())
+                    .and_then(|stamped| {
+                        let doc = stamped.as_ref().unwrap_or(&self.document);
+                        doc.save_to_bytes().map_err(|e| e.to_string())
+                    })
+                    .and_then(|bytes| print::Session::begin_current(target, &self.info, bytes))
+            } else if self.modified || annotations.is_some() {
                 self.document
                     .save_to_bytes()
                     .map_err(|e| e.to_string())
@@ -1283,12 +1346,29 @@ impl<'p> Session<'_, 'p> {
                     return;
                 }
             },
-            Job::Save { request, dest } => Active::Save { request, dest },
-            Job::Compact { request, dest } => Active::Compact { request, dest },
+            Job::Save {
+                request,
+                dest,
+                annotations,
+            } => Active::Save {
+                request,
+                dest,
+                annotations,
+            },
+            Job::Compact {
+                request,
+                dest,
+                annotations,
+            } => Active::Compact {
+                request,
+                dest,
+                annotations,
+            },
             Job::Extract {
                 request,
                 dest,
                 pages,
+                annotations,
             } => {
                 if same_file(&dest, &self.info.path) {
                     (self.emit)(Event::JobFailed {
@@ -1344,6 +1424,37 @@ impl<'p> Session<'_, 'p> {
                             },
                         });
                         return;
+                    }
+                    if let Some(snapshot) = annotations.filter(|s| s.has_any_annotations()) {
+                        let mut extracted_pages = std::collections::HashMap::new();
+                        for (new_slot, &old_slot) in pages.iter().enumerate() {
+                            if let Some(list) = snapshot.pages.get(&old_slot)
+                                && !list.is_empty()
+                            {
+                                extracted_pages.insert(new_slot as u32, list.clone());
+                            }
+                        }
+                        if !extracted_pages.is_empty() {
+                            let extracted_snapshot =
+                                crate::annotation::rasterize::AnnotationExportSnapshot {
+                                    visible: snapshot.visible,
+                                    pages: extracted_pages,
+                                };
+                            if let Err(error) =
+                                crate::annotation::pdf_sync::apply_annotations_to_document(
+                                    document,
+                                    &extracted_snapshot,
+                                    crate::annotation::rasterize::STAMP_DPI,
+                                )
+                            {
+                                (self.emit)(Event::JobFailed {
+                                    request,
+                                    kind: JobKind::Extract,
+                                    error,
+                                });
+                                return;
+                            }
+                        }
                     }
                 }
 
@@ -1518,6 +1629,7 @@ impl<'p> Session<'_, 'p> {
                 pages,
                 done,
                 mut output,
+                annotations,
             } => (|| {
                 if let Some(&page) = pages.get(done) {
                     let size = self.info.pages[page as usize];
@@ -1527,7 +1639,14 @@ impl<'p> Session<'_, 'p> {
                         .file_stem()
                         .unwrap_or_default()
                         .to_string_lossy();
-                    let image = raster::render(&self.document, page, size, settings)?;
+                    let mut image = raster::render(&self.document, page, size, settings)?;
+                    if let Some(anns) = annotations.as_ref().and_then(|s| s.page_visible(page)) {
+                        crate::annotation::rasterize::composite_annotations_onto_rgb(
+                            &mut image,
+                            anns,
+                            iced::Size::new(size.width, size.height),
+                        );
+                    }
                     output.add(&stem, page, page_count, size, &image, settings)?;
                     let total = pages.len() as u32;
                     (self.emit)(Event::Progress {
@@ -1543,6 +1662,7 @@ impl<'p> Session<'_, 'p> {
                         pages,
                         done: done + 1,
                         output,
+                        annotations,
                     }))
                 } else {
                     match &mut output {
@@ -1687,7 +1807,11 @@ impl<'p> Session<'_, 'p> {
                 }
                 Err(error) => Err(error),
             },
-            Active::Save { request, dest } => match self.save_current(dest.clone()) {
+            Active::Save {
+                request,
+                dest,
+                annotations,
+            } => match self.save_current(dest.clone(), annotations) {
                 Ok(info) => {
                     (self.emit)(Event::Saved {
                         request,
@@ -1698,7 +1822,11 @@ impl<'p> Session<'_, 'p> {
                 }
                 Err(error) => Err(error),
             },
-            Active::Compact { request, dest } => (|| {
+            Active::Compact {
+                request,
+                dest,
+                annotations,
+            } => (|| {
                 if crate::formats::is_image(&self.info.path)
                     && (!crate::formats::is_pdf(&dest) || same_file(&dest, &self.info.path))
                 {
@@ -1709,7 +1837,10 @@ impl<'p> Session<'_, 'p> {
                 let before = fs::metadata(&self.info.path)
                     .map(|meta| meta.len())
                     .unwrap_or(0);
-                let temp = stage_save(&self.document, &dest)?;
+                let stamped = self.document_with_annotations(annotations.as_ref())?;
+                let doc_to_save = stamped.as_ref().unwrap_or(&self.document);
+                let temp = stage_save(doc_to_save, &dest)?;
+                drop(stamped);
                 let after = fs::metadata(&temp).map(|meta| meta.len()).unwrap_or(0);
                 let same_path = same_file(&dest, &self.info.path);
                 let replaced = !same_path || after < before;

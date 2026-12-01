@@ -1,0 +1,18 @@
+//! Modular annotation subsystem for PDFs and images.
+
+pub mod bbox;
+pub mod bubble;
+pub mod color;
+pub mod geometry;
+pub mod history;
+pub mod hit_test;
+pub mod interaction;
+pub mod model;
+pub mod pdf_sync;
+pub mod rasterize;
+pub mod render;
+pub mod state;
+pub mod tool;
+pub mod ui;
+
+pub use state::{AnnotationMessage, AnnotationState};

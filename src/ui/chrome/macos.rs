@@ -112,7 +112,7 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
     };
 
     let actions_capsule = capsule(
-        action_tools(app, false),
+        action_tools(app),
         Length::Shrink,
         capsule_height,
         palette,

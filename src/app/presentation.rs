@@ -96,7 +96,7 @@ impl App {
         {
             self.presentation_fade = Tween::new(1.0);
             self.presentation_fade
-                .retarget(0.0, Duration::from_millis(240));
+                .retarget(0.0, crate::motion::duration::PRESENTATION_ENTER);
             super::native_window::enter_macos_presentation_task()
         }
         #[cfg(not(target_os = "macos"))]
@@ -145,7 +145,7 @@ impl App {
         {
             self.presentation_fade = Tween::new(0.65);
             self.presentation_fade
-                .retarget(0.0, Duration::from_millis(180));
+                .retarget(0.0, crate::motion::duration::PRESENTATION_EXIT);
             super::native_window::exit_macos_presentation_task()
                 .chain(super::maximized_state_task(revision))
         }

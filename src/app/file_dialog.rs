@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::time::Duration;
 
 use iced::Task;
 
@@ -46,7 +45,8 @@ impl App {
             .map(|metadata| metadata.len());
         self.dialog = Some(state);
         self.dialog_motion = Tween::new(0.0);
-        self.dialog_motion.retarget(1.0, Duration::from_millis(200));
+        self.dialog_motion
+            .retarget(1.0, crate::motion::duration::DIALOG_OPEN);
     }
 
     fn estimate_dialog(&mut self) {
@@ -86,7 +86,8 @@ impl App {
             self.leave_after_save = false;
         }
         self.dialog_serial += 1;
-        self.dialog_motion.retarget(0.0, Duration::from_millis(160));
+        self.dialog_motion
+            .retarget(0.0, crate::motion::duration::DIALOG_CLOSE);
     }
 
     fn save_export_prefs(&self) {
@@ -378,7 +379,8 @@ impl App {
             );
             return;
         }
-        self.dialog_motion.retarget(0.0, Duration::from_millis(160));
+        self.dialog_motion
+            .retarget(0.0, crate::motion::duration::DIALOG_CLOSE);
         self.toast = Some(Toast {
             text: self
                 .language

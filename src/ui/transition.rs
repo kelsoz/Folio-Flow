@@ -6,7 +6,7 @@ use iced::advanced::image;
 use iced::widget::canvas::{self, Frame, Geometry};
 use iced::{Color, Element, Fill, Point, Rectangle, Vector, mouse};
 use std::collections::{BTreeSet, HashMap};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub(crate) struct Transition {
     from: HashMap<u32, Rectangle>,
@@ -122,7 +122,7 @@ impl Transition {
             }
         }
         let mut progress = Tween::new(0.0);
-        progress.start(1.0, Duration::from_millis(460));
+        progress.start(1.0, crate::motion::duration::VIEW_TRANSITION);
         Some(Self {
             from,
             images,
@@ -257,6 +257,7 @@ mod tests {
     use super::*;
     use crate::app::Options;
     use crate::engine::{DocInfo, PageSize};
+    use std::time::Duration;
     use std::{path::PathBuf, sync::Arc};
 
     fn app() -> App {

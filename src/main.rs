@@ -91,6 +91,10 @@ fn main() -> iced::Result {
             },
             "--light" => options.light = true,
             "--page" => options.page = args.next().and_then(|value| value.parse().ok()),
+            arg if arg.starts_with("--page=") => {
+                options.page = arg["--page=".len()..].parse().ok();
+            }
+            arg if arg.starts_with("-psn_") => {}
             "--zoom" => {
                 options.zoom = args
                     .next()
@@ -126,6 +130,13 @@ fn main() -> iced::Result {
                     "mac" | "macos" => Some(ui::theme::ChromeStyle::MacOs),
                     _ => None,
                 });
+            }
+            arg if arg.starts_with("--chrome=") => {
+                options.chrome = match &arg["--chrome=".len()..] {
+                    "win" | "windows" => Some(ui::theme::ChromeStyle::Windows),
+                    "mac" | "macos" => Some(ui::theme::ChromeStyle::MacOs),
+                    _ => None,
+                };
             }
             "--demo-tabs" => options.demo_tabs = true,
             "--new-window" => options.new_window = true,

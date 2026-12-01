@@ -6,6 +6,74 @@ pub const SCROLL_OMEGA: f64 = 12.0;
 pub const EDGE_GAIN: f64 = 24.0;
 pub const EDGE_VELOCITY: f64 = 2800.0;
 
+/// Shared UI motion duration tokens organized into 5 semantic rhythm tiers
+/// (micro feedback, snappy dismissal/reorder, standard enter/morph, emphasized
+/// mode/view switches, and dramatic spatial transitions).
+pub mod duration {
+    use std::time::Duration;
+
+    // ── Base rhythm tiers ────────────────────────────────────────────────────
+    /// Tier 1: Micro hover/press feedback.
+    pub const MICRO: Duration = Duration::from_millis(120);
+    /// Tier 2: Snappy collapses, dismissals, and local slot shifts.
+    pub const SNAPPY: Duration = Duration::from_millis(160);
+    /// Tier 3a: Crisp shape morphs and exits.
+    pub const MORPH: Duration = Duration::from_millis(180);
+    /// Tier 3b: Standard element expansion and dialog entry.
+    pub const STANDARD: Duration = Duration::from_millis(200);
+    /// Tier 4: Emphasized mode, view, and page-edit transitions.
+    pub const EMPHASIZED: Duration = Duration::from_millis(240);
+    /// Tier 5: Dramatic long-distance scroll and spatial transitions.
+    pub const DRAMATIC: Duration = Duration::from_millis(420);
+
+    // ── Scenario aliases ─────────────────────────────────────────────────────
+    pub const TOOLBAR_HOVER: Duration = MICRO;
+
+    pub const TAB_CLOSE: Duration = SNAPPY;
+    pub const TAB_REORDER: Duration = SNAPPY;
+    pub const DIALOG_CLOSE: Duration = SNAPPY;
+
+    pub const TAB_DETACH: Duration = MORPH;
+    #[allow(dead_code)]
+    pub const PRESENTATION_EXIT: Duration = MORPH;
+
+    pub const TAB_OPEN: Duration = STANDARD;
+    pub const DIALOG_OPEN: Duration = STANDARD;
+
+    pub const VIEW_SWITCH: Duration = EMPHASIZED;
+    pub const EDIT_DELETE: Duration = EMPHASIZED;
+    #[allow(dead_code)]
+    pub const PRESENTATION_ENTER: Duration = EMPHASIZED;
+    pub const PAGE_STEP: Duration = Duration::from_millis(280);
+
+    pub const EDIT_ROTATE: Duration = Duration::from_millis(360);
+    pub const PAGE_JUMP: Duration = DRAMATIC;
+    pub const VIEW_TRANSITION: Duration = Duration::from_millis(460);
+}
+
+/// Shared spring physics presets (stiffness, damping, settle epsilon) so panel
+/// and thumbnail-reorder spring feel can be tuned from a single place.
+pub mod spring {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Spec {
+        pub stiffness: f32,
+        pub damping: f32,
+        pub epsilon: f32,
+    }
+
+    /// Default critically-damped UI spring (`stiffness = 300`, `damping = 28`).
+    pub const DEFAULT: Spec = Spec {
+        stiffness: 300.0,
+        damping: 28.0,
+        epsilon: 0.002,
+    };
+
+    /// Sidebars, find bar, and annotation toolbar reveal/dismissal springs.
+    pub const PANEL: Spec = DEFAULT;
+    /// Thumbnail/organizer 2D slide reorder springs.
+    pub const SLIDE: Spec = DEFAULT;
+}
+
 #[derive(Debug)]
 pub struct WheelScroll {
     pub target: f64,
@@ -63,13 +131,17 @@ pub struct Spring {
 
 impl Spring {
     pub const fn new(value: f32) -> Self {
+        Self::with_spec(value, spring::DEFAULT)
+    }
+
+    pub const fn with_spec(value: f32, spec: spring::Spec) -> Self {
         Self {
             value,
             velocity: 0.0,
             target: value,
-            stiffness: 300.0,
-            damping: 28.0,
-            epsilon: 0.002,
+            stiffness: spec.stiffness,
+            damping: spec.damping,
+            epsilon: spec.epsilon,
         }
     }
 
@@ -178,8 +250,8 @@ pub struct Slide {
 impl Default for Slide {
     fn default() -> Self {
         Self {
-            x: Spring::new(0.0),
-            y: Spring::new(0.0),
+            x: Spring::with_spec(0.0, spring::SLIDE),
+            y: Spring::with_spec(0.0, spring::SLIDE),
         }
     }
 }
@@ -213,9 +285,9 @@ pub struct Motion {
 impl Default for Motion {
     fn default() -> Self {
         Self {
-            sidebar: Spring::new(1.0),
-            find: Spring::new(0.0),
-            annotation: Spring::new(0.0),
+            sidebar: Spring::with_spec(1.0, spring::PANEL),
+            find: Spring::with_spec(0.0, spring::PANEL),
+            annotation: Spring::with_spec(0.0, spring::PANEL),
             view: Tween::new(1.0),
             last: None,
         }
@@ -236,7 +308,7 @@ impl Motion {
     }
 
     pub fn switch_view(&mut self) {
-        self.view.start(1.0, Duration::from_millis(240));
+        self.view.start(1.0, duration::VIEW_SWITCH);
     }
 
     pub fn advance(&mut self, now: Instant) -> bool {

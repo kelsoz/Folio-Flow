@@ -876,7 +876,7 @@ impl Viewer {
             self.go_to_page(target);
         } else {
             let to = self.scroll_target(target, None);
-            self.start_page_scroll(target, to, std::time::Duration::from_millis(280));
+            self.start_page_scroll(target, to, crate::motion::duration::PAGE_STEP);
         }
     }
 
@@ -936,18 +936,14 @@ impl Viewer {
         }
         let page = page.min(self.page_count() - 1);
         let to = self.scroll_target(page, top);
-        self.start_page_scroll(page, to, std::time::Duration::from_millis(420))
+        self.start_page_scroll(page, to, crate::motion::duration::PAGE_JUMP)
     }
 
     pub fn animate_to_start(&mut self) -> bool {
         if self.page_count() == 0 {
             return false;
         }
-        self.start_page_scroll(
-            0,
-            (self.scroll_x, 0.0),
-            std::time::Duration::from_millis(420),
-        )
+        self.start_page_scroll(0, (self.scroll_x, 0.0), crate::motion::duration::PAGE_JUMP)
     }
 
     pub fn animate_to_end(&mut self) -> bool {
@@ -955,7 +951,7 @@ impl Viewer {
             return false;
         };
         let to = (self.scroll_x, self.max_scroll().1);
-        self.start_page_scroll(last, to, std::time::Duration::from_millis(420))
+        self.start_page_scroll(last, to, crate::motion::duration::PAGE_JUMP)
     }
 
     fn scroll_target(&self, page: u32, top: Option<f32>) -> (f64, f64) {

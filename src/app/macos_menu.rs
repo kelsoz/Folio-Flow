@@ -410,7 +410,8 @@ mod platform {
     }
 
     fn filter_open_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
-        let supported: Vec<PathBuf> = paths
+        let existing: Vec<PathBuf> = paths.into_iter().filter(|path| path.exists()).collect();
+        let supported: Vec<PathBuf> = existing
             .iter()
             .filter(|path| crate::formats::supported(path))
             .cloned()
@@ -418,7 +419,7 @@ mod platform {
         if !supported.is_empty() {
             supported
         } else {
-            paths
+            existing
         }
     }
 

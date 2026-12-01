@@ -93,7 +93,7 @@ jobs:
             exit 1
           fi
           TAG="v${VERSION}-build.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
-          ./scripts/package-macos.sh "$TAG"
+          bash ./scripts/package-macos.sh "$TAG"
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4

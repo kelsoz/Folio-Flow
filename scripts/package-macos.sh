@@ -16,7 +16,7 @@ if [[ -z "$VERSION" ]]; then
     exit 1
 fi
 
-"$ROOT/scripts/fetch-pdfium.sh" macos
+bash "$ROOT/scripts/fetch-pdfium.sh" macos
 
 (
     cd "$ROOT"

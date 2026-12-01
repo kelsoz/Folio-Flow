@@ -2917,9 +2917,7 @@ impl App {
                     WindowAction::Minimize => window::oldest()
                         .and_then(|id| window::minimize::<Message>(id, true))
                         .discard(),
-                    WindowAction::Maximize => window::oldest()
-                        .and_then(window::toggle_maximize::<Message>)
-                        .discard(),
+                    WindowAction::Maximize => native_window::toggle_maximize_task(),
                     WindowAction::Close => self.request_leave(LeaveAction::Close),
                 };
             }

@@ -135,6 +135,24 @@ fn shape_window(window: &dyn window::Window, border_color: u32, canvas_color: u3
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn toggle_maximize_task() -> Task<Message> {
+    if cfg!(test) {
+        return Task::none();
+    }
+    window::oldest().and_then(|id| window::run(id, macos::toggle_zoom_programmatic).discard())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn toggle_maximize_task() -> Task<Message> {
+    if cfg!(test) {
+        return Task::none();
+    }
+    window::oldest()
+        .and_then(window::toggle_maximize::<Message>)
+        .discard()
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn activate_foreground_task() -> Task<Message> {
     if cfg!(test) {
         return Task::none();
@@ -255,6 +273,14 @@ mod macos {
         std::sync::atomic::AtomicBool::new(false);
     static ORIG_CONSTRAIN_IMP: std::sync::atomic::AtomicUsize =
         std::sync::atomic::AtomicUsize::new(0);
+    static ZOOM_HOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static ORIG_ZOOM_IMP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static ORIG_PERFORM_ZOOM_IMP: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    static ORIG_ZOOM_FILL_IMP: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    static ALLOW_PROGRAMMATIC_ZOOM: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
     static PRESENTATION_STATE: Mutex<Option<PresentationRestore>> = Mutex::new(None);
 
     fn is_presenting_borderless() -> bool {
@@ -318,6 +344,140 @@ mod macos {
                 c"{CGRect={CGPoint=dd}{CGSize=dd}}@:{CGRect={CGPoint=dd}{CGSize=dd}}@".as_ptr(),
             );
         }
+    }
+
+    /// Returns `true` when AppKit's current event is a multi-click mouse event
+    /// (`clickCount >= 2`) from the unified titlebar gesture, NOT a button or
+    /// menu item click.
+    unsafe fn is_native_titlebar_double_click(sender: *mut AnyObject) -> bool {
+        if ALLOW_PROGRAMMATIC_ZOOM.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        unsafe {
+            // Never interfere with the green traffic light button or Window menu items.
+            if !sender.is_null() {
+                if let Some(btn_cls) = AnyClass::get(c"NSButton") {
+                    let is_btn: Bool = msg_send![sender, isKindOfClass: btn_cls];
+                    if is_btn.as_bool() {
+                        return false;
+                    }
+                }
+                if let Some(item_cls) = AnyClass::get(c"NSMenuItem") {
+                    let is_item: Bool = msg_send![sender, isKindOfClass: item_cls];
+                    if is_item.as_bool() {
+                        return false;
+                    }
+                }
+            }
+            let Some(ns_app) = shared_ns_app() else {
+                return false;
+            };
+            let event: *mut AnyObject = msg_send![ns_app, currentEvent];
+            if event.is_null() {
+                return false;
+            }
+            // NSEventTypeLeftMouseDown = 1, NSEventTypeLeftMouseUp = 2
+            let event_type: usize = msg_send![event, type];
+            if event_type != 1 && event_type != 2 {
+                return false;
+            }
+            let click_count: isize = msg_send![event, clickCount];
+            click_count >= 2
+        }
+    }
+
+    extern "C" fn guarded_zoom(this: *mut AnyObject, cmd: Sel, sender: *mut AnyObject) {
+        if unsafe { is_native_titlebar_double_click(sender) } {
+            return;
+        }
+        let orig = ORIG_ZOOM_IMP.load(std::sync::atomic::Ordering::Acquire);
+        if orig != 0 {
+            let f: extern "C" fn(*mut AnyObject, Sel, *mut AnyObject) =
+                unsafe { std::mem::transmute(orig) };
+            f(this, cmd, sender);
+        }
+    }
+
+    extern "C" fn guarded_perform_zoom(this: *mut AnyObject, cmd: Sel, sender: *mut AnyObject) {
+        if unsafe { is_native_titlebar_double_click(sender) } {
+            return;
+        }
+        let orig = ORIG_PERFORM_ZOOM_IMP.load(std::sync::atomic::Ordering::Acquire);
+        if orig != 0 {
+            let f: extern "C" fn(*mut AnyObject, Sel, *mut AnyObject) =
+                unsafe { std::mem::transmute(orig) };
+            f(this, cmd, sender);
+        }
+    }
+
+    extern "C" fn guarded_zoom_fill(this: *mut AnyObject, cmd: Sel, sender: *mut AnyObject) {
+        if unsafe { is_native_titlebar_double_click(sender) } {
+            return;
+        }
+        let orig = ORIG_ZOOM_FILL_IMP.load(std::sync::atomic::Ordering::Acquire);
+        if orig != 0 {
+            let f: extern "C" fn(*mut AnyObject, Sel, *mut AnyObject) =
+                unsafe { std::mem::transmute(orig) };
+            f(this, cmd, sender);
+        }
+    }
+
+    /// Suppresses AppKit's blind native titlebar double-click zoom on the empty
+    /// unified `NSToolbar` so rapid clicks on iced toolbar buttons (e.g. Rotate)
+    /// never accidentally maximize/restore the window. Blank titlebar double-click
+    /// continues to work cleanly via `WindowDragArea` -> `toggle_zoom_programmatic`.
+    unsafe fn ensure_zoom_hook(ns_window: *mut AnyObject) {
+        if ZOOM_HOOKED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        unsafe {
+            let cls = objc2::ffi::object_getClass(ns_window) as *mut AnyClass;
+            if cls.is_null() {
+                return;
+            }
+            let super_cls = objc2::ffi::class_getSuperclass(cls);
+            if super_cls.is_null() {
+                return;
+            }
+            let hooks: [(
+                Sel,
+                &std::sync::atomic::AtomicUsize,
+                extern "C" fn(*mut AnyObject, Sel, *mut AnyObject),
+            ); 3] = [
+                (sel!(zoom:), &ORIG_ZOOM_IMP, guarded_zoom),
+                (
+                    sel!(performZoom:),
+                    &ORIG_PERFORM_ZOOM_IMP,
+                    guarded_perform_zoom,
+                ),
+                (sel!(_zoomFill:), &ORIG_ZOOM_FILL_IMP, guarded_zoom_fill),
+            ];
+            for (selector, slot, handler) in hooks {
+                if let Some(method) = (*super_cls).instance_method(selector) {
+                    slot.store(
+                        method.implementation() as usize,
+                        std::sync::atomic::Ordering::Release,
+                    );
+                    let imp: Imp = std::mem::transmute::<
+                        extern "C" fn(*mut AnyObject, Sel, *mut AnyObject),
+                        Imp,
+                    >(handler);
+                    let _ = objc2::ffi::class_addMethod(cls, selector, imp, c"v@:@".as_ptr());
+                }
+            }
+        }
+    }
+
+    pub fn toggle_zoom_programmatic(window: &dyn window::Window) {
+        let Some(ns_window) = (unsafe { ns_window_from(window) }) else {
+            return;
+        };
+        ALLOW_PROGRAMMATIC_ZOOM.store(true, std::sync::atomic::Ordering::Release);
+        unsafe {
+            let nil: *mut AnyObject = std::ptr::null_mut();
+            let _: () = msg_send![ns_window, zoom: nil];
+        }
+        ALLOW_PROGRAMMATIC_ZOOM.store(false, std::sync::atomic::Ordering::Release);
     }
 
     unsafe fn ns_window_from(window: &dyn window::Window) -> Option<*mut AnyObject> {
@@ -599,6 +759,7 @@ mod macos {
         unsafe {
             ensure_observers(ns_window);
             ensure_constrain_hook(ns_window);
+            ensure_zoom_hook(ns_window);
 
             let style_mask: usize = msg_send![ns_window, styleMask];
             let was_native_fullscreen = (style_mask & NS_WINDOW_STYLE_MASK_FULL_SCREEN) != 0;
@@ -746,6 +907,7 @@ mod macos {
         unsafe {
             ensure_observers(ns_window);
             ensure_constrain_hook(ns_window);
+            ensure_zoom_hook(ns_window);
             // Never let macOS AppKit inject a native window tab bar on top of
             // Folio Flow's own floating tab bar (even when System Settings ->
             // "Prefer tabs when opening documents" is set to Always).

@@ -674,10 +674,8 @@ impl App {
             if let Some(cur_pos) = live_indices.iter().position(|&idx| idx == drag.index)
                 && !live_indices.is_empty()
             {
-                let rect = ui::tabs::bar_rect(self, self.window_size.width);
-                let inner_x = rect.x + theme::TAB_BAR_INSET + 1.0;
-                let inner_w = (rect.width - theme::TAB_BAR_INSET * 2.0 - 2.0).max(60.0);
-                let slot_w = inner_w / live_indices.len() as f32;
+                let (inner_x, _, slot_w) =
+                    ui::tabs::track_metrics(self, self.window_size.width, live_indices.len());
                 let slot_left = inner_x + slot_w * cur_pos as f32;
                 drag.grab_offset_x = Some((position.x - slot_left).clamp(0.0, slot_w));
             }
@@ -716,12 +714,11 @@ impl App {
                 if live_indices.len() >= 2
                     && let Some(cur_pos) = live_indices.iter().position(|&idx| idx == drag.index)
                 {
-                    let inner_w = (rect.width - theme::TAB_BAR_INSET * 2.0 - 2.0).max(60.0);
-                    let slot_w = (inner_w / live_indices.len() as f32).max(1.0);
-                    let rel_x = (position.x - rect.x).clamp(0.0, (rect.width - 1.0).max(0.0));
-                    let target_pos = ((rel_x / (rect.width / live_indices.len() as f32).max(1.0))
-                        .floor() as usize)
-                        .min(live_indices.len() - 1);
+                    let (inner_x, track_w, slot_w) =
+                        ui::tabs::track_metrics(self, self.window_size.width, live_indices.len());
+                    let rel_x = (position.x - inner_x).clamp(0.0, (track_w - 1.0).max(0.0));
+                    let target_pos =
+                        ((rel_x / slot_w).floor() as usize).min(live_indices.len() - 1);
                     if target_pos != cur_pos {
                         let target_slot_idx = live_indices[target_pos];
                         let moved_slot = self.tab_slots.remove(drag.index);
@@ -784,13 +781,11 @@ impl App {
             if live_indices.len() >= 2
                 && let Some(cur_pos) = live_indices.iter().position(|&idx| idx == drag.index)
             {
-                let rect = ui::tabs::bar_rect(self, self.window_size.width);
-                let inner_x = rect.x + theme::TAB_BAR_INSET + 1.0;
-                let inner_w = (rect.width - theme::TAB_BAR_INSET * 2.0 - 2.0).max(60.0);
-                let slot_w = inner_w / live_indices.len() as f32;
+                let (inner_x, track_w, slot_w) =
+                    ui::tabs::track_metrics(self, self.window_size.width, live_indices.len());
                 let base_left = slot_w * cur_pos as f32;
                 let clamped_left =
-                    (cursor.x - inner_x - grab_x).clamp(0.0, (inner_w - slot_w).max(0.0));
+                    (cursor.x - inner_x - grab_x).clamp(0.0, (track_w - slot_w).max(0.0));
                 let dx = clamped_left - base_left;
                 if dx.abs() > 0.5
                     && let Some(slot) = self.tab_slots.get_mut(drag.index)
@@ -989,6 +984,7 @@ impl App {
     }
 
     pub(super) fn merge_all_windows(&mut self) -> Task<Message> {
+        self.close_more_menu();
         let paths = crate::instance::collect_other_windows_for_merge();
         if paths.is_empty() {
             return Task::none();

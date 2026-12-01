@@ -640,6 +640,7 @@ pub struct App {
     pub opening: Option<Opening>,
     pub more_open: bool,
     pub recent_menu_open: bool,
+    pub can_merge_windows: bool,
     pub recent_files: Vec<PathBuf>,
     pub remember_reading: bool,
     pub open_in_tabs: bool,
@@ -819,6 +820,7 @@ impl App {
             opening: None,
             more_open: false,
             recent_menu_open: false,
+            can_merge_windows: false,
             recent_files: if cfg!(test) {
                 Vec::new()
             } else {
@@ -3357,6 +3359,10 @@ impl App {
             Message::ToggleMore => {
                 self.more_open = !self.more_open;
                 self.recent_menu_open = false;
+                if self.more_open {
+                    self.can_merge_windows =
+                        !cfg!(test) && crate::instance::has_other_live_windows();
+                }
             }
             Message::SetRecentMenu(open) => {
                 self.recent_menu_open = self.more_open && open;
@@ -3593,6 +3599,7 @@ impl App {
             },
             Message::Export => self.show_dialog(dialog::Kind::Export),
             Message::Print => {
+                self.close_more_menu();
                 if self.document_busy() || self.opening.is_some() {
                     return Task::none();
                 }
@@ -3733,6 +3740,7 @@ impl App {
                 }
             }
             Message::Find => {
+                self.close_more_menu();
                 self.set_view(ViewMode::Reader);
                 return self.open_find();
             }

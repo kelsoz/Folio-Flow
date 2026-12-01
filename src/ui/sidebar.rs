@@ -559,7 +559,9 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
         })
         .align_x(Center);
 
-    container(column![header, body, footer])
+    let clipped_body = container(body).width(Fill).height(Fill).clip(true);
+
+    container(column![header, clipped_body, footer])
         .width(width)
         .height(Fill)
         .style(move |_| theme::floating_panel(palette))
@@ -923,7 +925,9 @@ impl Widget<Message, iced::Theme, iced::Renderer> for ResizeHandle {
 
 fn empty<'a>(palette: Palette, message: &'a str) -> Element<'a, Message> {
     container(text(message).size(theme::TEXT_SMALL).color(palette.faint))
-        .center_x(Fill)
+        .width(Fill)
+        .height(Fill)
+        .align_x(Center)
         .padding(24)
         .into()
 }

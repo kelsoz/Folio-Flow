@@ -796,21 +796,33 @@ fn more_menu(app: &App, available_width: f32) -> Element<'_, Message> {
                 "",
                 ready.then_some(Message::CloseDocument),
             ),
+            primary_item(
+                lang.pick("合并所有窗口", "Merge All Windows"),
+                "",
+                (!app.document_busy() && app.opening.is_none() && app.can_merge_windows)
+                    .then_some(Message::MergeAllWindows),
+            ),
             rule(),
+            primary_item(
+                lang.pick("查找…", "Find…"),
+                "Ctrl+F",
+                app.viewer.document().is_some().then_some(Message::Find),
+            ),
+            primary_item(
+                lang.pick("打印…", "Print…"),
+                "Ctrl+P",
+                ready.then_some(Message::Print),
+            ),
+            primary_item(
+                lang.pick("压缩 PDF…", "Compress PDF…"),
+                "",
+                ready.then_some(Message::Compact),
+            ),
             primary_item(
                 lang.pick("导出…", "Export…"),
                 "Ctrl+E",
                 ready.then_some(Message::Export),
             ),
-            if app.window_size.width < 1280.0 {
-                primary_item(
-                    lang.pick("压缩 PDF…", "Compress PDF…"),
-                    "",
-                    ready.then_some(Message::Compact),
-                )
-            } else {
-                space().height(0).into()
-            },
             rule(),
             primary_item(
                 lang.pick("设置…", "Settings…"),

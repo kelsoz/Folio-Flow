@@ -737,7 +737,10 @@ fn read_tools_at(
             }
         }
         ViewMode::Organizer => {
-            let readout = format!("{:.0}", app.organizer.track);
+            let readout = format!(
+                "{:.0}%",
+                (app.organizer.track / organizer::DEFAULT_TRACK) * 100.0
+            );
             if show_slider {
                 let grid_slider = slider(
                     organizer::MIN_TRACK..=organizer::MAX_TRACK,
@@ -961,10 +964,15 @@ fn compact_readout<'a>(
     let palette = app.palette;
     let hover = app.toolbar_hover(control);
     let label = button(
-        container(text(readout).size(11).color(palette.muted))
-            .width(SLIDER_LABEL_WIDTH)
-            .center_y(theme::CONTROL)
-            .align_x(Center),
+        container(
+            text(readout)
+                .size(11)
+                .color(palette.muted)
+                .wrapping(text::Wrapping::None),
+        )
+        .width(SLIDER_LABEL_WIDTH)
+        .center_y(theme::CONTROL)
+        .align_x(Center),
     )
     .padding(0)
     .on_press(reset)
@@ -1118,9 +1126,14 @@ fn labeled_slider<'a>(
     let palette = app.palette;
     let hover = app.toolbar_hover(control);
     let value = button(
-        container(text(label).size(theme::TEXT_SMALL).color(palette.text))
-            .center_x(44)
-            .center_y(theme::CONTROL),
+        container(
+            text(label)
+                .size(theme::TEXT_SMALL)
+                .color(palette.text)
+                .wrapping(text::Wrapping::None),
+        )
+        .center_x(SLIDER_LABEL_WIDTH)
+        .center_y(theme::CONTROL),
     )
     .padding(0)
     .on_press(reset)
@@ -1374,7 +1387,7 @@ mod tests {
             ),
             (
                 "text input",
-                text_input("", "")
+                iced::widget::text_input("", "")
                     .width(120)
                     .on_input(|_| Message::ZoomReset)
                     .into(),
@@ -1392,7 +1405,7 @@ mod tests {
             (
                 "disabled text input",
                 block_window_drag(
-                    text_input("", "")
+                    iced::widget::text_input("", "")
                         .width(120)
                         .on_input_maybe(Option::<fn(String) -> Message>::None),
                 ),

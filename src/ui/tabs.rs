@@ -116,6 +116,28 @@ pub fn bar_rect(app: &App, window_width: f32) -> Rectangle {
     }
 }
 
+/// Returns `(inner_x, track_width, slot_width)` for `live_count` live tabs in
+/// window coordinates, matching both the macOS floating track insets and the
+/// Windows inline capsule strip (including `WIN_TAB_MIN_WIDTH` overflow).
+pub fn track_metrics(app: &App, window_width: f32, live_count: usize) -> (f32, f32, f32) {
+    let rect = bar_rect(app, window_width);
+    let count = live_count.max(1) as f32;
+    if app.chrome_style == ChromeStyle::Windows {
+        let zone_w = rect.width.max(48.0);
+        let natural = zone_w / count;
+        if natural < WIN_TAB_MIN_WIDTH {
+            let slot_w = WIN_TAB_MIN_WIDTH;
+            (rect.x, slot_w * count, slot_w)
+        } else {
+            (rect.x, zone_w, natural)
+        }
+    } else {
+        let inner_x = rect.x + theme::TAB_BAR_INSET + 1.0;
+        let inner_w = (rect.width - theme::TAB_BAR_INSET * 2.0 - 2.0).max(60.0);
+        (inner_x, inner_w, (inner_w / count).max(1.0))
+    }
+}
+
 /// Returns whether a vertical `|` divider should be drawn between tab `index`
 /// and tab `index + 1`.
 ///
@@ -482,17 +504,34 @@ pub fn windows_inline_strip<'a>(
         0.0
     };
     let available_width = (zone_width - divider_count * DIVIDER_WIDTH).max(48.0);
-    let needs_scroll = (available_width / visible_count as f32) < WIN_TAB_MIN_WIDTH;
+    let in_bar_drag = app.tab_drag.filter(|drag| drag.moved && !drag.detached);
+    let has_slide = visible.iter().any(|(_, entry)| entry.slide_x.abs() > 0.25);
+    let use_translated_stack = in_bar_drag.is_some() || has_slide;
+    let stack_available = if use_translated_stack {
+        zone_width.max(48.0)
+    } else {
+        available_width
+    };
+    let needs_scroll = (stack_available / visible_count as f32) < WIN_TAB_MIN_WIDTH;
     let total_weight: f32 = visible
         .iter()
         .map(|(_, entry)| entry.width_weight)
         .sum::<f32>()
         .max(0.001);
+    let stack_width = if needs_scroll {
+        (total_weight * WIN_TAB_MIN_WIDTH).max(zone_width.max(48.0))
+    } else {
+        zone_width.max(48.0)
+    };
+    let (inner_x, _, _) = track_metrics(app, app.window_size.width, visible_count);
 
     let mut row = Row::new()
         .width(if needs_scroll { Length::Shrink } else { Fill })
         .height(height)
         .align_y(Center);
+    let mut stack_normal: Vec<Element<'a, Message>> = Vec::new();
+    let mut stack_top: Option<Element<'a, Message>> = None;
+    let mut cursor_x = 0.0_f32;
 
     for (pos, &(index, entry)) in visible.iter().enumerate() {
         let active = index == active_idx && !entry.closing;
@@ -501,7 +540,7 @@ pub fn windows_inline_strip<'a>(
         let slot_width = if needs_scroll {
             (WIN_TAB_MIN_WIDTH * entry.width_weight).max(1.0)
         } else {
-            available_width * (entry.width_weight / total_weight)
+            stack_available * (entry.width_weight / total_weight)
         };
         let pad_x = (TAB_HORIZONTAL_PAD * 0.8).min(slot_width * 0.22);
         let max_text_px = (slot_width - pad_x * 2.0).max(0.0);
@@ -616,6 +655,44 @@ pub fn windows_inline_strip<'a>(
                 hovered: false,
             });
 
+        if use_translated_stack {
+            let is_dragged_here = in_bar_drag.is_some_and(|drag| drag.index == index);
+            let slot_left = if let Some(drag) = in_bar_drag
+                && drag.index == index
+                && let (Some(cursor), Some(grab_x)) = (drag.current, drag.grab_offset_x)
+            {
+                (cursor.x - inner_x - grab_x).clamp(0.0, (stack_width - slot_width).max(0.0))
+            } else {
+                (cursor_x + entry.slide_x).clamp(0.0, (stack_width - slot_width).max(0.0))
+            };
+            let layer_width = if needs_scroll {
+                Length::Fixed(stack_width)
+            } else {
+                Fill
+            };
+            let positioned: Element<'a, Message> = container(
+                container(hover_tracked)
+                    .width(Length::Fixed(slot_width))
+                    .height(Fill),
+            )
+            .width(layer_width)
+            .height(Fill)
+            .padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: slot_left,
+            })
+            .into();
+            if is_dragged_here {
+                stack_top = Some(positioned);
+            } else {
+                stack_normal.push(positioned);
+            }
+            cursor_x += slot_width;
+            continue;
+        }
+
         let item_width = if needs_scroll {
             Length::Fixed(slot_width)
         } else {
@@ -669,8 +746,27 @@ pub fn windows_inline_strip<'a>(
         }
     }
 
+    let strip_content: Element<'a, Message> = if use_translated_stack {
+        let mut layers = Stack::new()
+            .width(if needs_scroll {
+                Length::Fixed(stack_width)
+            } else {
+                Fill
+            })
+            .height(height);
+        for item in stack_normal {
+            layers = layers.push(item);
+        }
+        if let Some(top) = stack_top {
+            layers = layers.push(top);
+        }
+        layers.into()
+    } else {
+        row.into()
+    };
+
     if needs_scroll {
-        scrollable(row)
+        scrollable(strip_content)
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::hidden(),
             ))
@@ -691,7 +787,7 @@ pub fn windows_inline_strip<'a>(
             })
             .into()
     } else {
-        row.into()
+        strip_content
     }
 }
 

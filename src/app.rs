@@ -4744,7 +4744,11 @@ fn native_drop_position(window: &dyn window::Window) -> Option<Point> {
             Some(Point::new(point.x as f32 / scale, point.y as f32 / scale))
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        native_window::macos_cursor_position(window)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = window;
         None

@@ -176,23 +176,23 @@ mod macos {
 
     #[repr(C)]
     #[derive(Debug, Clone, Copy)]
-    struct CGPoint {
-        x: f64,
-        y: f64,
+    pub(super) struct CGPoint {
+        pub(super) x: f64,
+        pub(super) y: f64,
     }
 
     #[repr(C)]
     #[derive(Debug, Clone, Copy)]
-    struct CGSize {
-        width: f64,
-        height: f64,
+    pub(super) struct CGSize {
+        pub(super) width: f64,
+        pub(super) height: f64,
     }
 
     #[repr(C)]
     #[derive(Debug, Clone, Copy)]
-    struct CGRect {
-        origin: CGPoint,
-        size: CGSize,
+    pub(super) struct CGRect {
+        pub(super) origin: CGPoint,
+        pub(super) size: CGSize,
     }
 
     // SAFETY: `CGPoint`, `CGSize`, and `CGRect` match CoreGraphics 64-bit macOS
@@ -672,6 +672,50 @@ mod macos {
         }
     }
 
+    /// Maps an AppKit `NSView` local point into Iced's top-left logical coordinate space.
+    pub(super) fn view_point_to_logical(
+        view_pt: CGPoint,
+        bounds: CGRect,
+        is_flipped: bool,
+    ) -> iced::Point {
+        let x = (view_pt.x - bounds.origin.x) as f32;
+        let local_y = view_pt.y - bounds.origin.y;
+        let y = if is_flipped {
+            local_y as f32
+        } else {
+            (bounds.size.height - local_y) as f32
+        };
+        iced::Point::new(x, y)
+    }
+
+    /// Queries the current global pointer position via AppKit and converts it
+    /// into logical client coordinates relative to `window`'s content `NSView`.
+    pub fn cursor_position(window: &dyn window::Window) -> Option<iced::Point> {
+        let handle = window.window_handle().ok()?;
+        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+            return None;
+        };
+        let ns_view = appkit.ns_view.as_ptr().cast::<AnyObject>();
+        if ns_view.is_null() {
+            return None;
+        }
+        let event_cls = AnyClass::get(c"NSEvent")?;
+        // SAFETY: `ns_view` is a live `NSView` borrowed from Iced on the AppKit main thread.
+        unsafe {
+            let ns_window: *mut AnyObject = msg_send![ns_view, window];
+            if ns_window.is_null() {
+                return None;
+            }
+            let screen_pt: CGPoint = msg_send![event_cls, mouseLocation];
+            let window_pt: CGPoint = msg_send![ns_window, convertPointFromScreen: screen_pt];
+            let nil: *mut AnyObject = std::ptr::null_mut();
+            let view_pt: CGPoint = msg_send![ns_view, convertPoint: window_pt, fromView: nil];
+            let bounds: CGRect = msg_send![ns_view, bounds];
+            let is_flipped: Bool = msg_send![ns_view, isFlipped];
+            Some(view_point_to_logical(view_pt, bounds, is_flipped.as_bool()))
+        }
+    }
+
     pub fn configure_window(window: &dyn window::Window, dark: bool) {
         let Some(ns_window) = (unsafe { ns_window_from(window) }) else {
             return;
@@ -708,6 +752,11 @@ mod macos {
             }
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn macos_cursor_position(window: &dyn window::Window) -> Option<iced::Point> {
+    macos::cursor_position(window)
 }
 
 /// Custom DPI-aware vector cursors rendered on Windows (replicating VectorCraft's
@@ -1609,5 +1658,25 @@ mod tests {
             secondary_monitor,
             secondary_work,
         ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_view_point_converts_both_flipped_and_bottom_left_coordinates() {
+        use super::macos;
+        let bounds = macos::CGRect {
+            origin: macos::CGPoint { x: 0.0, y: 0.0 },
+            size: macos::CGSize {
+                width: 1200.0,
+                height: 800.0,
+            },
+        };
+        let top_left_unflipped =
+            macos::view_point_to_logical(macos::CGPoint { x: 120.0, y: 740.0 }, bounds, false);
+        assert_eq!(top_left_unflipped, iced::Point::new(120.0, 60.0));
+
+        let top_left_flipped =
+            macos::view_point_to_logical(macos::CGPoint { x: 120.0, y: 60.0 }, bounds, true);
+        assert_eq!(top_left_flipped, iced::Point::new(120.0, 60.0));
     }
 }

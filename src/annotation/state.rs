@@ -154,11 +154,6 @@ impl AnnotationState {
         self.history.is_dirty() || (self.has_any_annotations() && self.visible != self.saved_visible)
     }
 
-    pub fn mark_saved(&mut self) {
-        self.history.mark_saved();
-        self.saved_visible = self.visible;
-    }
-
     /// Loads lossless annotations extracted from an opened PDF document.
     pub fn load_document_annotations(&mut self, loaded: LoadedDocumentAnnotations) {
         self.annotations = loaded.pages;

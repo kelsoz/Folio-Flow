@@ -461,6 +461,7 @@ impl Engine {
         self.export_raster_pages(dest, settings, None)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn export_raster_pages(
         &self,
         dest: PathBuf,

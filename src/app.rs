@@ -8081,4 +8081,144 @@ mod tests {
         let _ = app.update(Message::ScaleFactor(1.75));
         assert!(app.window_shown);
     }
+
+    #[test]
+    fn annotation_dirty_leave_prompt_save_reopen_and_raster_export_respect_eye_toggle() {
+        let root = std::env::temp_dir().join(format!(
+            "folio-app-ann-stage3-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let pdf_path = root.join("annotated.pdf");
+        std::fs::copy(fixture_path(), &pdf_path).unwrap();
+
+        let (mut app, _) = App::boot(Options {
+            file: Some(pdf_path.clone()),
+            sidebar: Some("hidden".into()),
+            ..Options::default()
+        });
+        settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+        assert!(!app.is_dirty());
+
+        // Enter annotation mode, draw a filled red rectangle on page 0.
+        let _ = app.update(Message::Annotation(AnnotationMessage::ToggleMode));
+        let _ = app.update(Message::Annotation(AnnotationMessage::SelectTool(
+            ToolId::Rect,
+        )));
+        let _ = app.update(Message::Annotation(AnnotationMessage::ToggleFill(true)));
+        let _ = app.update(Message::Annotation(AnnotationMessage::SetColorFor {
+            target: crate::annotation::color::ColorTarget::Fill,
+            rgba: [1.0, 0.0, 0.0, 1.0],
+        }));
+
+        let hit0 = make_page_hit(
+            0,
+            Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0)),
+            0,
+            Size::new(612.0, 792.0),
+            Point::new(80.0, 80.0),
+        );
+        let hit1 = make_page_hit(
+            0,
+            Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0)),
+            0,
+            Size::new(612.0, 792.0),
+            Point::new(360.0, 320.0),
+        );
+        assert!(app.annotation.pointer_down(hit0, false).consumed);
+        app.annotation
+            .pointer_drag(hit1.point_vis, hit1.transform, PointerMods::default());
+        assert!(app.annotation.pointer_up().recorded_edit);
+        app.record_annotation_undo();
+
+        // Annotation-only edit marks App dirty even when page edits are clean.
+        assert!(!app.edits.dirty());
+        assert!(app.is_dirty());
+        assert!(app.title().starts_with("● "));
+
+        // Trying to switch document shows the unsaved Leave dialog; choosing Save persists!
+        let _ = app.update(Message::Open(Some(fixture_path())));
+        assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Leave);
+        let _ = app.update(Message::LeaveChoice(LeaveChoice::Save));
+        settle(&mut app, |a| {
+            a.opening.is_none()
+                && !a.document_busy()
+                && a.document().is_some_and(|d| d.path == fixture_path())
+        });
+        assert!(!app.is_dirty());
+
+        // Reopen the saved PDF: lossless annotations load automatically via AnnotationsLoaded!
+        app.open(pdf_path.clone());
+        settle(&mut app, |a| {
+            a.opening.is_none()
+                && a.document().is_some_and(|d| d.path == pdf_path)
+                && a.annotation.total_count() == 1
+        });
+        assert_eq!(app.annotation.total_count(), 1);
+        assert!(app.annotation.visible);
+        assert!(!app.is_dirty());
+
+        // Raster PNG export with Eye ON vs Eye OFF produces different pixels!
+        let settings = crate::engine::raster::Settings {
+            format: crate::engine::raster::Format::Png,
+            dpi: 72.0,
+            quality: 90,
+        };
+        let out_visible = root.join("export_visible");
+        let snap_vis = app.annotation_export_snapshot();
+        let req_vis = app.engine.export_raster_with_annotations(
+            out_visible.clone(),
+            settings,
+            Some(vec![0]),
+            Some(snap_vis),
+        );
+        app.pending_job = Some(PendingJob {
+            request: req_vis,
+            doc: app.document().unwrap().id,
+            kind: JobKind::Raster,
+            path: out_visible.clone(),
+        });
+        settle(&mut app, |a| !a.document_busy());
+
+        // Toggle Eye OFF and export again.
+        let _ = app.update(Message::Annotation(AnnotationMessage::ToggleVisible));
+        assert!(!app.annotation.visible);
+        let out_hidden = root.join("export_hidden");
+        let snap_hid = app.annotation_export_snapshot();
+        let req_hid = app.engine.export_raster_with_annotations(
+            out_hidden.clone(),
+            settings,
+            Some(vec![0]),
+            Some(snap_hid),
+        );
+        app.pending_job = Some(PendingJob {
+            request: req_hid,
+            doc: app.document().unwrap().id,
+            kind: JobKind::Raster,
+            path: out_hidden.clone(),
+        });
+        settle(&mut app, |a| !a.document_busy());
+
+        let vis_png = std::fs::read_dir(&out_visible)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let hid_png = std::fs::read_dir(&out_hidden)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let vis_bytes = std::fs::read(vis_png).unwrap();
+        let hid_bytes = std::fs::read(hid_png).unwrap();
+        assert_ne!(
+            vis_bytes, hid_bytes,
+            "PNG export with Eye ON must burn visible annotations differently from Eye OFF"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

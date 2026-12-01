@@ -695,6 +695,17 @@ pub fn tab_bar(palette: Palette) -> container::Style {
 pub fn tab_item(palette: Palette, status: button::Status, active: bool) -> button::Style {
     let radius = tab_item_radius(palette.chrome);
     if active {
+        if palette.chrome == ChromeStyle::Windows {
+            return button::Style {
+                background: Some(palette.accent.into()),
+                text_color: palette.on_accent,
+                border: Border {
+                    radius: border::radius(radius),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            };
+        }
         let border_color = if palette.is_dark {
             rgba(0xffffff, 0.14)
         } else {

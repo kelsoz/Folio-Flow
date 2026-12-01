@@ -19,10 +19,12 @@ use crate::ui::organizer;
 use crate::ui::theme::{self, ChromeStyle, Palette};
 use crate::ui::viewer::{Fit, MAX_ZOOM, MIN_ZOOM};
 
-const FULL_WIDTH: f32 = 1280.0;
-const FILE_WIDTH: f32 = 342.0;
-const READ_WIDTH: f32 = 640.0;
 #[cfg(test)]
+const FULL_WIDTH: f32 = 1280.0;
+#[cfg(test)]
+const FILE_WIDTH: f32 = 342.0;
+#[cfg(test)]
+const READ_WIDTH: f32 = 640.0;
 const ACTION_WIDTH: f32 = 277.0;
 const WINDOW_WIDTH: f32 = 116.0;
 const SLIDER_WIDTH: f32 = 96.0;
@@ -37,13 +39,45 @@ const CAPSULE_PADDING_Y: f32 = 6.0;
 /// Concentric inset for macOS full-pill capsules (`(40 - 30) / 2 = 5 px`) so the
 /// outer 20 px capsule radius and outermost 15 px circular buttons share the same center.
 const MAC_CAPSULE_PADDING: f32 = (theme::MAC_CHROME_HEIGHT - theme::CONTROL) * 0.5;
+#[cfg(test)]
 const COMPACT_GAP: f32 = 10.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CenterLevel {
+    Full,
+    NoFit,
+    NoSlider,
+    NoEdit,
+    AnchorsOnly,
+}
+
+#[cfg(test)]
 fn compact_read_width(width: f32) -> f32 {
     (width - theme::edge(width) * 2.0 - WINDOW_WIDTH - COMPACT_GAP).clamp(1.0, READ_WIDTH)
 }
 
 fn read_tools_content_width(app: &App, include_open: bool, include_sidebar: bool) -> f32 {
+    read_tools_width_at(app, include_open, include_sidebar, CenterLevel::Full)
+}
+
+fn read_tools_width_at(
+    app: &App,
+    include_open: bool,
+    include_sidebar: bool,
+    level: CenterLevel,
+) -> f32 {
+    if level == CenterLevel::AnchorsOnly {
+        let mut width = 0.0;
+        if include_open {
+            width += TOOL_SIZE + TOOL_GAP;
+        }
+        if include_sidebar {
+            width += TOOL_SIZE + TOOL_GAP + DIVIDER_WIDTH + TOOL_GAP;
+        }
+        width += TOOL_SIZE; // Annotate anchor
+        return width;
+    }
+
     let mut leading_tools = 3.0; // Single, Double, Organizer
     if include_sidebar {
         leading_tools += 1.0;
@@ -55,26 +89,39 @@ fn read_tools_content_width(app: &App, include_open: bool, include_sidebar: bool
     if include_sidebar {
         width += TOOL_GAP + DIVIDER_WIDTH;
     }
-    width += TOOL_GAP + SLIDER_LABEL_WIDTH + SLIDER_GAP + SLIDER_WIDTH;
 
-    if app.view_mode == ViewMode::Reader {
+    // Zoom / grid readout (and optional slider track)
+    width += TOOL_GAP + SLIDER_LABEL_WIDTH;
+    if matches!(level, CenterLevel::Full | CenterLevel::NoFit) {
+        width += SLIDER_GAP + SLIDER_WIDTH;
+    }
+
+    if app.view_mode == ViewMode::Reader && level == CenterLevel::Full {
         width += 2.0 * (TOOL_GAP + TOOL_SIZE);
     }
 
     width += TOOL_GAP + DIVIDER_WIDTH;
 
-    if app.view_mode == ViewMode::Organizer {
-        width += TOOL_GAP + SELECTION_WIDTH;
+    if level != CenterLevel::NoEdit {
+        if app.view_mode == ViewMode::Organizer {
+            width += TOOL_GAP + SELECTION_WIDTH;
+        }
+        width += 4.0 * (TOOL_GAP + TOOL_SIZE);
+        width += TOOL_GAP + DIVIDER_WIDTH;
     }
 
-    width += 4.0 * (TOOL_GAP + TOOL_SIZE);
-    width += TOOL_GAP + DIVIDER_WIDTH + TOOL_GAP + TOOL_SIZE;
+    width += TOOL_GAP + TOOL_SIZE; // Annotate anchor
     width
 }
 
+#[cfg(test)]
 fn compact_capsule_width(app: &App, width: f32) -> f32 {
     let content_width = read_tools_content_width(app, true, true) + CAPSULE_PADDING_X * 2.0;
     content_width.min(compact_read_width(width)).max(1.0)
+}
+
+pub(crate) fn windows_tab_bar_rect(app: &App, window_width: f32) -> Rectangle {
+    windows::tab_bar_rect(app, window_width)
 }
 
 pub fn view(app: &App, width: f32) -> Element<'_, Message> {
@@ -455,41 +502,70 @@ fn capsule_scroller(palette: Palette, status: scrollable::Status) -> scrollable:
     }
 }
 
-fn file_capsule(app: &App) -> Element<'_, Message> {
+/// Fixed leading width inside the Windows left capsule: outer padding (20) +
+/// Open folder button (30) + gap (2) + divider (1) + gap (2).
+pub(super) const WIN_LEFT_LEADING: f32 =
+    CAPSULE_PADDING_X * 2.0 + TOOL_SIZE + TOOL_GAP + DIVIDER_WIDTH + TOOL_GAP;
+
+/// Width added to the Windows left capsule when Undo & Redo buttons are shown:
+/// gap (2) + divider (1) + gap (2) + Undo (30) + gap (2) + Redo (30).
+pub(super) const WIN_LEFT_UNDO_REDO: f32 =
+    TOOL_GAP + DIVIDER_WIDTH + TOOL_GAP + TOOL_SIZE + TOOL_GAP + TOOL_SIZE;
+
+fn file_capsule_for(app: &App, capsule_width: f32, show_undo_redo: bool) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
     let doc = app.viewer.document();
-    let title: Element<'_, Message> = match (doc, app.opening_path()) {
-        (_, Some(path)) => {
-            text(lang.opening_file(&path.file_name().unwrap_or_default().to_string_lossy()))
-                .size(theme::TEXT)
-                .color(palette.muted)
-                .wrapping(text::Wrapping::None)
-                .into()
-        }
-        (Some(doc), None) => text(format!(
-            "{}{}",
-            if app.is_dirty() { "● " } else { "" },
-            doc.path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| doc.title.clone()),
-        ))
-        .size(theme::TEXT)
-        .font(super::strong())
-        .color(palette.text)
-        .wrapping(text::Wrapping::None)
-        .into(),
-        (None, None) => text(lang.pick("打开 PDF 或图片", "Open PDF or image"))
-            .size(theme::TEXT)
-            .font(super::strong())
-            .color(palette.muted)
-            .into(),
-    };
-
     let editable = doc.is_some() && app.opening.is_none() && !app.document_busy();
 
-    row![
+    let middle: Element<'_, Message> = if app.tab_entries().len() > 1 {
+        let trailing = if show_undo_redo {
+            WIN_LEFT_UNDO_REDO
+        } else {
+            0.0
+        };
+        let zone_width = (capsule_width - WIN_LEFT_LEADING - trailing).max(48.0);
+        block_window_drag(crate::ui::tabs::windows_inline_strip(
+            app,
+            zone_width,
+            theme::CONTROL,
+        ))
+    } else {
+        let title: Element<'_, Message> = match (doc, app.opening_path()) {
+            (_, Some(path)) => {
+                text(lang.opening_file(&path.file_name().unwrap_or_default().to_string_lossy()))
+                    .size(theme::TEXT)
+                    .color(palette.muted)
+                    .wrapping(text::Wrapping::None)
+                    .into()
+            }
+            (Some(doc), None) => text(format!(
+                "{}{}",
+                if app.is_dirty() { "● " } else { "" },
+                doc.path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| doc.title.clone()),
+            ))
+            .size(theme::TEXT)
+            .font(super::strong())
+            .color(palette.text)
+            .wrapping(text::Wrapping::None)
+            .into(),
+            (None, None) => text(lang.pick("打开 PDF 或图片", "Open PDF or image"))
+                .size(theme::TEXT)
+                .font(super::strong())
+                .color(palette.muted)
+                .into(),
+        };
+        container(title)
+            .width(Fill)
+            .padding([0.0, 4.0])
+            .clip(true)
+            .into()
+    };
+
+    let mut content = row![
         tool(
             app,
             ToolbarControl::Open,
@@ -498,32 +574,47 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
             Some(Message::ToggleMore),
             app.more_open,
         ),
-        container(title).width(Fill).clip(true),
         divider(palette),
-        tool(
-            app,
-            ToolbarControl::Undo,
-            Icon::Undo,
-            lang.pick("撤销  Ctrl+Z", "Undo  Ctrl+Z"),
-            (editable && app.can_undo()).then_some(Message::Undo),
-            false,
-        ),
-        tool(
-            app,
-            ToolbarControl::Redo,
-            Icon::Redo,
-            lang.pick("重做  Ctrl+Y", "Redo  Ctrl+Y"),
-            (editable && app.can_redo()).then_some(Message::Redo),
-            false,
-        ),
+        middle,
     ]
-    .spacing(2)
+    .spacing(TOOL_GAP)
     .align_y(Center)
-    .width(Fill)
-    .into()
+    .width(Fill);
+
+    if show_undo_redo {
+        content = content
+            .push(divider(palette))
+            .push(tool(
+                app,
+                ToolbarControl::Undo,
+                Icon::Undo,
+                lang.pick("撤销  Ctrl+Z", "Undo  Ctrl+Z"),
+                (editable && app.can_undo()).then_some(Message::Undo),
+                false,
+            ))
+            .push(tool(
+                app,
+                ToolbarControl::Redo,
+                Icon::Redo,
+                lang.pick("重做  Ctrl+Y", "Redo  Ctrl+Y"),
+                (editable && app.can_redo()).then_some(Message::Redo),
+                false,
+            ));
+    }
+
+    content.into()
 }
 
 fn read_tools(app: &App, include_open: bool, include_sidebar: bool) -> Element<'_, Message> {
+    read_tools_at(app, include_open, include_sidebar, CenterLevel::Full)
+}
+
+fn read_tools_at(
+    app: &App,
+    include_open: bool,
+    include_sidebar: bool,
+    level: CenterLevel,
+) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
     let doc = app.viewer.document();
@@ -555,6 +646,19 @@ fn read_tools(app: &App, include_open: bool, include_sidebar: bool) -> Element<'
             ))
             .push(divider(palette));
     }
+    if level == CenterLevel::AnchorsOnly {
+        tools = tools.push(tool(
+            app,
+            ToolbarControl::Annotate,
+            Icon::Annotate,
+            lang.pick("标注工具栏", "Annotation tools"),
+            (doc.is_some() && mode == ViewMode::Reader)
+                .then_some(Message::Annotation(AnnotationMessage::ToggleMode)),
+            doc.is_some() && mode == ViewMode::Reader && app.annotation.mode_open,
+        ));
+        return tools.width(Length::Shrink).into();
+    }
+
     tools = tools
         .push(tool(
             app,
@@ -582,118 +686,146 @@ fn read_tools(app: &App, include_open: bool, include_sidebar: bool) -> Element<'
         ))
         .push(divider(palette));
 
+    let show_slider = matches!(level, CenterLevel::Full | CenterLevel::NoFit);
     match mode {
         ViewMode::Reader => {
             let zoom = app.viewer.zoom();
-            let zoom_slider = slider(MIN_ZOOM..=MAX_ZOOM, zoom, Message::ZoomTo)
-                .step(0.01_f32)
-                .default(1.0_f32)
+            let readout = format!("{:.0}%", zoom * 100.0);
+            if show_slider {
+                let zoom_slider = slider(MIN_ZOOM..=MAX_ZOOM, zoom, Message::ZoomTo)
+                    .step(0.01_f32)
+                    .default(1.0_f32)
+                    .width(SLIDER_WIDTH)
+                    .height(24)
+                    .style(move |_, _| slider_style(palette));
+
+                tools = tools.push(labeled_slider(
+                    app,
+                    ToolbarControl::Zoom,
+                    readout,
+                    Message::ZoomReset,
+                    lang.pick("原始大小  Ctrl+0", "Actual size  Ctrl+0"),
+                    zoom_slider.into(),
+                ));
+            } else {
+                tools = tools.push(compact_readout(
+                    app,
+                    ToolbarControl::Zoom,
+                    readout,
+                    Message::ZoomReset,
+                    lang.pick("原始大小  Ctrl+0", "Actual size  Ctrl+0"),
+                ));
+            }
+            if level == CenterLevel::Full {
+                tools = tools
+                    .push(tool(
+                        app,
+                        ToolbarControl::FitWidth,
+                        Icon::FitWidth,
+                        lang.pick("适合宽度  Ctrl+1", "Fit width  Ctrl+1"),
+                        when_open(Message::Fit(Fit::Width)),
+                        doc.is_some() && app.viewer.fit() == Fit::Width,
+                    ))
+                    .push(tool(
+                        app,
+                        ToolbarControl::FitPage,
+                        Icon::FitPage,
+                        lang.pick("适合页面  Ctrl+2", "Fit page  Ctrl+2"),
+                        when_open(Message::Fit(Fit::Page)),
+                        doc.is_some() && app.viewer.fit() == Fit::Page,
+                    ));
+            }
+        }
+        ViewMode::Organizer => {
+            let readout = format!("{:.0}", app.organizer.track);
+            if show_slider {
+                let grid_slider = slider(
+                    organizer::MIN_TRACK..=organizer::MAX_TRACK,
+                    app.organizer.track,
+                    Message::GridSize,
+                )
+                .step(10.0_f32)
                 .width(SLIDER_WIDTH)
                 .height(24)
                 .style(move |_, _| slider_style(palette));
 
-            tools = tools.push(labeled_slider(
-                app,
-                ToolbarControl::Zoom,
-                format!("{:.0}%", zoom * 100.0),
-                Message::ZoomReset,
-                lang.pick("原始大小  Ctrl+0", "Actual size  Ctrl+0"),
-                zoom_slider.into(),
-            ));
-            tools = tools
-                .push(tool(
+                tools = tools.push(labeled_slider(
                     app,
-                    ToolbarControl::FitWidth,
-                    Icon::FitWidth,
-                    lang.pick("适合宽度  Ctrl+1", "Fit width  Ctrl+1"),
-                    when_open(Message::Fit(Fit::Width)),
-                    doc.is_some() && app.viewer.fit() == Fit::Width,
-                ))
-                .push(tool(
-                    app,
-                    ToolbarControl::FitPage,
-                    Icon::FitPage,
-                    lang.pick("适合页面  Ctrl+2", "Fit page  Ctrl+2"),
-                    when_open(Message::Fit(Fit::Page)),
-                    doc.is_some() && app.viewer.fit() == Fit::Page,
+                    ToolbarControl::Grid,
+                    readout,
+                    Message::GridSize(organizer::DEFAULT_TRACK),
+                    lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
+                    grid_slider.into(),
                 ));
-        }
-        ViewMode::Organizer => {
-            let grid_slider = slider(
-                organizer::MIN_TRACK..=organizer::MAX_TRACK,
-                app.organizer.track,
-                Message::GridSize,
-            )
-            .step(10.0_f32)
-            .width(SLIDER_WIDTH)
-            .height(24)
-            .style(move |_, _| slider_style(palette));
-
-            tools = tools.push(labeled_slider(
-                app,
-                ToolbarControl::Grid,
-                format!("{:.0}", app.organizer.track),
-                Message::GridSize(organizer::DEFAULT_TRACK),
-                lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
-                grid_slider.into(),
-            ));
+            } else {
+                tools = tools.push(compact_readout(
+                    app,
+                    ToolbarControl::Grid,
+                    readout,
+                    Message::GridSize(organizer::DEFAULT_TRACK),
+                    lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
+                ));
+            }
         }
     }
 
     tools = tools.push(divider(palette));
 
-    if mode == ViewMode::Organizer {
-        let selection = lang.selected_pages(app.organizer.selected.len());
-        tools = tools.push(
-            container(text(selection).size(11).color(palette.muted))
-                .width(72)
-                .center_y(theme::CONTROL),
-        );
+    if level != CenterLevel::NoEdit {
+        if mode == ViewMode::Organizer {
+            let selection = lang.selected_pages(app.organizer.selected.len());
+            tools = tools.push(
+                container(text(selection).size(11).color(palette.muted))
+                    .width(72)
+                    .center_y(theme::CONTROL),
+            );
+        }
+
+        tools = tools
+            .push(tool(
+                app,
+                ToolbarControl::RotateLeft,
+                Icon::RotateLeft,
+                lang.pick("向左旋转  Ctrl+Shift+R", "Rotate left  Ctrl+Shift+R"),
+                (editable && has_target).then_some(Message::Rotate(-1)),
+                false,
+            ))
+            .push(tool(
+                app,
+                ToolbarControl::RotateRight,
+                Icon::RotateRight,
+                lang.pick("向右旋转  Ctrl+R", "Rotate right  Ctrl+R"),
+                (editable && has_target).then_some(Message::Rotate(1)),
+                false,
+            ))
+            .push(tool(
+                app,
+                ToolbarControl::Extract,
+                Icon::Extract,
+                lang.pick("提取页面", "Extract pages"),
+                (editable && has_target).then_some(Message::Extract),
+                false,
+            ))
+            .push(tool(
+                app,
+                ToolbarControl::Delete,
+                Icon::Delete,
+                lang.pick("删除页面  Delete", "Delete pages  Delete"),
+                (editable && app.can_delete()).then_some(Message::DeletePages),
+                false,
+            ))
+            .push(divider(palette));
     }
 
-    tools = tools
-        .push(tool(
-            app,
-            ToolbarControl::RotateLeft,
-            Icon::RotateLeft,
-            lang.pick("向左旋转  Ctrl+Shift+R", "Rotate left  Ctrl+Shift+R"),
-            (editable && has_target).then_some(Message::Rotate(-1)),
-            false,
-        ))
-        .push(tool(
-            app,
-            ToolbarControl::RotateRight,
-            Icon::RotateRight,
-            lang.pick("向右旋转  Ctrl+R", "Rotate right  Ctrl+R"),
-            (editable && has_target).then_some(Message::Rotate(1)),
-            false,
-        ))
-        .push(tool(
-            app,
-            ToolbarControl::Extract,
-            Icon::Extract,
-            lang.pick("提取页面", "Extract pages"),
-            (editable && has_target).then_some(Message::Extract),
-            false,
-        ))
-        .push(tool(
-            app,
-            ToolbarControl::Delete,
-            Icon::Delete,
-            lang.pick("删除页面  Delete", "Delete pages  Delete"),
-            (editable && app.can_delete()).then_some(Message::DeletePages),
-            false,
-        ))
-        .push(divider(palette))
-        .push(tool(
-            app,
-            ToolbarControl::Annotate,
-            Icon::Annotate,
-            lang.pick("标注工具栏", "Annotation tools"),
-            (doc.is_some() && mode == ViewMode::Reader)
-                .then_some(Message::Annotation(AnnotationMessage::ToggleMode)),
-            doc.is_some() && mode == ViewMode::Reader && app.annotation.mode_open,
-        ));
+    tools = tools.push(tool(
+        app,
+        ToolbarControl::Annotate,
+        Icon::Annotate,
+        lang.pick("标注工具栏", "Annotation tools"),
+        (doc.is_some() && mode == ViewMode::Reader)
+            .then_some(Message::Annotation(AnnotationMessage::ToggleMode)),
+        doc.is_some() && mode == ViewMode::Reader && app.annotation.mode_open,
+    ));
 
     tools.width(Length::Shrink).into()
 }
@@ -765,13 +897,87 @@ fn action_tools(app: &App) -> Element<'_, Message> {
     items.width(Length::Shrink).into()
 }
 
-fn action_capsule(app: &App) -> Element<'_, Message> {
+/// Action-tool drop priority when the Windows top bar narrows:
+/// drop Compress -> Export -> Print -> Search -> Settings, keeping
+/// Minimize / Maximize / Close visible at all widths.
+fn action_visible_at(control: ToolbarControl, kept_count: usize) -> bool {
+    let min_count = match control {
+        ToolbarControl::Theme => 1,    // Settings stays longest
+        ToolbarControl::Search => 2,   // Find
+        ToolbarControl::Print => 3,    // Print
+        ToolbarControl::Export => 4,   // Export
+        ToolbarControl::Compress => 5, // Compress drops first
+        _ => 1,
+    };
+    kept_count >= min_count
+}
+
+fn action_capsule_width(kept_actions: usize) -> f32 {
+    if kept_actions == 0 {
+        WINDOW_WIDTH
+    } else {
+        // Window controls (94) + divider+gaps (5) + kept_actions * 32 - 2 + padding (20)
+        WINDOW_WIDTH + DIVIDER_WIDTH + TOOL_GAP + kept_actions as f32 * (TOOL_SIZE + TOOL_GAP)
+    }
+}
+
+fn action_capsule_limited(app: &App, kept_actions: usize) -> Element<'_, Message> {
+    if kept_actions == 0 {
+        return window_controls(app);
+    }
     let palette = app.palette;
-    row![action_tools(app), divider(palette), window_controls(app)]
-        .spacing(TOOL_GAP)
-        .align_y(Center)
-        .width(Length::Shrink)
-        .into()
+    let lang = app.language;
+    let mut items = row![].spacing(TOOL_GAP).align_y(Center);
+    for item in ACTION_ITEMS {
+        if action_visible_at(item.control, kept_actions) {
+            items = items.push(tool(
+                app,
+                item.control,
+                item.icon,
+                lang.pick(item.label_zh, item.label_en),
+                (item.message)(app),
+                false,
+            ));
+        }
+    }
+    row![
+        items.width(Length::Shrink),
+        divider(palette),
+        window_controls(app)
+    ]
+    .spacing(TOOL_GAP)
+    .align_y(Center)
+    .width(Length::Shrink)
+    .into()
+}
+
+fn compact_readout<'a>(
+    app: &'a App,
+    control: ToolbarControl,
+    readout: String,
+    reset: Message,
+    tip: &'a str,
+) -> Element<'a, Message> {
+    let palette = app.palette;
+    let hover = app.toolbar_hover(control);
+    let label = button(
+        container(text(readout).size(11).color(palette.muted))
+            .width(SLIDER_LABEL_WIDTH)
+            .center_y(theme::CONTROL)
+            .align_x(Center),
+    )
+    .padding(0)
+    .on_press(reset)
+    .style(move |_, status| theme::ghost_button_motion(palette, status, false, hover));
+
+    tooltip(
+        hover_area(block_window_drag(label), control),
+        super::hint(palette, tip),
+        tooltip::Position::Bottom,
+    )
+    .gap(8)
+    .delay(Duration::from_millis(450))
+    .into()
 }
 
 fn hover_area<'a>(content: Element<'a, Message>, control: ToolbarControl) -> Element<'a, Message> {

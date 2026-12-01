@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use iced::widget::{
-    Column, Row, Stack, button, container, mouse_area, space, stack, text, tooltip,
+    Column, Row, Stack, button, container, mouse_area, scrollable, space, stack, text, tooltip,
 };
 use iced::{
     Border, Center, Color, Element, Fill, Length, Padding, Rectangle, Shadow, Vector, border,
@@ -27,6 +27,7 @@ const CLOSE_BUTTON_INSET_LEFT: f32 = 5.0;
 const DIVIDER_WIDTH: f32 = 1.0;
 const DIVIDER_HEIGHT: f32 = 12.0;
 const WIN_SIDEBAR_GAP: f32 = 14.0;
+const WIN_TAB_MIN_WIDTH: f32 = 88.0;
 
 /// View-model entry for a single open document tab.
 #[derive(Debug, Clone, PartialEq)]
@@ -100,8 +101,11 @@ pub fn bar_top(app: &App, top_layout: theme::TopChromeLayout) -> f32 {
     }
 }
 
-/// Returns the logical bounding rectangle of the floating tab bar in window coordinates.
+/// Returns the logical bounding rectangle of the document tab strip in window coordinates.
 pub fn bar_rect(app: &App, window_width: f32) -> Rectangle {
+    if app.chrome_style == ChromeStyle::Windows {
+        return crate::ui::chrome::windows_tab_bar_rect(app, window_width);
+    }
     let top_layout = app.top_chrome_layout_at(window_width);
     let (left, right) = bar_insets(app, window_width);
     Rectangle {
@@ -144,15 +148,17 @@ pub fn view<'a>(
     window_width: f32,
     top_layout: theme::TopChromeLayout,
 ) -> Option<Element<'a, Message>> {
-    if app.chrome_style == ChromeStyle::Windows && !app.demo_tabs_enabled() {
-        return None;
-    }
     if !app.should_show_tab_bar() {
         return None;
     }
     let entries = app.tab_entries();
     if entries.len() <= 1 {
         return None;
+    }
+    // Windows renders its tabs inline inside the top-left floating capsule;
+    // only the detached tear-off mini-window ghost floats over the canvas.
+    if app.chrome_style == ChromeStyle::Windows {
+        return detach_ghost_layer(app, &entries, window_width);
     }
 
     let palette = app.palette;
@@ -223,13 +229,10 @@ pub fn view<'a>(
         };
         let item_style = theme::tab_item(palette, status, active);
 
-        let mut label = text(display_label)
+        let label = text(display_label)
             .size(TAB_FONT_SIZE)
             .color(item_style.text_color)
             .wrapping(text::Wrapping::None);
-        if active {
-            label = label.font(crate::ui::strong());
-        }
 
         let tab_surface = container(label)
             .width(Fill)
@@ -262,35 +265,36 @@ pub fn view<'a>(
 
         let show_close = hovered && slot_width >= 48.0;
         let slot_content: Element<'a, Message> = if show_close {
-            let close_btn = button(
-                container(
-                    Icon::Close.view(11.0, if active { palette.text } else { palette.muted }),
-                )
-                .center(CLOSE_BUTTON_SIZE),
-            )
-            .width(CLOSE_BUTTON_SIZE)
-            .height(CLOSE_BUTTON_SIZE)
-            .padding(0)
-            .on_press(Message::CloseTab(index))
-            .style(move |_, status| {
-                let bg = match status {
-                    button::Status::Pressed => Some(palette.pressed),
-                    button::Status::Hovered => Some(Color {
-                        a: if palette.is_dark { 0.65 } else { 0.70 },
-                        ..palette.hover
-                    }),
-                    _ => None,
-                };
-                button::Style {
-                    background: bg.map(Into::into),
-                    text_color: palette.text,
-                    border: Border {
-                        radius: border::radius(CLOSE_BUTTON_SIZE / 2.0),
-                        ..Border::default()
-                    },
-                    ..button::Style::default()
-                }
-            });
+            let close_color = if active {
+                item_style.text_color
+            } else {
+                palette.muted
+            };
+            let close_btn =
+                button(container(Icon::Close.view(11.0, close_color)).center(CLOSE_BUTTON_SIZE))
+                    .width(CLOSE_BUTTON_SIZE)
+                    .height(CLOSE_BUTTON_SIZE)
+                    .padding(0)
+                    .on_press(Message::CloseTab(index))
+                    .style(move |_, status| {
+                        let bg = match status {
+                            button::Status::Pressed => Some(palette.pressed),
+                            button::Status::Hovered => Some(Color {
+                                a: if palette.is_dark { 0.65 } else { 0.70 },
+                                ..palette.hover
+                            }),
+                            _ => None,
+                        };
+                        button::Style {
+                            background: bg.map(Into::into),
+                            text_color: palette.text,
+                            border: Border {
+                                radius: border::radius(CLOSE_BUTTON_SIZE / 2.0),
+                                ..Border::default()
+                            },
+                            ..button::Style::default()
+                        }
+                    });
 
             let close_overlay = container(close_btn)
                 .width(Fill)
@@ -434,161 +438,7 @@ pub fn view<'a>(
         })
         .into();
 
-    if let Some(drag) = app.tab_drag
-        && (drag.detached || drag.detach_morph.value > 0.01)
-        && let Some(cursor) = drag.current
-        && let Some(entry) = entries.get(drag.index)
-    {
-        let t = drag.detach_morph.value.clamp(0.0, 1.0);
-        let header_height = theme::TAB_BAR_HEIGHT;
-        let base_width = 200.0_f32.min((window_width - 32.0).max(120.0));
-        let expanded_width = 236.0_f32.min((window_width - 32.0).max(140.0));
-        let ghost_width = base_width + (expanded_width - base_width) * t;
-        let ghost_height = header_height + 124.0 * t;
-        let capsule_radius = theme::tab_bar_radius(palette.chrome);
-        let outer_radius = capsule_radius + (12.0 - capsule_radius) * t;
-
-        // Keep the top capsule text anchored under the cursor while the outer
-        // rounded rectangle grows downward into a mini application window.
-        let ghost_x =
-            (cursor.x - ghost_width / 2.0).clamp(8.0, (window_width - ghost_width - 8.0).max(8.0));
-        let ghost_y = (cursor.y - header_height / 2.0).max(8.0);
-        let ghost_label = truncate_tab_title(
-            &entry.full_label(),
-            (ghost_width - 32.0).max(40.0),
-            TAB_FONT_SIZE,
-        );
-
-        let header = container(
-            text(ghost_label)
-                .size(TAB_FONT_SIZE)
-                .font(crate::ui::strong())
-                .color(palette.text)
-                .wrapping(text::Wrapping::None),
-        )
-        .width(Fill)
-        .height(header_height)
-        .align_x(Center)
-        .align_y(Center)
-        .padding([0.0, 14.0]);
-
-        let mut card_content = Column::new().width(Fill).height(Fill).push(header);
-
-        let body_inset = 6.0;
-        let body_height = (ghost_height - header_height - body_inset).max(0.0);
-        if body_height >= 6.0 {
-            let page_card =
-                container(space().width(Fill).height(Fill)).style(move |_| container::Style {
-                    background: Some(
-                        Color {
-                            a: (if palette.is_dark { 0.14 } else { 0.88 }) * t,
-                            ..Color::WHITE
-                        }
-                        .into(),
-                    ),
-                    border: Border {
-                        color: Color {
-                            a: (if palette.is_dark { 0.22 } else { 0.16 }) * t,
-                            ..palette.border
-                        },
-                        width: 1.0,
-                        radius: border::radius(4.0),
-                    },
-                    ..container::Style::default()
-                });
-
-            let inner_window = container(
-                container(page_card)
-                    .width(Length::Fixed((ghost_width * 0.42).max(48.0)))
-                    .height(Fill)
-                    .padding(Padding {
-                        top: 8.0,
-                        right: 0.0,
-                        bottom: 6.0,
-                        left: 0.0,
-                    }),
-            )
-            .width(Fill)
-            .height(body_height)
-            .align_x(Center)
-            .align_y(iced::Bottom)
-            .style(move |_| container::Style {
-                background: Some(
-                    Color {
-                        a: (if palette.is_dark { 0.88 } else { 0.94 }) * t,
-                        ..palette.canvas
-                    }
-                    .into(),
-                ),
-                border: Border {
-                    color: Color {
-                        a: (if palette.is_dark { 0.36 } else { 0.28 }) * t,
-                        ..palette.border
-                    },
-                    width: 1.0,
-                    radius: border::radius(7.0),
-                },
-                ..container::Style::default()
-            });
-
-            card_content = card_content.push(
-                container(inner_window)
-                    .width(Fill)
-                    .height(Fill)
-                    .align_y(iced::Bottom)
-                    .padding(Padding {
-                        top: 0.0,
-                        right: body_inset,
-                        bottom: body_inset,
-                        left: body_inset,
-                    }),
-            );
-        }
-
-        let ghost_card = container(card_content)
-            .width(ghost_width)
-            .height(ghost_height)
-            .clip(true)
-            .style(move |_| container::Style {
-                background: Some(
-                    Color {
-                        a: if palette.is_dark { 0.92 } else { 0.95 },
-                        ..palette.surface
-                    }
-                    .into(),
-                ),
-                border: Border {
-                    color: Color {
-                        a: if palette.is_dark { 0.58 } else { 0.46 },
-                        ..palette.border
-                    },
-                    width: 1.0,
-                    radius: border::radius(outer_radius),
-                },
-                shadow: Shadow {
-                    color: Color::from_rgba(
-                        0.0,
-                        0.0,
-                        0.0,
-                        (if palette.is_dark { 0.44 } else { 0.20 }) * (0.75 + 0.25 * t),
-                    ),
-                    offset: Vector::new(0.0, 6.0 + 6.0 * t),
-                    blur_radius: 14.0 + 10.0 * t,
-                },
-                text_color: Some(palette.text),
-                ..container::Style::default()
-            });
-
-        let ghost_layer = container(ghost_card)
-            .width(Fill)
-            .height(Fill)
-            .padding(Padding {
-                top: ghost_y,
-                left: ghost_x,
-                right: 0.0,
-                bottom: 0.0,
-            });
-
+    if let Some(ghost_layer) = detach_ghost_layer(app, &entries, window_width) {
         return Some(
             stack![bar_layer, ghost_layer]
                 .width(Fill)
@@ -598,6 +448,416 @@ pub fn view<'a>(
     }
 
     Some(bar_layer)
+}
+
+/// Renders the inline horizontal tab strip inside the Windows top-left floating
+/// capsule. Tabs share equal width down to `WIN_TAB_MIN_WIDTH` (88 px) and then
+/// scroll smoothly horizontally with a hidden scrollbar.
+pub fn windows_inline_strip<'a>(
+    app: &'a App,
+    zone_width: f32,
+    height: f32,
+) -> Element<'a, Message> {
+    let entries = app.tab_entries();
+    let visible: Vec<(usize, &TabEntry)> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.width_weight > 0.01)
+        .collect();
+    if visible.is_empty() {
+        return space().width(Fill).height(height).into();
+    }
+
+    let palette = app.palette;
+    let count = entries.len();
+    let active_idx = app.active_tab.min(count.saturating_sub(1));
+    let hovered_idx = app.hovered_tab.filter(|&idx| idx < count);
+    let dragging_moved = app.tab_drag.as_ref().is_some_and(|drag| drag.moved);
+    let dragged_index = app.tab_drag.as_ref().map(|drag| drag.index);
+
+    let visible_count = visible.len();
+    let divider_count = if visible_count > 2 {
+        (visible_count - 1) as f32
+    } else {
+        0.0
+    };
+    let available_width = (zone_width - divider_count * DIVIDER_WIDTH).max(48.0);
+    let needs_scroll = (available_width / visible_count as f32) < WIN_TAB_MIN_WIDTH;
+    let total_weight: f32 = visible
+        .iter()
+        .map(|(_, entry)| entry.width_weight)
+        .sum::<f32>()
+        .max(0.001);
+
+    let mut row = Row::new()
+        .width(if needs_scroll { Length::Shrink } else { Fill })
+        .height(height)
+        .align_y(Center);
+
+    for (pos, &(index, entry)) in visible.iter().enumerate() {
+        let active = index == active_idx && !entry.closing;
+        let hovered = hovered_idx == Some(index) && !entry.closing && !dragging_moved;
+        let pressed = dragged_index == Some(index) && !dragging_moved;
+        let slot_width = if needs_scroll {
+            (WIN_TAB_MIN_WIDTH * entry.width_weight).max(1.0)
+        } else {
+            available_width * (entry.width_weight / total_weight)
+        };
+        let pad_x = (TAB_HORIZONTAL_PAD * 0.8).min(slot_width * 0.22);
+        let max_text_px = (slot_width - pad_x * 2.0).max(0.0);
+        let full_label = entry.full_label();
+        let display_label = if slot_width >= 32.0 {
+            truncate_tab_title(&full_label, max_text_px, TAB_FONT_SIZE)
+        } else {
+            String::new()
+        };
+
+        let status = if pressed {
+            button::Status::Pressed
+        } else if hovered {
+            button::Status::Hovered
+        } else {
+            button::Status::Active
+        };
+        let item_style = theme::tab_item(palette, status, active);
+
+        let label = text(display_label)
+            .size(TAB_FONT_SIZE)
+            .color(item_style.text_color)
+            .wrapping(text::Wrapping::None);
+
+        let tab_surface = container(label)
+            .width(Fill)
+            .height(Fill)
+            .align_x(Center)
+            .align_y(Center)
+            .padding(Padding {
+                top: 0.0,
+                right: pad_x,
+                bottom: 0.0,
+                left: pad_x,
+            })
+            .clip(true)
+            .style(move |_| container::Style {
+                background: item_style.background,
+                border: item_style.border,
+                shadow: item_style.shadow,
+                text_color: Some(item_style.text_color),
+                ..container::Style::default()
+            });
+
+        let tab_pressable: Element<'a, Message> = if entry.closing {
+            tab_surface.into()
+        } else {
+            mouse_area(tab_surface)
+                .on_press(Message::TabPress(index))
+                .interaction(iced::mouse::Interaction::Pointer)
+                .into()
+        };
+
+        let show_close = hovered && slot_width >= 48.0;
+        let slot_content: Element<'a, Message> = if show_close {
+            let close_color = if active {
+                item_style.text_color
+            } else {
+                palette.muted
+            };
+            let close_btn =
+                button(container(Icon::Close.view(11.0, close_color)).center(CLOSE_BUTTON_SIZE))
+                    .width(CLOSE_BUTTON_SIZE)
+                    .height(CLOSE_BUTTON_SIZE)
+                    .padding(0)
+                    .on_press(Message::CloseTab(index))
+                    .style(move |_, status| {
+                        let bg = match status {
+                            button::Status::Pressed => Some(palette.pressed),
+                            button::Status::Hovered => Some(Color {
+                                a: if palette.is_dark { 0.65 } else { 0.70 },
+                                ..palette.hover
+                            }),
+                            _ => None,
+                        };
+                        button::Style {
+                            background: bg.map(Into::into),
+                            text_color: palette.text,
+                            border: Border {
+                                radius: border::radius(CLOSE_BUTTON_SIZE / 2.0),
+                                ..Border::default()
+                            },
+                            ..button::Style::default()
+                        }
+                    });
+
+            let close_overlay = container(close_btn)
+                .width(Fill)
+                .height(Fill)
+                .align_x(iced::Left)
+                .align_y(Center)
+                .padding(Padding {
+                    left: CLOSE_BUTTON_INSET_LEFT,
+                    ..Padding::ZERO
+                });
+
+            stack![tab_pressable, close_overlay]
+                .width(Fill)
+                .height(Fill)
+                .into()
+        } else {
+            tab_pressable
+        };
+
+        let hover_tracked = mouse_area(slot_content)
+            .on_enter(Message::TabHover {
+                index,
+                hovered: true,
+            })
+            .on_exit(Message::TabHover {
+                index,
+                hovered: false,
+            });
+
+        let item_width = if needs_scroll {
+            Length::Fixed(slot_width)
+        } else {
+            Length::FillPortion(((entry.width_weight * 1000.0).round() as u16).max(1))
+        };
+
+        let wrapped = if dragging_moved || entry.closing {
+            container(hover_tracked).width(item_width).height(Fill)
+        } else {
+            container(
+                tooltip(
+                    hover_tracked,
+                    crate::ui::hint(palette, full_label),
+                    tooltip::Position::Bottom,
+                )
+                .gap(6)
+                .delay(Duration::from_millis(350)),
+            )
+            .width(item_width)
+            .height(Fill)
+        };
+
+        row = row.push(wrapped);
+
+        if visible_count > 2 && pos + 1 < visible_count {
+            let active_pos = visible
+                .iter()
+                .position(|(idx, _)| *idx == active_idx)
+                .unwrap_or(usize::MAX);
+            let hovered_pos =
+                hovered_idx.and_then(|h| visible.iter().position(|(idx, _)| *idx == h));
+            let visible_div = !entry.closing
+                && !visible[pos + 1].1.closing
+                && show_divider(visible_count, pos, active_pos, hovered_pos);
+            let divider_color = if visible_div {
+                Color {
+                    a: if palette.is_dark { 0.34 } else { 0.45 },
+                    ..palette.border
+                }
+            } else {
+                Color::TRANSPARENT
+            };
+            row = row.push(
+                container(space().width(DIVIDER_WIDTH).height(DIVIDER_HEIGHT)).style(move |_| {
+                    container::Style {
+                        background: Some(divider_color.into()),
+                        ..container::Style::default()
+                    }
+                }),
+            );
+        }
+    }
+
+    if needs_scroll {
+        scrollable(row)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::hidden(),
+            ))
+            .width(Fill)
+            .height(height)
+            .style(move |_, status| {
+                let base = theme::scroller(palette, status);
+                let mut rail = base.horizontal_rail;
+                rail.background = None;
+                rail.scroller.background = Color::TRANSPARENT.into();
+                scrollable::Style {
+                    container: container::Style::default(),
+                    vertical_rail: rail,
+                    horizontal_rail: rail,
+                    gap: None,
+                    auto_scroll: base.auto_scroll,
+                }
+            })
+            .into()
+    } else {
+        row.into()
+    }
+}
+
+fn detach_ghost_layer<'a>(
+    app: &'a App,
+    entries: &[TabEntry],
+    window_width: f32,
+) -> Option<Element<'a, Message>> {
+    let drag = app.tab_drag?;
+    if !drag.detached && drag.detach_morph.value <= 0.01 {
+        return None;
+    }
+    let cursor = drag.current?;
+    let entry = entries.get(drag.index)?;
+    let palette = app.palette;
+
+    let t = drag.detach_morph.value.clamp(0.0, 1.0);
+    let header_height = theme::TAB_BAR_HEIGHT;
+    let base_width = 200.0_f32.min((window_width - 32.0).max(120.0));
+    let expanded_width = 236.0_f32.min((window_width - 32.0).max(140.0));
+    let ghost_width = base_width + (expanded_width - base_width) * t;
+    let ghost_height = header_height + 124.0 * t;
+    let capsule_radius = theme::tab_bar_radius(palette.chrome);
+    let outer_radius = capsule_radius + (12.0 - capsule_radius) * t;
+
+    let ghost_x =
+        (cursor.x - ghost_width / 2.0).clamp(8.0, (window_width - ghost_width - 8.0).max(8.0));
+    let ghost_y = (cursor.y - header_height / 2.0).max(8.0);
+    let ghost_label = truncate_tab_title(
+        &entry.full_label(),
+        (ghost_width - 32.0).max(40.0),
+        TAB_FONT_SIZE,
+    );
+
+    let header = container(
+        text(ghost_label)
+            .size(TAB_FONT_SIZE)
+            .font(crate::ui::strong())
+            .color(palette.text)
+            .wrapping(text::Wrapping::None),
+    )
+    .width(Fill)
+    .height(header_height)
+    .align_x(Center)
+    .align_y(Center)
+    .padding([0.0, 14.0]);
+
+    let mut card_content = Column::new().width(Fill).height(Fill).push(header);
+
+    let body_inset = 6.0;
+    let body_height = (ghost_height - header_height - body_inset).max(0.0);
+    if body_height >= 6.0 {
+        let page_card =
+            container(space().width(Fill).height(Fill)).style(move |_| container::Style {
+                background: Some(
+                    Color {
+                        a: (if palette.is_dark { 0.14 } else { 0.88 }) * t,
+                        ..Color::WHITE
+                    }
+                    .into(),
+                ),
+                border: Border {
+                    color: Color {
+                        a: (if palette.is_dark { 0.22 } else { 0.16 }) * t,
+                        ..palette.border
+                    },
+                    width: 1.0,
+                    radius: border::radius(4.0),
+                },
+                ..container::Style::default()
+            });
+
+        let inner_window = container(
+            container(page_card)
+                .width(Length::Fixed((ghost_width * 0.42).max(48.0)))
+                .height(Fill)
+                .padding(Padding {
+                    top: 8.0,
+                    right: 0.0,
+                    bottom: 6.0,
+                    left: 0.0,
+                }),
+        )
+        .width(Fill)
+        .height(body_height)
+        .align_x(Center)
+        .align_y(iced::Bottom)
+        .style(move |_| container::Style {
+            background: Some(
+                Color {
+                    a: (if palette.is_dark { 0.88 } else { 0.94 }) * t,
+                    ..palette.canvas
+                }
+                .into(),
+            ),
+            border: Border {
+                color: Color {
+                    a: (if palette.is_dark { 0.36 } else { 0.28 }) * t,
+                    ..palette.border
+                },
+                width: 1.0,
+                radius: border::radius(7.0),
+            },
+            ..container::Style::default()
+        });
+
+        card_content = card_content.push(
+            container(inner_window)
+                .width(Fill)
+                .height(Fill)
+                .align_y(iced::Bottom)
+                .padding(Padding {
+                    top: 0.0,
+                    right: body_inset,
+                    bottom: body_inset,
+                    left: body_inset,
+                }),
+        );
+    }
+
+    let ghost_card = container(card_content)
+        .width(ghost_width)
+        .height(ghost_height)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(
+                Color {
+                    a: if palette.is_dark { 0.92 } else { 0.95 },
+                    ..palette.surface
+                }
+                .into(),
+            ),
+            border: Border {
+                color: Color {
+                    a: if palette.is_dark { 0.58 } else { 0.46 },
+                    ..palette.border
+                },
+                width: 1.0,
+                radius: border::radius(outer_radius),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(
+                    0.0,
+                    0.0,
+                    0.0,
+                    (if palette.is_dark { 0.44 } else { 0.20 }) * (0.75 + 0.25 * t),
+                ),
+                offset: Vector::new(0.0, 6.0 + 6.0 * t),
+                blur_radius: 14.0 + 10.0 * t,
+            },
+            text_color: Some(palette.text),
+            ..container::Style::default()
+        });
+
+    Some(
+        container(ghost_card)
+            .width(Fill)
+            .height(Fill)
+            .padding(Padding {
+                top: ghost_y,
+                left: ghost_x,
+                right: 0.0,
+                bottom: 0.0,
+            })
+            .into(),
+    )
 }
 
 /// Estimates the logical advance width of a single Unicode scalar value at

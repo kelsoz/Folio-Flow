@@ -648,7 +648,10 @@ impl App {
             detached: false,
             detach_morph: Tween::new(0.0),
         });
-        select_task
+        Task::batch([
+            select_task,
+            super::native_window::set_window_movable_task(false),
+        ])
     }
 
     pub(super) fn tab_drag_move(&mut self, position: Point) {
@@ -761,11 +764,12 @@ impl App {
     }
 
     pub(super) fn tab_drag_release(&mut self) -> Task<Message> {
+        let restore_movable = super::native_window::set_window_movable_task(true);
         let Some(drag) = self.tab_drag.take() else {
-            return Task::none();
+            return restore_movable;
         };
         if drag.detached {
-            return self.detach_tab_to_window(drag.index);
+            return Task::batch([restore_movable, self.detach_tab_to_window(drag.index)]);
         }
         if drag.moved
             && let Some(cursor) = drag.current
@@ -801,7 +805,7 @@ impl App {
         {
             slot.width.retarget(1.0, motion::duration::TAB_DETACH);
         }
-        Task::none()
+        restore_movable
     }
 
     fn detach_tab_to_window(&mut self, index: usize) -> Task<Message> {

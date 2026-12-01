@@ -1010,10 +1010,6 @@ impl App {
         (clamped > min + 1.0).then_some(clamped.round())
     }
 
-    pub(crate) fn demo_tabs_enabled(&self) -> bool {
-        self.options.demo_tabs
-    }
-
     pub(crate) fn secondary_toolbar_height(&self) -> f32 {
         if self.chrome_style == theme::ChromeStyle::MacOs && self.should_show_tab_bar() {
             theme::TAB_BAR_HEIGHT

@@ -135,6 +135,21 @@ fn shape_window(window: &dyn window::Window, border_color: u32, canvas_color: u3
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn set_window_movable_task(movable: bool) -> Task<Message> {
+    if cfg!(test) {
+        return Task::none();
+    }
+    window::oldest()
+        .and_then(move |id| window::run(id, move |w| macos::set_movable(w, movable)))
+        .discard()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn set_window_movable_task(_movable: bool) -> Task<Message> {
+    Task::none()
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn toggle_maximize_task() -> Task<Message> {
     if cfg!(test) {
         return Task::none();
@@ -465,6 +480,15 @@ mod macos {
                     let _ = objc2::ffi::class_addMethod(cls, selector, imp, c"v@:@".as_ptr());
                 }
             }
+        }
+    }
+
+    pub fn set_movable(window: &dyn window::Window, movable: bool) {
+        let Some(ns_window) = (unsafe { ns_window_from(window) }) else {
+            return;
+        };
+        unsafe {
+            let _: () = msg_send![ns_window, setMovable: Bool::new(movable)];
         }
     }
 

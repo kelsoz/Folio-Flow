@@ -186,13 +186,15 @@ pub fn view<'a>(
     }
 
     let edge = theme::edge_for(app.chrome_style, size.width);
+    let right_inset =
+        app.reader_insets_at(size.width).right + crate::ui::viewer::FIT_WIDTH_RIGHT_INSET;
     let show_popover = app.annotation.active_tool_has_properties();
     let cluster_width = if show_popover {
         POPOVER_WIDTH + POPOVER_GAP + RAIL_WIDTH
     } else {
         RAIL_WIDTH
     };
-    let offset_x = (1.0 - progress) * (cluster_width + edge + SHADOW_CLEARANCE);
+    let offset_x = (1.0 - progress) * (cluster_width + right_inset + SHADOW_CLEARANCE);
 
     let mut cluster = row![].spacing(POPOVER_GAP).align_y(Center);
     if show_popover {
@@ -212,7 +214,7 @@ pub fn view<'a>(
         .align_y(Center)
         .padding(Padding {
             top: top_layout.content_top,
-            right: edge,
+            right: right_inset,
             bottom: edge,
             left: edge,
         });

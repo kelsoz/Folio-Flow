@@ -63,6 +63,9 @@ const MAX_STALE_SCALES: usize = 4;
 const SCROLLBAR_WIDTH: f32 = 8.0;
 const SCROLLBAR_INSET: f32 = 3.0;
 const SCROLLBAR_MIN: f32 = 36.0;
+/// Distance from the viewer viewport's right edge to the right edge of a
+/// `Fit::Width` page (`MARGIN + SCROLLBAR_WIDTH / 2.0`), clearing the scrollbar.
+pub const FIT_WIDTH_RIGHT_INSET: f32 = MARGIN + SCROLLBAR_WIDTH * 0.5;
 /// Distance a mouse wheel notch scrolls.
 const WHEEL_LINE: f32 = 56.0;
 /// How far the cursor may stray between press and release for the two to

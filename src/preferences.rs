@@ -1,11 +1,16 @@
 //! Per-user preferences, independent of the portable executable location.
-use std::{io, path::PathBuf};
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::Language;
 use crate::ui::dialog::ExportFormat;
 
+pub const MAX_RECENT_FILES: usize = 10;
 const VALID_EXPORT_SCALES: [f32; 4] = [1.0, 1.5, 2.0, 3.0];
 const VALID_EXPORT_QUALITIES: [u8; 3] = [60, 75, 90];
 
@@ -247,6 +252,138 @@ fn write_export_preferences(path: &std::path::Path, prefs: ExportPreferences) ->
     std::fs::write(path, bytes)
 }
 
+fn clean_recent_path(path: PathBuf) -> PathBuf {
+    let resolved = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&path))
+            .unwrap_or(path)
+    };
+    let raw = resolved.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(verbatim) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(verbatim)
+    } else {
+        resolved
+    }
+}
+
+fn sanitize_recent_files(raw: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for path in raw {
+        if path.as_os_str().is_empty() {
+            continue;
+        }
+        let cleaned = clean_recent_path(path);
+        let key = crate::instance::normalize_document_key(&cleaned);
+        if out
+            .iter()
+            .any(|existing: &PathBuf| crate::instance::normalize_document_key(existing) == key)
+        {
+            continue;
+        }
+        out.push(cleaned);
+        if out.len() >= MAX_RECENT_FILES {
+            break;
+        }
+    }
+    out
+}
+
+pub fn record_recent_file(paths: &mut Vec<PathBuf>, path: PathBuf) -> bool {
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    let cleaned = clean_recent_path(path);
+    let key = crate::instance::normalize_document_key(&cleaned);
+    if paths
+        .first()
+        .is_some_and(|first| crate::instance::normalize_document_key(first) == key)
+    {
+        return false;
+    }
+    paths.retain(|existing| crate::instance::normalize_document_key(existing) != key);
+    paths.insert(0, cleaned);
+    paths.truncate(MAX_RECENT_FILES);
+    true
+}
+
+pub fn remove_recent_file(paths: &mut Vec<PathBuf>, path: &Path) -> bool {
+    let key = crate::instance::normalize_document_key(path);
+    let before = paths.len();
+    paths.retain(|existing| crate::instance::normalize_document_key(existing) != key);
+    paths.len() != before
+}
+
+/// Builds concise menu labels for recent documents, appending the parent folder
+/// name only when multiple entries share the same file name.
+pub fn recent_display_labels(paths: &[PathBuf]) -> Vec<String> {
+    let names: Vec<String> = paths
+        .iter()
+        .map(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned())
+        })
+        .collect();
+
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for name in &names {
+        *counts.entry(name.to_lowercase()).or_insert(0) += 1;
+    }
+
+    paths
+        .iter()
+        .zip(names)
+        .map(|(path, name)| {
+            if counts.get(&name.to_lowercase()).copied().unwrap_or(0) > 1
+                && let Some(parent) = path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .filter(|p| !p.is_empty())
+            {
+                format!("{name} ({parent})")
+            } else {
+                name
+            }
+        })
+        .collect()
+}
+
+pub fn load_recent_files() -> Vec<PathBuf> {
+    directory()
+        .map(|p| p.join("recent.json"))
+        .map(|path| read_recent_files(&path))
+        .unwrap_or_default()
+}
+
+pub fn save_recent_files(paths: &[PathBuf]) -> io::Result<()> {
+    let path = directory()
+        .map(|p| p.join("recent.json"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No user config directory"))?;
+    write_recent_files(&path, paths)
+}
+
+fn read_recent_files(path: &Path) -> Vec<PathBuf> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<PathBuf>>(&raw).ok())
+        .map(sanitize_recent_files)
+        .unwrap_or_default()
+}
+
+fn write_recent_files(path: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let cleaned = sanitize_recent_files(paths.to_vec());
+    let bytes = serde_json::to_vec_pretty(&cleaned)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    std::fs::write(path, bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::i18n::Language;
@@ -324,5 +461,59 @@ mod tests {
             })
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recent_files_deduplicate_cap_and_roundtrip() {
+        let root = std::env::temp_dir().join(format!("folio-recent-{}", std::process::id()));
+        let path = root.join("recent.json");
+        assert!(super::read_recent_files(&path).is_empty());
+
+        let mut list = Vec::new();
+        for index in 0..(super::MAX_RECENT_FILES + 3) {
+            let file = root.join(format!("doc-{index}.pdf"));
+            assert!(super::record_recent_file(&mut list, file));
+        }
+        assert_eq!(list.len(), super::MAX_RECENT_FILES);
+        assert_eq!(
+            list[0],
+            root.join(format!("doc-{}.pdf", super::MAX_RECENT_FILES + 2))
+        );
+
+        // Recording the already-most-recent file is a no-op; older files move to front.
+        let newest = list[0].clone();
+        assert!(!super::record_recent_file(&mut list, newest));
+        let promoted = list[3].clone();
+        assert!(super::record_recent_file(&mut list, promoted.clone()));
+        assert_eq!(list[0], promoted);
+        assert_eq!(list.len(), super::MAX_RECENT_FILES);
+
+        super::write_recent_files(&path, &list).unwrap();
+        assert_eq!(super::read_recent_files(&path), list);
+
+        assert!(super::remove_recent_file(&mut list, &promoted));
+        assert_eq!(list.len(), super::MAX_RECENT_FILES - 1);
+        assert!(!super::remove_recent_file(&mut list, &promoted));
+
+        std::fs::write(&path, "not valid json").unwrap();
+        assert!(super::read_recent_files(&path).is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recent_display_labels_disambiguate_duplicate_names() {
+        let paths = vec![
+            std::path::PathBuf::from("/work/alpha/report.pdf"),
+            std::path::PathBuf::from("/work/beta/report.pdf"),
+            std::path::PathBuf::from("/work/gamma/slides.pdf"),
+        ];
+        assert_eq!(
+            super::recent_display_labels(&paths),
+            vec![
+                "report.pdf (alpha)".to_string(),
+                "report.pdf (beta)".to_string(),
+                "slides.pdf".to_string(),
+            ]
+        );
     }
 }

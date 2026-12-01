@@ -285,6 +285,9 @@ pub enum Message {
         path: Option<PathBuf>,
     },
     ToggleMore,
+    SetRecentMenu(bool),
+    OpenRecent(PathBuf),
+    ClearRecentFiles,
     Export,
     Print,
     PrintOwner {
@@ -575,6 +578,8 @@ pub struct App {
     pub toast: Option<Toast>,
     pub opening: Option<Opening>,
     pub more_open: bool,
+    pub recent_menu_open: bool,
+    pub recent_files: Vec<PathBuf>,
     pub remember_reading: bool,
     reading_store: crate::reading::Store,
     reading_path: Option<PathBuf>,
@@ -707,6 +712,12 @@ impl App {
             toast: None,
             opening: None,
             more_open: false,
+            recent_menu_open: false,
+            recent_files: if cfg!(test) {
+                Vec::new()
+            } else {
+                crate::preferences::load_recent_files()
+            },
             remember_reading: !cfg!(test) && crate::preferences::load_remember(),
             reading_store: crate::reading::Store::default(),
             reading_path: if cfg!(test) {
@@ -1072,6 +1083,26 @@ impl App {
         }
     }
 
+    fn close_more_menu(&mut self) {
+        self.more_open = false;
+        self.recent_menu_open = false;
+    }
+
+    fn record_recent(&mut self, path: PathBuf) {
+        if self.options.screenshot.is_some() || self.options.scroll_test.is_some() {
+            return;
+        }
+        if crate::preferences::record_recent_file(&mut self.recent_files, path) && !cfg!(test) {
+            let _ = crate::preferences::save_recent_files(&self.recent_files);
+        }
+    }
+
+    fn remove_recent(&mut self, path: &std::path::Path) {
+        if crate::preferences::remove_recent_file(&mut self.recent_files, path) && !cfg!(test) {
+            let _ = crate::preferences::save_recent_files(&self.recent_files);
+        }
+    }
+
     fn open(&mut self, path: PathBuf) {
         self.save_reading();
         self.reading_suppressed = false;
@@ -1084,7 +1115,7 @@ impl App {
         self.sidebar_animating = false;
         self.organizer_animating = false;
         self.last_wanted = None;
-        self.more_open = false;
+        self.close_more_menu();
         let request = self.engine.open(path.clone(), Some(self.plan()));
         self.opening = Some(Opening { request, path });
         self.sync_instance_documents();
@@ -1385,7 +1416,7 @@ impl App {
         };
         self.toast = None;
         self.opening = None;
-        self.more_open = false;
+        self.close_more_menu();
         self.reading_suppressed = false;
         self.external_drop = file_drop::State::default();
         self.dialog = None;
@@ -1552,7 +1583,7 @@ impl App {
             focus,
             selection,
         });
-        self.more_open = false;
+        self.close_more_menu();
     }
 
     fn undo_edit(&mut self) {
@@ -1909,6 +1940,7 @@ impl App {
             immersive: self.immersive,
             presenting: self.presenting(),
             dialog_open: self.dialog.is_some(),
+            recent_files: self.recent_files.clone(),
         }
     }
 
@@ -1917,12 +1949,15 @@ impl App {
             return Task::none();
         }
         let state = self.menu_state();
-        if self.last_menu_state == Some(state) {
+        if self.last_menu_state.as_ref() == Some(&state) {
             return Task::none();
         }
-        self.last_menu_state = Some(state);
+        self.last_menu_state = Some(state.clone());
         window::oldest()
-            .and_then(move |id| window::run(id, move |_| macos_menu::sync(state)))
+            .and_then(move |id| {
+                let state = state.clone();
+                window::run(id, move |_| macos_menu::sync(state))
+            })
             .discard()
     }
 
@@ -1934,6 +1969,14 @@ impl App {
             MenuCommand::Settings => self.handle(Message::ShowSettings),
             MenuCommand::Quit => self.handle(Message::WindowAction(WindowAction::Close)),
             MenuCommand::Open => self.handle(Message::OpenDialog),
+            MenuCommand::OpenRecent(index) => {
+                if let Some(path) = self.recent_files.get(index).cloned() {
+                    self.handle(Message::OpenRecent(path))
+                } else {
+                    Task::none()
+                }
+            }
+            MenuCommand::ClearRecent => self.handle(Message::ClearRecentFiles),
             MenuCommand::Save => self.handle(Message::Save),
             MenuCommand::SaveAs => self.handle(Message::SaveAs),
             MenuCommand::CloseDocument => self.handle(Message::CloseDocument),
@@ -1988,7 +2031,7 @@ impl App {
             message,
             Message::Save | Message::SaveAs | Message::WindowAction(WindowAction::Close)
         ) {
-            self.more_open = false;
+            self.close_more_menu();
         }
         if matches!(
             &message,
@@ -2107,7 +2150,7 @@ impl App {
                     self.immersive = !self.immersive;
                     self.toolbar_hover_control = None;
                     self.toolbar_hover_amount = Tween::new(0.0);
-                    self.more_open = false;
+                    self.close_more_menu();
                     self.notify(
                         if self.immersive {
                             self.language.pick(
@@ -2314,7 +2357,7 @@ impl App {
                 };
             }
             Message::OpenDialog => {
-                self.more_open = false;
+                self.close_more_menu();
                 if self.document_busy() {
                     return Task::none();
                 }
@@ -2447,7 +2490,7 @@ impl App {
                 self.commit_edit(next);
             }
             Message::Extract => {
-                self.more_open = false;
+                self.close_more_menu();
                 let Some(doc) = self.document().cloned() else {
                     return Task::none();
                 };
@@ -2505,7 +2548,7 @@ impl App {
                     {
                         return Task::none();
                     }
-                    self.more_open = false;
+                    self.close_more_menu();
                     self.toast = Some(Toast {
                         text: self
                             .language
@@ -2525,7 +2568,7 @@ impl App {
                 }
             }
             Message::Save => {
-                self.more_open = false;
+                self.close_more_menu();
                 let Some(doc) = self.document().cloned() else {
                     self.notify(
                         self.language
@@ -2551,7 +2594,7 @@ impl App {
                     );
                     return Task::none();
                 }
-                self.more_open = false;
+                self.close_more_menu();
                 self.toast = Some(Toast {
                     text: self.language.pick("正在保存 PDF…", "Saving PDF…").into(),
                     tone: Tone::Info,
@@ -2567,7 +2610,7 @@ impl App {
                 });
             }
             Message::CloseDocument => {
-                self.more_open = false;
+                self.close_more_menu();
                 if self.document().is_none() {
                     return Task::none();
                 }
@@ -2580,7 +2623,7 @@ impl App {
                 if self.document_busy() || self.opening.is_some() {
                     return Task::none();
                 }
-                self.more_open = false;
+                self.close_more_menu();
                 let suggested = if crate::formats::is_image(&doc.path) {
                     doc.path.with_extension("pdf")
                 } else {
@@ -2633,7 +2676,7 @@ impl App {
                     {
                         return Task::none();
                     }
-                    self.more_open = false;
+                    self.close_more_menu();
                     self.toast = Some(Toast {
                         text: self.language.pick("正在保存 PDF…", "Saving PDF…").into(),
                         tone: Tone::Info,
@@ -2686,7 +2729,24 @@ impl App {
                 pages,
                 path,
             } => self.dialog_destination(doc, serial, operation, pages, path),
-            Message::ToggleMore => self.more_open = !self.more_open,
+            Message::ToggleMore => {
+                self.more_open = !self.more_open;
+                self.recent_menu_open = false;
+            }
+            Message::SetRecentMenu(open) => {
+                self.recent_menu_open = self.more_open && open;
+            }
+            Message::OpenRecent(path) => {
+                self.close_more_menu();
+                return self.request_open(path);
+            }
+            Message::ClearRecentFiles => {
+                self.recent_files.clear();
+                self.recent_menu_open = false;
+                if !cfg!(test) {
+                    let _ = crate::preferences::save_recent_files(&self.recent_files);
+                }
+            }
             Message::ShowSettings => self.show_dialog(dialog::Kind::Settings),
             Message::ShowAbout => self.show_dialog(dialog::Kind::About),
             Message::ToggleRemember => {
@@ -2903,7 +2963,7 @@ impl App {
                     return Task::none();
                 }
                 if self.more_open {
-                    self.more_open = false;
+                    self.close_more_menu();
                     return Task::none();
                 } else if self.find.open {
                     return self.close_find();
@@ -2925,7 +2985,7 @@ impl App {
                 if self.document_busy() || self.opening.is_some() || self.dialog.is_some() {
                     return Task::none();
                 }
-                self.more_open = false;
+                self.close_more_menu();
                 self.external_drop.path = Some(path);
                 self.external_drop.hovering = true;
                 return external_position_task(None);
@@ -3135,7 +3195,9 @@ impl App {
                 } else {
                     None
                 };
+                let opened_path = doc.path.clone();
                 present(&mut self.viewer, &mut self.sidebar, &mut self.options, doc);
+                self.record_recent(opened_path);
                 self.sync_instance_documents();
                 if let Some(position) = restore {
                     self.viewer.restore_reading_position(&position);
@@ -3155,7 +3217,7 @@ impl App {
                 self.pending_job = None;
                 self.pending_print = None;
                 self.edit_animation = None;
-                self.more_open = false;
+                self.close_more_menu();
                 self.set_view(if self.options.organizer && !image {
                     ViewMode::Organizer
                 } else {
@@ -3274,6 +3336,9 @@ impl App {
                     return Task::none();
                 }
                 self.opening = None;
+                if !path.exists() {
+                    self.remove_recent(&path);
+                }
                 self.sync_instance_documents();
 
                 let name = path
@@ -3619,6 +3684,7 @@ impl App {
             .focused()
             .and_then(|source| self.edit_slot(source));
         self.viewer.update_document_info(info.clone());
+        self.record_recent(info.path.clone());
         self.sync_instance_documents();
         self.sidebar.update_document(&info);
         self.navigation.remap_after_save(&self.viewer_order);

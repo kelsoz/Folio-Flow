@@ -347,15 +347,16 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     }
 
     if app.more_open && !app.immersive {
+        let edge = theme::edge_for(app.chrome_style, size.width);
         layers =
             layers.push(mouse_area(space().width(Fill).height(Fill)).on_press(Message::Escape));
         layers = layers.push(
-            container(more_menu(app))
+            container(more_menu(app, size.width - edge * 2.0))
                 .width(Fill)
                 .height(Fill)
                 .align_x(iced::Left)
                 .padding(Padding {
-                    left: theme::edge_for(app.chrome_style, size.width),
+                    left: edge,
                     top: top_layout.primary_bottom + 8.0,
                     ..Padding::ZERO
                 }),
@@ -594,7 +595,12 @@ pub(crate) fn tool<'a>(
     .into()
 }
 
-fn more_menu(app: &App) -> Element<'_, Message> {
+fn more_menu(app: &App, available_width: f32) -> Element<'_, Message> {
+    const MENU_WIDTH: f32 = 220.0;
+    const MENU_PADDING: f32 = 6.0;
+    const SUBMENU_GAP: f32 = 4.0;
+    const RECENT_ROW_OFFSET: f32 = 34.0;
+
     let palette = app.palette;
     let lang = app.language;
     let ready = app.viewer.document().is_some() && !app.document_busy() && app.opening.is_none();
@@ -603,69 +609,205 @@ fn more_menu(app: &App) -> Element<'_, Message> {
             .width(Fill)
             .style(move |_| theme::rule(palette))
     };
-    container(
+    let primary_item = |label, shortcut, message| -> Element<'_, Message> {
+        mouse_area(menu_item(label, shortcut, message, palette))
+            .on_enter(Message::SetRecentMenu(false))
+            .into()
+    };
+
+    let recent_trigger = recent_menu_trigger(
+        lang.pick("最近打开", "Open Recent"),
+        !app.document_busy(),
+        app.recent_menu_open,
+        palette,
+    );
+
+    let primary = container(
         column![
-            menu_item(
+            primary_item(
                 lang.pick("打开…", "Open…"),
                 "Ctrl+O",
                 (!app.document_busy()).then_some(Message::OpenDialog),
-                palette
             ),
-            menu_item(
+            recent_trigger,
+            primary_item(
                 lang.pick("保存", "Save"),
                 "Ctrl+S",
                 (ready && app.edits.dirty()).then_some(Message::Save),
-                palette
             ),
-            menu_item(
+            primary_item(
                 lang.pick("另存为…", "Save As…"),
                 "Ctrl+Shift+S",
                 ready.then_some(Message::SaveAs),
-                palette
             ),
-            menu_item(
+            primary_item(
                 lang.pick("关闭当前文档", "Close Document"),
                 "",
                 ready.then_some(Message::CloseDocument),
-                palette
             ),
             rule(),
-            menu_item(
+            primary_item(
                 lang.pick("导出…", "Export…"),
                 "Ctrl+E",
                 ready.then_some(Message::Export),
-                palette
             ),
             if app.window_size.width < 1280.0 {
-                menu_item(
+                primary_item(
                     lang.pick("压缩 PDF…", "Compress PDF…"),
                     "",
                     ready.then_some(Message::Compact),
-                    palette,
                 )
             } else {
                 space().height(0).into()
             },
             rule(),
-            menu_item(
+            primary_item(
                 lang.pick("设置…", "Settings…"),
                 "",
                 Some(Message::ShowSettings),
-                palette
             ),
-            menu_item(
+            primary_item(
                 lang.pick("退出", "Quit"),
                 "",
                 Some(Message::WindowAction(crate::app::WindowAction::Close)),
-                palette
             ),
         ]
         .spacing(3)
-        .width(220),
+        .width(MENU_WIDTH),
     )
-    .padding(6)
-    .style(move |_| theme::popover(palette))
-    .into()
+    .padding(MENU_PADDING)
+    .style(move |_| theme::popover(palette));
+
+    let mut content = row![primary];
+    if app.recent_menu_open {
+        let submenu_width =
+            (available_width - MENU_WIDTH - MENU_PADDING * 2.0 - SUBMENU_GAP - MENU_PADDING * 2.0)
+                .clamp(180.0, 280.0);
+        let submenu = container(recent_submenu(app, submenu_width)).padding(Padding {
+            top: RECENT_ROW_OFFSET,
+            left: SUBMENU_GAP,
+            ..Padding::ZERO
+        });
+        content = content.push(submenu);
+    }
+
+    mouse_area(content)
+        .on_exit(Message::SetRecentMenu(false))
+        .into()
+}
+
+fn recent_menu_trigger<'a>(
+    label: &'a str,
+    enabled: bool,
+    expanded: bool,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let text_color = if enabled { palette.text } else { palette.faint };
+    let chevron_color = if enabled {
+        palette.muted
+    } else {
+        palette.faint
+    };
+    let btn = button(
+        row![
+            text(label).size(theme::TEXT_SMALL).color(text_color),
+            space().width(Fill),
+            Icon::ChevronRight.view(13.0, chevron_color),
+        ]
+        .align_y(Center),
+    )
+    .padding([7, 9])
+    .width(Fill)
+    .on_press_maybe(enabled.then_some(Message::SetRecentMenu(true)))
+    .style(move |_, status| {
+        let effective = if expanded && matches!(status, button::Status::Active) {
+            button::Status::Hovered
+        } else {
+            status
+        };
+        theme::ghost_button(palette, effective, false)
+    });
+
+    mouse_area(btn)
+        .on_enter(Message::SetRecentMenu(true))
+        .into()
+}
+
+fn recent_submenu(app: &App, width: f32) -> Element<'_, Message> {
+    let palette = app.palette;
+    let lang = app.language;
+    let enabled = !app.document_busy();
+
+    let mut items = column![].spacing(3).width(width);
+    if app.recent_files.is_empty() {
+        items = items.push(
+            container(
+                text(lang.pick("暂无最近打开的文档", "No recent documents"))
+                    .size(theme::TEXT_SMALL)
+                    .color(palette.muted),
+            )
+            .padding([7, 9])
+            .width(Fill),
+        );
+    } else {
+        let labels = crate::preferences::recent_display_labels(&app.recent_files);
+        let current_key = app
+            .viewer
+            .document()
+            .map(|doc| crate::instance::normalize_document_key(&doc.path));
+
+        for (path, label) in app.recent_files.iter().zip(labels) {
+            let is_current = current_key.as_deref()
+                == Some(crate::instance::normalize_document_key(path).as_str());
+            let color = if enabled { palette.text } else { palette.faint };
+            let mut line = row![].spacing(6).align_y(Center);
+            if is_current {
+                line = line.push(text("●").size(8).color(palette.accent));
+            }
+            line = line.push(
+                container(
+                    text(label)
+                        .size(theme::TEXT_SMALL)
+                        .color(color)
+                        .wrapping(text::Wrapping::None),
+                )
+                .width(Fill)
+                .clip(true),
+            );
+            let entry = button(line)
+                .padding([7, 9])
+                .width(Fill)
+                .on_press_maybe(enabled.then(|| Message::OpenRecent(path.clone())))
+                .style(move |_, status| theme::ghost_button(palette, status, false));
+            items = items.push(
+                tooltip(
+                    entry,
+                    hint(palette, path.to_string_lossy().into_owned()),
+                    tooltip::Position::Right,
+                )
+                .gap(8)
+                .delay(Duration::from_millis(500)),
+            );
+        }
+
+        items = items
+            .push(
+                container(space().height(1))
+                    .width(Fill)
+                    .style(move |_| theme::rule(palette)),
+            )
+            .push(menu_item(
+                lang.pick("清除最近记录", "Clear Recent"),
+                "",
+                Some(Message::ClearRecentFiles),
+                palette,
+            ));
+    }
+
+    container(items)
+        .padding(6)
+        .style(move |_| theme::popover(palette))
+        .into()
 }
 
 fn menu_item<'a>(
@@ -1299,6 +1441,110 @@ mod tests {
             })
             .collect();
         assert_eq!(sidebar_dy, [56.0]);
+    }
+
+    #[test]
+    fn file_menu_recent_submenu_opens_on_hover_and_triggers_open() {
+        let window = Size::new(1360.0, 870.0);
+        let (mut app, _) = App::boot(Options::default());
+        let first = PathBuf::from("C:/docs/alpha/report.pdf");
+        let second = PathBuf::from("C:/docs/beta/slides.pdf");
+        app.recent_files = vec![first.clone(), second.clone()];
+
+        // 1. Opening File menu starts with Recent submenu collapsed.
+        let _ = app.update(Message::ToggleMore);
+        assert!(app.more_open);
+        assert!(!app.recent_menu_open);
+
+        let settings = iced::Settings {
+            default_font: font(),
+            ..iced::Settings::default()
+        };
+
+        let move_to = |ui: &mut iced_test::Simulator<'_, Message>, position: Point| {
+            ui.point_at(position);
+            ui.simulate([iced::Event::Mouse(mouse::Event::CursorMoved { position })]);
+        };
+
+        // 2. Hovering "最近打开" emits SetRecentMenu(true).
+        let mut ui = iced_test::Simulator::with_size(settings.clone(), window, app.view());
+        let recent_trigger = ui.find("最近打开").expect("Recent menu item is rendered");
+        let trigger_center = recent_trigger.visible_bounds().unwrap().center();
+        let open_item = ui.find("打开…").expect("Open menu item is rendered");
+        let open_center = open_item.visible_bounds().unwrap().center();
+        move_to(&mut ui, trigger_center);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::SetRecentMenu(true))),
+            "hovering 最近打开 did not open submenu: {messages:?}"
+        );
+
+        // 3. With submenu open, recent files appear and clicking one emits OpenRecent.
+        let _ = app.update(Message::SetRecentMenu(true));
+        assert!(app.recent_menu_open);
+
+        let mut ui = iced_test::Simulator::with_size(settings.clone(), window, app.view());
+        let entry = ui.find("report.pdf").expect("first recent entry shown");
+        assert!(ui.find("slides.pdf").is_ok());
+        assert!(ui.find("清除最近记录").is_ok());
+
+        // Move across the gap from trigger to submenu entry without collapsing.
+        let entry_center = entry.visible_bounds().unwrap().center();
+        move_to(&mut ui, trigger_center);
+        move_to(
+            &mut ui,
+            Point::new((trigger_center.x + entry_center.x) * 0.5, entry_center.y),
+        );
+        move_to(&mut ui, entry_center);
+        ui.simulate(iced_test::simulator::click());
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            !messages
+                .iter()
+                .any(|m| matches!(m, Message::SetRecentMenu(false))),
+            "moving across hover bridge closed submenu: {messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::OpenRecent(path) if path == &first)),
+            "clicking recent entry did not emit OpenRecent: {messages:?}"
+        );
+
+        // 4. Hovering another primary item closes the submenu.
+        let mut ui = iced_test::Simulator::with_size(settings.clone(), window, app.view());
+        move_to(&mut ui, open_center);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::SetRecentMenu(false))),
+            "hovering another item did not close submenu: {messages:?}"
+        );
+
+        // 5. Moving completely outside the menu + submenu also closes the submenu.
+        let mut ui = iced_test::Simulator::with_size(settings, window, app.view());
+        move_to(&mut ui, entry_center);
+        move_to(&mut ui, Point::new(900.0, 500.0));
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::SetRecentMenu(false))),
+            "exiting menu did not close submenu: {messages:?}"
+        );
+
+        // 5. ClearRecentFiles empties the list and Escape closes both menus.
+        let _ = app.update(Message::ClearRecentFiles);
+        assert!(app.recent_files.is_empty());
+        assert!(!app.recent_menu_open);
+        let _ = app.update(Message::SetRecentMenu(true));
+        assert!(app.recent_menu_open);
+        let _ = app.update(Message::Escape);
+        assert!(!app.more_open);
+        assert!(!app.recent_menu_open);
     }
 }
 

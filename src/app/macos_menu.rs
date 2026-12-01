@@ -1,51 +1,103 @@
 //! Native macOS application menu bar (`NSMenu`) with live bilingual switching
 //! and dynamic enable/check state synchronization.
 
+use std::path::PathBuf;
+
 use crate::i18n::Language;
+#[cfg(any(target_os = "macos", test))]
+use crate::preferences::MAX_RECENT_FILES;
 
 use super::ViewMode;
 
+#[cfg(any(target_os = "macos", test))]
+const RECENT_TAG_BASE: isize = 100;
+
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(isize)]
 pub enum MenuCommand {
-    About = 1,
-    Settings = 2,
-    Quit = 3,
-    Open = 10,
-    Save = 11,
-    SaveAs = 12,
-    CloseDocument = 13,
-    Export = 14,
-    Compact = 15,
-    Print = 16,
-    Undo = 20,
-    Redo = 21,
-    Find = 22,
-    FindNext = 23,
-    FindPrev = 24,
-    RotateLeft = 25,
-    RotateRight = 26,
-    Extract = 27,
-    DeletePages = 28,
-    ToggleSidebar = 30,
-    SinglePage = 31,
-    DoublePage = 32,
-    Organizer = 33,
-    ZoomIn = 34,
-    ZoomOut = 35,
-    ZoomReset = 36,
-    FitWidth = 37,
-    FitPage = 38,
-    NavigateBack = 39,
-    NavigateForward = 40,
-    ToggleImmersive = 41,
-    StartPresentation = 42,
+    About,
+    Settings,
+    Quit,
+    Open,
+    OpenRecent(usize),
+    ClearRecent,
+    Save,
+    SaveAs,
+    CloseDocument,
+    Export,
+    Compact,
+    Print,
+    Undo,
+    Redo,
+    Find,
+    FindNext,
+    FindPrev,
+    RotateLeft,
+    RotateRight,
+    Extract,
+    DeletePages,
+    ToggleSidebar,
+    SinglePage,
+    DoublePage,
+    Organizer,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    FitWidth,
+    FitPage,
+    NavigateBack,
+    NavigateForward,
+    ToggleImmersive,
+    StartPresentation,
 }
 
 impl MenuCommand {
     #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn to_tag(self) -> isize {
+        match self {
+            Self::About => 1,
+            Self::Settings => 2,
+            Self::Quit => 3,
+            Self::Open => 10,
+            Self::Save => 11,
+            Self::SaveAs => 12,
+            Self::CloseDocument => 13,
+            Self::Export => 14,
+            Self::Compact => 15,
+            Self::Print => 16,
+            Self::ClearRecent => 17,
+            Self::Undo => 20,
+            Self::Redo => 21,
+            Self::Find => 22,
+            Self::FindNext => 23,
+            Self::FindPrev => 24,
+            Self::RotateLeft => 25,
+            Self::RotateRight => 26,
+            Self::Extract => 27,
+            Self::DeletePages => 28,
+            Self::ToggleSidebar => 30,
+            Self::SinglePage => 31,
+            Self::DoublePage => 32,
+            Self::Organizer => 33,
+            Self::ZoomIn => 34,
+            Self::ZoomOut => 35,
+            Self::ZoomReset => 36,
+            Self::FitWidth => 37,
+            Self::FitPage => 38,
+            Self::NavigateBack => 39,
+            Self::NavigateForward => 40,
+            Self::ToggleImmersive => 41,
+            Self::StartPresentation => 42,
+            Self::OpenRecent(index) => RECENT_TAG_BASE + index as isize,
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
     fn from_tag(tag: isize) -> Option<Self> {
+        if tag >= RECENT_TAG_BASE {
+            let index = (tag - RECENT_TAG_BASE) as usize;
+            return (index < MAX_RECENT_FILES).then_some(Self::OpenRecent(index));
+        }
         Some(match tag {
             1 => Self::About,
             2 => Self::Settings,
@@ -57,6 +109,7 @@ impl MenuCommand {
             14 => Self::Export,
             15 => Self::Compact,
             16 => Self::Print,
+            17 => Self::ClearRecent,
             20 => Self::Undo,
             21 => Self::Redo,
             22 => Self::Find,
@@ -84,7 +137,7 @@ impl MenuCommand {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuState {
     pub language: Language,
     pub has_document: bool,
@@ -103,10 +156,11 @@ pub struct MenuState {
     pub immersive: bool,
     pub presenting: bool,
     pub dialog_open: bool,
+    pub recent_files: Vec<PathBuf>,
 }
 
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn item_enabled(cmd: MenuCommand, state: MenuState) -> bool {
+pub(crate) fn item_enabled(cmd: MenuCommand, state: &MenuState) -> bool {
     let interactive = !state.dialog_open && !state.presenting;
     let doc_ready = interactive && state.has_document && !state.busy;
     let reader_ready = doc_ready && state.view_mode == ViewMode::Reader;
@@ -115,6 +169,10 @@ pub(crate) fn item_enabled(cmd: MenuCommand, state: MenuState) -> bool {
         MenuCommand::About | MenuCommand::Settings => !state.presenting,
         MenuCommand::Quit => true,
         MenuCommand::Open => interactive && !state.busy,
+        MenuCommand::OpenRecent(index) => {
+            interactive && !state.busy && index < state.recent_files.len()
+        }
+        MenuCommand::ClearRecent => interactive && !state.recent_files.is_empty(),
         MenuCommand::Save => doc_ready && state.dirty,
         MenuCommand::SaveAs
         | MenuCommand::CloseDocument
@@ -145,7 +203,7 @@ pub(crate) fn item_enabled(cmd: MenuCommand, state: MenuState) -> bool {
 }
 
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn item_checked(cmd: MenuCommand, state: MenuState) -> bool {
+pub(crate) fn item_checked(cmd: MenuCommand, state: &MenuState) -> bool {
     match cmd {
         MenuCommand::ToggleSidebar => state.sidebar_open,
         MenuCommand::SinglePage => {
@@ -174,6 +232,9 @@ pub(crate) struct MenuLabels {
 
     pub file: &'static str,
     pub open: &'static str,
+    pub open_recent: &'static str,
+    pub no_recent: &'static str,
+    pub clear_recent: &'static str,
     pub save: &'static str,
     pub save_as: &'static str,
     pub close_document: &'static str,
@@ -227,6 +288,9 @@ pub(crate) fn labels(language: Language) -> MenuLabels {
 
         file: language.pick("文件", "File"),
         open: language.pick("打开…", "Open…"),
+        open_recent: language.pick("最近打开", "Open Recent"),
+        no_recent: language.pick("暂无最近打开的文档", "No Recent Documents"),
+        clear_recent: language.pick("清除最近记录", "Clear Menu"),
         save: language.pick("保存", "Save"),
         save_as: language.pick("另存为…", "Save As…"),
         close_document: language.pick("关闭当前文档", "Close Document"),
@@ -284,6 +348,7 @@ mod platform {
     const MOD_CONTROL: usize = 1 << 18;
     const MOD_OPTION: usize = 1 << 19;
     const MOD_COMMAND: usize = 1 << 20;
+    const RECENT_SUBMENU_TAG: isize = 99;
 
     type Sink = Box<dyn Fn(MenuCommand) + Send + Sync>;
     type OpenFileSink = Box<dyn Fn(PathBuf) + Send + Sync>;
@@ -292,6 +357,7 @@ mod platform {
     static PENDING_OPEN_PATHS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     static DELEGATE_OPEN_HOOKED: AtomicBool = AtomicBool::new(false);
     static INSTALLED_LANGUAGE: Mutex<Option<Language>> = Mutex::new(None);
+    static INSTALLED_RECENT: Mutex<Option<Vec<PathBuf>>> = Mutex::new(None);
 
     /// Raw pointer wrapper to store the singleton `FolioFlowMenuTarget`
     /// Objective-C object created on the main thread.
@@ -609,7 +675,7 @@ mod platform {
             ];
             if !item.is_null() {
                 let _: () = msg_send![item, setTarget: target];
-                let _: () = msg_send![item, setTag: command as isize];
+                let _: () = msg_send![item, setTag: command.to_tag()];
                 if !key.is_empty() {
                     let _: () = msg_send![item, setKeyEquivalentModifierMask: modifiers];
                 }
@@ -654,6 +720,15 @@ mod platform {
     }
 
     unsafe fn attach_submenu(main_menu: *mut AnyObject, title: &str, submenu: *mut AnyObject) {
+        unsafe { attach_tagged_submenu(main_menu, title, submenu, 0) };
+    }
+
+    unsafe fn attach_tagged_submenu(
+        parent_menu: *mut AnyObject,
+        title: &str,
+        submenu: *mut AnyObject,
+        tag: isize,
+    ) {
         let Some(item_cls) = AnyClass::get(c"NSMenuItem") else {
             return;
         };
@@ -668,10 +743,101 @@ mod platform {
                 keyEquivalent: empty_ns
             ];
             if !item.is_null() {
+                if tag != 0 {
+                    let _: () = msg_send![item, setTag: tag];
+                }
                 let _: () = msg_send![item, setSubmenu: submenu];
-                let _: () = msg_send![main_menu, addItem: item];
+                let _: () = msg_send![parent_menu, addItem: item];
                 let _: () = msg_send![item, release];
             }
+        }
+    }
+
+    unsafe fn add_disabled_item(menu: *mut AnyObject, title: &str) {
+        let Some(item_cls) = AnyClass::get(c"NSMenuItem") else {
+            return;
+        };
+        unsafe {
+            let title_ns = ns_string(title);
+            let empty_ns = ns_string("");
+            let alloc: *mut AnyObject = msg_send![item_cls, alloc];
+            let item: *mut AnyObject = msg_send![
+                alloc,
+                initWithTitle: title_ns,
+                action: Option::<Sel>::None,
+                keyEquivalent: empty_ns
+            ];
+            if !item.is_null() {
+                let _: () = msg_send![item, setEnabled: Bool::NO];
+                let _: () = msg_send![menu, addItem: item];
+                let _: () = msg_send![item, release];
+            }
+        }
+    }
+
+    unsafe fn find_submenu_by_tag(
+        menu: *mut AnyObject,
+        target_tag: isize,
+    ) -> Option<*mut AnyObject> {
+        if menu.is_null() {
+            return None;
+        }
+        unsafe {
+            let count: isize = msg_send![menu, numberOfItems];
+            for index in 0..count {
+                let item: *mut AnyObject = msg_send![menu, itemAtIndex: index];
+                if item.is_null() {
+                    continue;
+                }
+                let submenu: *mut AnyObject = msg_send![item, submenu];
+                if submenu.is_null() {
+                    continue;
+                }
+                let tag: isize = msg_send![item, tag];
+                if tag == target_tag {
+                    return Some(submenu);
+                }
+                if let Some(found) = find_submenu_by_tag(submenu, target_tag) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    unsafe fn populate_recent_menu(
+        menu: *mut AnyObject,
+        target: *mut AnyObject,
+        language: Language,
+        recent_files: &[PathBuf],
+    ) {
+        if menu.is_null() {
+            return;
+        }
+        let l = labels(language);
+        unsafe {
+            let _: () = msg_send![menu, removeAllItems];
+            if recent_files.is_empty() {
+                add_disabled_item(menu, l.no_recent);
+                return;
+            }
+            let display_labels = crate::preferences::recent_display_labels(recent_files);
+            for (index, title) in display_labels
+                .iter()
+                .take(crate::preferences::MAX_RECENT_FILES)
+                .enumerate()
+            {
+                add_command_item(menu, target, title, "", 0, MenuCommand::OpenRecent(index));
+            }
+            add_separator(menu);
+            add_command_item(
+                menu,
+                target,
+                l.clear_recent,
+                "",
+                0,
+                MenuCommand::ClearRecent,
+            );
         }
     }
 
@@ -736,6 +902,9 @@ mod platform {
                 MOD_COMMAND,
                 MenuCommand::Open,
             );
+            let recent_menu = new_menu(l.open_recent, false);
+            attach_tagged_submenu(file_menu, l.open_recent, recent_menu, RECENT_SUBMENU_TAG);
+            let _: () = msg_send![recent_menu, release];
             add_separator(file_menu);
             add_command_item(
                 file_menu,
@@ -1011,7 +1180,7 @@ mod platform {
         }
     }
 
-    unsafe fn update_menu_items(menu: *mut AnyObject, state: MenuState) {
+    unsafe fn update_menu_items(menu: *mut AnyObject, state: &MenuState) {
         if menu.is_null() {
             return;
         }
@@ -1119,8 +1288,25 @@ mod platform {
                     *guard = Some(state.language);
                 }
             }
+            let recent_changed = INSTALLED_RECENT
+                .lock()
+                .map(|guard| guard.as_deref() != Some(state.recent_files.as_slice()))
+                .unwrap_or(true);
             let main_menu: *mut AnyObject = msg_send![ns_app, mainMenu];
-            update_menu_items(main_menu, state);
+            if (needs_rebuild || recent_changed)
+                && let Some(recent_menu) = find_submenu_by_tag(main_menu, RECENT_SUBMENU_TAG)
+            {
+                populate_recent_menu(
+                    recent_menu,
+                    menu_target(),
+                    state.language,
+                    &state.recent_files,
+                );
+                if let Ok(mut guard) = INSTALLED_RECENT.lock() {
+                    *guard = Some(state.recent_files.clone());
+                }
+            }
+            update_menu_items(main_menu, &state);
         }
     }
 }
@@ -1172,6 +1358,7 @@ mod tests {
             immersive: false,
             presenting: false,
             dialog_open: false,
+            recent_files: vec![PathBuf::from("/tmp/sample.pdf")],
         }
     }
 
@@ -1184,6 +1371,8 @@ mod tests {
         assert_eq!(en.app, "Folio Flow");
         assert_eq!(zh.file, "文件");
         assert_eq!(en.file, "File");
+        assert_eq!(zh.open_recent, "最近打开");
+        assert_eq!(en.open_recent, "Open Recent");
         assert_eq!(zh.edit, "编辑");
         assert_eq!(en.edit, "Edit");
         assert_eq!(zh.view, "视图");
@@ -1201,26 +1390,32 @@ mod tests {
     #[test]
     fn menu_enable_and_check_states_follow_document_and_view_state() {
         let mut state = sample_state();
-        assert!(item_enabled(MenuCommand::Open, state));
-        assert!(!item_enabled(MenuCommand::Save, state));
-        assert!(item_enabled(MenuCommand::SaveAs, state));
-        assert!(item_checked(MenuCommand::ToggleSidebar, state));
-        assert!(item_checked(MenuCommand::SinglePage, state));
-        assert!(!item_checked(MenuCommand::DoublePage, state));
+        assert!(item_enabled(MenuCommand::Open, &state));
+        assert!(item_enabled(MenuCommand::OpenRecent(0), &state));
+        assert!(!item_enabled(MenuCommand::OpenRecent(1), &state));
+        assert!(item_enabled(MenuCommand::ClearRecent, &state));
+        assert!(!item_enabled(MenuCommand::Save, &state));
+        assert!(item_enabled(MenuCommand::SaveAs, &state));
+        assert!(item_checked(MenuCommand::ToggleSidebar, &state));
+        assert!(item_checked(MenuCommand::SinglePage, &state));
+        assert!(!item_checked(MenuCommand::DoublePage, &state));
 
         state.dirty = true;
         state.can_undo = true;
         state.double_page = true;
-        assert!(item_enabled(MenuCommand::Save, state));
-        assert!(item_enabled(MenuCommand::Undo, state));
-        assert!(item_checked(MenuCommand::DoublePage, state));
-        assert!(!item_checked(MenuCommand::SinglePage, state));
+        assert!(item_enabled(MenuCommand::Save, &state));
+        assert!(item_enabled(MenuCommand::Undo, &state));
+        assert!(item_checked(MenuCommand::DoublePage, &state));
+        assert!(!item_checked(MenuCommand::SinglePage, &state));
 
         state.has_document = false;
-        assert!(!item_enabled(MenuCommand::SaveAs, state));
-        assert!(!item_enabled(MenuCommand::CloseDocument, state));
-        assert!(item_enabled(MenuCommand::Settings, state));
-        assert!(item_enabled(MenuCommand::Quit, state));
+        state.recent_files.clear();
+        assert!(!item_enabled(MenuCommand::OpenRecent(0), &state));
+        assert!(!item_enabled(MenuCommand::ClearRecent, &state));
+        assert!(!item_enabled(MenuCommand::SaveAs, &state));
+        assert!(!item_enabled(MenuCommand::CloseDocument, &state));
+        assert!(item_enabled(MenuCommand::Settings, &state));
+        assert!(item_enabled(MenuCommand::Quit, &state));
     }
 
     #[test]
@@ -1230,6 +1425,7 @@ mod tests {
             MenuCommand::Settings,
             MenuCommand::Quit,
             MenuCommand::Open,
+            MenuCommand::ClearRecent,
             MenuCommand::Save,
             MenuCommand::SaveAs,
             MenuCommand::CloseDocument,
@@ -1260,7 +1456,15 @@ mod tests {
             MenuCommand::StartPresentation,
         ];
         for cmd in all {
-            assert_eq!(MenuCommand::from_tag(cmd as isize), Some(cmd));
+            assert_eq!(MenuCommand::from_tag(cmd.to_tag()), Some(cmd));
         }
+        for index in 0..MAX_RECENT_FILES {
+            let cmd = MenuCommand::OpenRecent(index);
+            assert_eq!(MenuCommand::from_tag(cmd.to_tag()), Some(cmd));
+        }
+        assert_eq!(
+            MenuCommand::from_tag(RECENT_TAG_BASE + MAX_RECENT_FILES as isize),
+            None
+        );
     }
 }

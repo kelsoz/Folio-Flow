@@ -19,6 +19,8 @@ use resvg::{tiny_skia, usvg};
 
 /// The side of the square the icons are drawn on, in their own units.
 const ARTBOARD: f32 = 24.0;
+const APP_ICON_ARTBOARD: f32 = 1024.0;
+const APP_ICON_SVG: &[u8] = include_bytes!("../../assets/icon/folio-macos.svg");
 
 macro_rules! icons {
     ($($name:ident => $file:literal),* $(,)?) => {
@@ -86,6 +88,45 @@ type Key = (Icon, u32, [u8; 4]);
 /// Every icon drawn so far. There are a few dozen at most: each icon is
 /// shown at one size and in a handful of colours per theme.
 static RASTERS: LazyLock<Mutex<HashMap<Key, image::Handle>>> = LazyLock::new(Mutex::default);
+static APP_ICON_RASTERS: LazyLock<Mutex<HashMap<u32, image::Handle>>> =
+    LazyLock::new(Mutex::default);
+
+/// Renders the full-color Folio Flow application icon rasterised at the active
+/// display scale factor.
+pub fn app_icon<'a, Message: 'a>(size: f32) -> Element<'a, Message> {
+    Element::new(AppIconView { size })
+}
+
+fn raster_app_icon(pixels: u32) -> Option<image::Handle> {
+    let mut rasters = APP_ICON_RASTERS.lock().ok()?;
+    if let Some(handle) = rasters.get(&pixels) {
+        return Some(handle.clone());
+    }
+
+    let tree = usvg::Tree::from_data(APP_ICON_SVG, &usvg::Options::default()).ok()?;
+    let mut pixmap = tiny_skia::Pixmap::new(pixels, pixels)?;
+    let scale = pixels as f32 / APP_ICON_ARTBOARD;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+
+    let mut rgba = Vec::with_capacity((pixels as usize) * (pixels as usize) * 4);
+    for pixel in pixmap.pixels() {
+        let straight = pixel.demultiply();
+        rgba.extend_from_slice(&[
+            straight.red(),
+            straight.green(),
+            straight.blue(),
+            straight.alpha(),
+        ]);
+    }
+
+    let handle = image::Handle::from_rgba(pixels, pixels, rgba);
+    rasters.insert(pixels, handle.clone());
+    Some(handle)
+}
 
 impl Icon {
     pub fn view<'a, Message: 'a>(self, size: f32, color: Color) -> Element<'a, Message> {
@@ -184,6 +225,51 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View {
     }
 }
 
+struct AppIconView {
+    size: f32,
+}
+
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for AppIconView {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fixed(self.size), Length::Fixed(self.size))
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &iced::Renderer,
+        _limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::Node::new(Size::new(self.size, self.size))
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let scale = f32::from_bits(SCALE.load(Ordering::Relaxed));
+        let pixels = (self.size * scale).ceil().max(1.0) as u32;
+
+        if let Some(handle) = raster_app_icon(pixels) {
+            let bounds = layout.bounds();
+
+            renderer.draw_image(
+                image::Image::new(handle)
+                    .filter_method(image::FilterMethod::Linear)
+                    .snap(true),
+                bounds,
+                bounds,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +326,36 @@ mod tests {
         // The same icon again is the same image, not a second rendering.
         assert_eq!(
             Icon::Search.raster(32, ink).map(|again| again.id()),
+            Some(handle.id())
+        );
+    }
+
+    #[test]
+    fn app_icon_rasterises_full_color_card_and_mark() {
+        let handle = raster_app_icon(128).expect("app icon renders");
+        let image::Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } = &handle
+        else {
+            panic!("expected pixels, got {handle:?}");
+        };
+
+        assert_eq!((*width, *height), (128, 128));
+        // Outer corner is transparent, interior has both ceramic white card and charcoal mark.
+        assert_eq!(pixels[3], 0);
+        let has_light_card = pixels
+            .chunks_exact(4)
+            .any(|p| p[3] == 255 && p[0] > 230 && p[1] > 230 && p[2] > 230);
+        let has_dark_mark = pixels
+            .chunks_exact(4)
+            .any(|p| p[3] == 255 && p[0] < 70 && p[1] < 70 && p[2] < 80);
+        assert!(has_light_card);
+        assert!(has_dark_mark);
+        assert_eq!(
+            raster_app_icon(128).map(|again| again.id()),
             Some(handle.id())
         );
     }

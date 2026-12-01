@@ -336,14 +336,14 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                             .style(move |_, status| theme::toggle(p, status))
                     ]
                     .align_y(Center),
-                )
-                .push(rule(p))
-                .push(
+                );
+            if cfg!(windows) && app.chrome_style == theme::ChromeStyle::Windows {
+                content = content.push(rule(p)).push(
                     row![
                         column![
                             text(lang.pick("默认 PDF 阅读器", "Default PDF reader")).size(13),
                             note(
-                                lang.pick("在 Windows 设置中确认", "Confirm in Windows Settings",),
+                                lang.pick("在 Windows 设置中确认", "Confirm in Windows Settings"),
                                 p,
                             )
                         ]
@@ -352,7 +352,9 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                         secondary(lang.pick("设为默认…", "Set default…"), Message::DefaultPdf)
                     ]
                     .align_y(Center),
-                )
+                );
+            }
+            content = content
                 .push(rule(p))
                 .push(
                     button(
@@ -401,7 +403,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                 .push(
                     container(
                         column![
-                            super::icon::Icon::DoublePage.view(44.0, p.text),
+                            super::icon::app_icon(68.0),
                             text("Folio Flow").size(23),
                             text(lang.version(env!("FOLIO_DISPLAY_VERSION")))
                                 .size(12)
@@ -1399,5 +1401,42 @@ mod tests {
         let _ = app.update(Message::Export);
         let _ = app.update(Message::DialogFormat(ExportFormat::Jpg));
         assert_eq!(app.dialog.as_ref().unwrap().quality, 90);
+    }
+
+    #[test]
+    fn macos_settings_dialog_omits_windows_default_pdf_section() {
+        let size = iced::Size::new(1360.0, 870.0);
+        let settings = iced::Settings {
+            default_font: super::super::font(),
+            ..iced::Settings::default()
+        };
+
+        let (mut mac_app, _) = App::boot(Options {
+            chrome: Some(theme::ChromeStyle::MacOs),
+            ..Options::default()
+        });
+        mac_app.dialog = Some(State::new(Kind::Settings));
+        mac_app.dialog_motion = Tween::new(1.0);
+        let mut mac_ui = iced_test::Simulator::with_size(
+            settings.clone(),
+            size,
+            super::super::view_at(&mac_app, size),
+        );
+        assert!(mac_ui.find("默认 PDF 阅读器").is_err());
+        assert!(mac_ui.find("关于 Folio Flow").is_ok());
+
+        let (mut win_app, _) = App::boot(Options {
+            chrome: Some(theme::ChromeStyle::Windows),
+            ..Options::default()
+        });
+        win_app.dialog = Some(State::new(Kind::Settings));
+        win_app.dialog_motion = Tween::new(1.0);
+        let mut win_ui =
+            iced_test::Simulator::with_size(settings, size, super::super::view_at(&win_app, size));
+        if cfg!(windows) {
+            assert!(win_ui.find("默认 PDF 阅读器").is_ok());
+        } else {
+            assert!(win_ui.find("默认 PDF 阅读器").is_err());
+        }
     }
 }

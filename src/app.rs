@@ -2411,10 +2411,8 @@ impl App {
             }
             Message::ZoomReset => self.viewer.zoom_to(1.0, None),
             Message::Fit(fit) => {
-                // Pressing the active mode again releases it.
-                let fit = if self.viewer.fit() == fit
-                    && !(fit == Fit::Page && self.viewer.single_page_canvas())
-                {
+                // Single-page fit buttons also reset an overscrolled canvas.
+                let fit = if self.viewer.fit() == fit && !self.viewer.single_page_canvas() {
                     Fit::Manual
                 } else {
                     fit
@@ -5310,6 +5308,35 @@ mod tests {
         assert_eq!(app.viewer.page_count(), 4);
         assert!(app.edits.dirty());
         std::fs::remove_file(image_path).unwrap();
+    }
+
+    #[test]
+    fn single_page_fit_width_button_resets_zoom_and_pan() {
+        for (width, height) in [(400.0, 900.0), (1200.0, 400.0)] {
+            let (mut app, _) = App::boot(Options::default());
+            app.viewer.set_viewport(Size::new(800.0, 600.0));
+            app.viewer.set_document(Arc::new(DocInfo {
+                id: 1,
+                path: PathBuf::new(),
+                title: String::new(),
+                pages: vec![engine::PageSize { width, height }],
+                outline: Vec::new(),
+            }));
+            app.viewer.zoom_by(3.0, Some(Point::new(270.0, 200.0)));
+            for _ in 0..2 {
+                app.viewer.scroll_by(10000.0, 10000.0);
+                let _ = app.handle(Message::Fit(Fit::Width));
+                let rect = app.viewer.page_rect(0);
+                assert_eq!(app.viewer.fit(), Fit::Width);
+                assert!((rect.center_x() - 400.0).abs() < 1.1);
+                assert!(rect.width > 700.0 && rect.width <= 800.0);
+                if height > width {
+                    assert!(rect.y >= 0.0 && rect.y < 50.0);
+                } else {
+                    assert!((rect.center_y() - 300.0).abs() < 1.1);
+                }
+            }
+        }
     }
 
     #[test]

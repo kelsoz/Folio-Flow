@@ -1170,10 +1170,15 @@ impl Viewer {
         let page = self.current_page();
         self.refit();
 
-        if fit == Fit::Page && self.single_page_canvas() {
+        if matches!(fit, Fit::Page | Fit::Width) && self.single_page_canvas() {
             let (width, height) = self.max_scroll();
             self.scroll_x = width / 2.0;
-            self.scroll_y = height / 2.0;
+            // Tall width-fitted pages start at the top; shorter ones stay centered.
+            self.scroll_y = if fit == Fit::Width {
+                (height / 2.0).min((self.page_top(page) - f64::from(MARGIN)).max(0.0))
+            } else {
+                height / 2.0
+            };
             self.wheel = None;
         } else if fit == Fit::Page {
             self.go_to_page(page);

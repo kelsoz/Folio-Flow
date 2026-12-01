@@ -6,7 +6,8 @@
 //! - Image Export (PNG / JPG / Image-only PDF)
 //! - Printing (Windows GDI / macOS spooler via PDFium)
 //! - PDF `Ctrl+S` Save (tagged ReadOnly+Locked Stamp appearance layer)
-//! all render pixel-for-pixel identically to the live interactive canvas.
+//!
+//! All render pixel-for-pixel identically to the live interactive canvas.
 
 use std::collections::HashMap;
 
@@ -20,14 +21,11 @@ use resvg::tiny_skia::{
     Transform,
 };
 
-use super::bubble::{
-    BubbleMetrics, BubblePalette, BubbleSide, BubbleTail, LaidOutItem, layout_bubble,
-};
+use super::bubble::{BubbleMetrics, BubblePalette, BubbleTail, LaidOutItem, layout_bubble_cached};
 use super::geometry::{PageTransform, VisPoint};
 use super::model::{Annotation, Shape, TextKind, layout_text_paragraphs, rgba_with_opacity};
+use super::paths;
 
-/// Magic Bezier constant `(4/3) * tan(pi/8)` for quarter-circle corner arcs.
-const KAPPA: f32 = 0.552_284_8;
 /// Default DPI for PDF Stamp appearance bitmaps (3x PDF points = crisp on 4K/Retina & print).
 pub const STAMP_DPI: f32 = 216.0;
 /// Maximum pixel dimension for a single page's tight-bounds Stamp appearance bitmap.
@@ -85,9 +83,9 @@ pub fn composite_annotations_onto_rgb(
     draw_annotations_onto_pixmap(&mut pixmap, annotations, tf, page_points, 0.0, 0.0);
 
     // Blend premultiplied tiny-skia RGBA onto straight RgbImage.
-    let src = pixmap.data();
-    let dst = image.as_mut();
-    for (src_px, dst_px) in src.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
+    let src = pixmap.data().as_chunks::<4>().0;
+    let dst = image.as_mut().as_chunks_mut::<3>().0;
+    for (src_px, dst_px) in src.iter().zip(dst.iter_mut()) {
         let sa = src_px[3] as u32;
         if sa == 0 {
             continue;
@@ -131,10 +129,10 @@ pub fn render_annotations_tight_pixmap(
         let pad = match &ann.shape {
             Shape::Bubble { .. } => {
                 let f = ann.style.font_size.max(8.0);
-                // Generous margin for 16-step Gaussian shadow + concave beak.
-                f * 1.15 + 10.0
+                // Generous margin for 16-step Gaussian shadow + vertical offset + concave beak.
+                f * 1.55 + 10.0
             }
-            Shape::Arrow { .. } => (ann.style.stroke_width * 4.0).max(16.0),
+            Shape::Arrow { .. } => (ann.style.stroke_width * 4.5).max(20.0),
             Shape::Text { .. } => 6.0,
             _ => ann.style.stroke_width * 0.75 + 4.0,
         };
@@ -175,7 +173,10 @@ pub fn render_annotations_tight_pixmap(
         y0 * scale,
     );
 
-    Some((Rectangle::new(Point::new(x0, y0), Size::new(crop_w, crop_h)), pixmap))
+    Some((
+        Rectangle::new(Point::new(x0, y0), Size::new(crop_w, crop_h)),
+        pixmap,
+    ))
 }
 
 fn draw_annotations_onto_pixmap(
@@ -225,6 +226,7 @@ fn draw_single_annotation(
     let stroke_color = rgba_with_opacity(style.color, style.opacity);
     let fill_color = rgba_with_opacity(style.fill_color, style.opacity);
     let stroke_px = tf.stroke_px(style.stroke_width, page_points);
+    let unit_px = tf.stroke_px(1.0, page_points);
     let xform = Transform::from_translate(-ox, -oy);
 
     match &ann.shape {
@@ -245,7 +247,13 @@ fn draw_single_annotation(
             };
             if let Some(path) = path {
                 if style.fill_enabled {
-                    pixmap.fill_path(&path, &paint_for(fill_color), FillRule::Winding, xform, None);
+                    pixmap.fill_path(
+                        &path,
+                        &paint_for(fill_color),
+                        FillRule::Winding,
+                        xform,
+                        None,
+                    );
                 }
                 if style.stroke_width > 0.05 {
                     let stroke = Stroke {
@@ -273,7 +281,13 @@ fn draw_single_annotation(
             }
             if let Some(path) = ellipse_skia_path(cx, cy, rx, ry) {
                 if style.fill_enabled {
-                    pixmap.fill_path(&path, &paint_for(fill_color), FillRule::Winding, xform, None);
+                    pixmap.fill_path(
+                        &path,
+                        &paint_for(fill_color),
+                        FillRule::Winding,
+                        xform,
+                        None,
+                    );
                 }
                 if style.stroke_width > 0.05 {
                     let stroke = Stroke {
@@ -302,19 +316,12 @@ fn draw_single_annotation(
         Shape::Arrow { start, end } => {
             let p0 = tf.norm_to_screen(*start);
             let p1 = tf.norm_to_screen(*end);
-            let dx = p1.x - p0.x;
-            let dy = p1.y - p0.y;
-            let len = dx.hypot(dy);
-            if len < 0.5 {
+            let Some(arrow) = paths::compute_arrow(p0, p1, stroke_px, unit_px) else {
                 return;
-            }
-            let head_len = (stroke_px * 3.8).clamp(9.0, 26.0).min(len * 0.65);
-            let ux = dx / len;
-            let uy = dy / len;
-            let shaft_end = Point::new(p1.x - ux * head_len * 0.72, p1.y - uy * head_len * 0.72);
+            };
             let mut shaft = PathBuilder::new();
-            shaft.move_to(p0.x, p0.y);
-            shaft.line_to(shaft_end.x, shaft_end.y);
+            shaft.move_to(arrow.shaft_start.x, arrow.shaft_start.y);
+            shaft.line_to(arrow.shaft_end.x, arrow.shaft_end.y);
             if let Some(path) = shaft.finish() {
                 let stroke = Stroke {
                     width: stroke_px,
@@ -323,37 +330,29 @@ fn draw_single_annotation(
                 };
                 pixmap.stroke_path(&path, &paint_for(stroke_color), &stroke, xform, None);
             }
-            let angle = dy.atan2(dx);
-            let spread = 26.0_f32.to_radians();
-            let left = Point::new(
-                p1.x - head_len * (angle - spread).cos(),
-                p1.y - head_len * (angle - spread).sin(),
-            );
-            let right = Point::new(
-                p1.x - head_len * (angle + spread).cos(),
-                p1.y - head_len * (angle + spread).sin(),
-            );
             let mut head = PathBuilder::new();
-            head.move_to(p1.x, p1.y);
-            head.line_to(left.x, left.y);
-            head.line_to(right.x, right.y);
+            head.move_to(arrow.tip.x, arrow.tip.y);
+            head.line_to(arrow.left.x, arrow.left.y);
+            head.line_to(arrow.right.x, arrow.right.y);
             head.close();
             if let Some(path) = head.finish() {
-                pixmap.fill_path(&path, &paint_for(stroke_color), FillRule::Winding, xform, None);
+                pixmap.fill_path(
+                    &path,
+                    &paint_for(stroke_color),
+                    FillRule::Winding,
+                    xform,
+                    None,
+                );
             }
         }
         Shape::Highlight { quads } => {
             let paint = paint_for(stroke_color);
             for (a, b) in quads {
-                let p0 = tf.norm_to_screen(*a);
-                let p1 = tf.norm_to_screen(*b);
-                let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
-                let size = Size::new((p1.x - p0.x).abs(), (p1.y - p0.y).abs());
-                if size.width < 0.5 || size.height < 0.5 {
+                let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
+                if rect.width < 0.5 || rect.height < 0.5 {
                     continue;
                 }
-                let r = (2.5 * tf.px_per_unit() / page_points.height.max(1.0)).max(2.0);
-                if let Some(path) = rounded_rect_skia_path(Rectangle::new(tl, size), r) {
+                if let Some(path) = rounded_rect_skia_path(rect, radius) {
                     pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
                 }
             }
@@ -365,25 +364,18 @@ fn draw_single_annotation(
             if points.len() == 1 {
                 let p = tf.norm_to_screen(points[0].0);
                 if let Some(path) = ellipse_skia_path(p.x, p.y, stroke_px * 0.5, stroke_px * 0.5) {
-                    pixmap.fill_path(&path, &paint_for(stroke_color), FillRule::Winding, xform, None);
+                    pixmap.fill_path(
+                        &path,
+                        &paint_for(stroke_color),
+                        FillRule::Winding,
+                        xform,
+                        None,
+                    );
                 }
                 return;
             }
             let pts: Vec<Point> = points.iter().map(|(p, _)| tf.norm_to_screen(*p)).collect();
-            let mut pb = PathBuilder::new();
-            pb.move_to(pts[0].x, pts[0].y);
-            if pts.len() == 2 {
-                pb.line_to(pts[1].x, pts[1].y);
-            } else {
-                for i in 1..pts.len() - 1 {
-                    let mid_x = (pts[i].x + pts[i + 1].x) * 0.5;
-                    let mid_y = (pts[i].y + pts[i + 1].y) * 0.5;
-                    pb.quad_to(pts[i].x, pts[i].y, mid_x, mid_y);
-                }
-                let last = pts[pts.len() - 1];
-                pb.line_to(last.x, last.y);
-            }
-            if let Some(path) = pb.finish() {
+            if let Some(path) = paths::skia_path(|sink| paths::emit_smooth_freehand(sink, &pts)) {
                 let stroke = Stroke {
                     width: stroke_px,
                     line_cap: LineCap::Round,
@@ -514,7 +506,7 @@ fn draw_bubble_to_pixmap(
 ) {
     let m = BubbleMetrics::for_font(font_px);
     let pal = BubblePalette::from_style(style);
-    let layout = layout_bubble(
+    let layout = layout_bubble_cached(
         content,
         font_px,
         fixed_width.then_some(body.width),
@@ -532,42 +524,13 @@ fn draw_bubble_to_pixmap(
         ),
     );
     let xform = Transform::from_translate(-ox, -oy);
-    let op = style.opacity.clamp(0.1, 1.0);
 
-    // 16-step analytical Gaussian ambient shadow (exact match with `bubble.rs`).
-    const SHADOW_STEPS: usize = 16;
-    let blur_r = (m.font_px * 0.78).clamp(6.0, 22.0);
-    let offset_y = (m.font_px * 0.22).clamp(1.5, 6.0);
-    let peak_alpha = if pal.is_light { 0.14 } else { 0.20 } * op;
-    let base_r = (render_body.width.min(render_body.height) * 0.5).min(m.max_corner_r);
-
-    let gaussian = |u: f32| -> f32 {
-        let fade = 1.0 - u;
-        peak_alpha * (-3.2 * u * u).exp() * fade * fade
-    };
-
-    let mut prev_cum = 0.0_f32;
-    for i in 0..SHADOW_STEPS {
-        let u = 1.0 - (i + 1) as f32 / SHADOW_STEPS as f32;
-        let target_cum = gaussian(u);
-        let step_alpha = ((target_cum - prev_cum) / (1.0 - prev_cum).max(1e-4)).clamp(0.0, 1.0);
-        prev_cum = target_cum;
-        if step_alpha < 0.0005 {
-            continue;
-        }
-        let expand = u * blur_r;
-        let dy = (0.30 + 0.70 * u) * offset_y;
-        let shadow_rect = Rectangle::new(
-            Point::new(render_body.x - expand, render_body.y - expand + dy),
-            Size::new(
-                render_body.width + expand * 2.0,
-                render_body.height + expand * 2.0,
-            ),
-        );
-        if let Some(shadow_path) = rounded_rect_skia_path(shadow_rect, base_r + expand * 0.65) {
+    // 16-step analytical Gaussian ambient shadow shared with `bubble.rs`.
+    for step in paths::bubble_shadow_steps(render_body, m, pal.is_light, style.opacity) {
+        if let Some(shadow_path) = rounded_rect_skia_path(step.rect, step.radius) {
             pixmap.fill_path(
                 &shadow_path,
-                &paint_for(Color::from_rgba(0.0, 0.0, 0.0, step_alpha)),
+                &paint_for(Color::from_rgba(0.0, 0.0, 0.0, step.alpha)),
                 FillRule::Winding,
                 xform,
                 None,
@@ -577,7 +540,13 @@ fn draw_bubble_to_pixmap(
 
     // Unified single-path concave-beak bubble fill + hairline border.
     if let Some(main_path) = bubble_skia_path(render_body, tail, m) {
-        pixmap.fill_path(&main_path, &paint_for(pal.bg), FillRule::Winding, xform, None);
+        pixmap.fill_path(
+            &main_path,
+            &paint_for(pal.bg),
+            FillRule::Winding,
+            xform,
+            None,
+        );
         let stroke = Stroke {
             width: 0.8 * (m.font_px / 14.0).max(0.8),
             ..Stroke::default()
@@ -587,13 +556,13 @@ fn draw_bubble_to_pixmap(
 
     let regular_font = crate::ui::font();
     let strong_font = crate::ui::strong();
-    for item in layout.items {
+    for item in &layout.items {
         match item {
             LaidOutItem::Text { text, pos } => {
                 draw_text_to_pixmap(
                     pixmap,
                     swash_cache,
-                    &text,
+                    text,
                     Point::new(render_body.x + pos.x - ox, render_body.y + pos.y - oy),
                     None,
                     None,
@@ -613,7 +582,7 @@ fn draw_bubble_to_pixmap(
                     Point::new(render_body.x + rect.x, render_body.y + rect.y),
                     rect.size(),
                 );
-                let (bg, fg, font) = if solid {
+                let (bg, fg, font) = if *solid {
                     (pal.solid_pill_bg, pal.solid_pill_text, strong_font)
                 } else {
                     (pal.soft_pill_bg, pal.soft_pill_text, regular_font)
@@ -624,7 +593,7 @@ fn draw_bubble_to_pixmap(
                 draw_text_to_pixmap(
                     pixmap,
                     swash_cache,
-                    &text,
+                    text,
                     Point::new(
                         render_body.x + text_pos.x - ox,
                         render_body.y + text_pos.y - oy,
@@ -694,159 +663,77 @@ fn draw_text_to_pixmap(
     let data = pixmap.data_mut();
     let base_color = iced_graphics_text::to_color(color);
 
-    buffer.draw(font_system.raw(), swash_cache, base_color, |gx, gy, gw, gh, px_col| {
-        let sa = px_col.a() as u32;
-        if sa == 0 {
-            return;
-        }
-        let sr_pre = (px_col.r() as u32 * sa + 127) / 255;
-        let sg_pre = (px_col.g() as u32 * sa + 127) / 255;
-        let sb_pre = (px_col.b() as u32 * sa + 127) / 255;
-        let inv = 255 - sa;
+    buffer.draw(
+        font_system.raw(),
+        swash_cache,
+        base_color,
+        |gx, gy, gw, gh, px_col| {
+            let sa = px_col.a() as u32;
+            if sa == 0 {
+                return;
+            }
+            let sr_pre = (px_col.r() as u32 * sa + 127) / 255;
+            let sg_pre = (px_col.g() as u32 * sa + 127) / 255;
+            let sb_pre = (px_col.b() as u32 * sa + 127) / 255;
+            let inv = 255 - sa;
 
-        for dy in 0..gh as i32 {
-            let y = oy + gy + dy;
-            if y < 0 || y >= ph {
-                continue;
-            }
-            if let Some((_, cy0, _, cy1)) = clip_bounds
-                && (y < cy0 || y >= cy1)
-            {
-                continue;
-            }
-            for dx in 0..gw as i32 {
-                let x = ox + gx + dx;
-                if x < 0 || x >= pw {
+            for dy in 0..gh as i32 {
+                let y = oy + gy + dy;
+                if y < 0 || y >= ph {
                     continue;
                 }
-                if let Some((cx0, _, cx1, _)) = clip_bounds
-                    && (x < cx0 || x >= cx1)
+                if let Some((_, cy0, _, cy1)) = clip_bounds
+                    && (y < cy0 || y >= cy1)
                 {
                     continue;
                 }
-                let idx = ((y * pw + x) * 4) as usize;
-                // Porter-Duff source-over in premultiplied RGBA8.
-                data[idx] = (sr_pre + (data[idx] as u32 * inv + 127) / 255).min(255) as u8;
-                data[idx + 1] =
-                    (sg_pre + (data[idx + 1] as u32 * inv + 127) / 255).min(255) as u8;
-                data[idx + 2] =
-                    (sb_pre + (data[idx + 2] as u32 * inv + 127) / 255).min(255) as u8;
-                data[idx + 3] =
-                    (sa + (data[idx + 3] as u32 * inv + 127) / 255).min(255) as u8;
+                for dx in 0..gw as i32 {
+                    let x = ox + gx + dx;
+                    if x < 0 || x >= pw {
+                        continue;
+                    }
+                    if let Some((cx0, _, cx1, _)) = clip_bounds
+                        && (x < cx0 || x >= cx1)
+                    {
+                        continue;
+                    }
+                    let idx = ((y * pw + x) * 4) as usize;
+                    // Porter-Duff source-over in premultiplied RGBA8.
+                    data[idx] = (sr_pre + (data[idx] as u32 * inv + 127) / 255).min(255) as u8;
+                    data[idx + 1] =
+                        (sg_pre + (data[idx + 1] as u32 * inv + 127) / 255).min(255) as u8;
+                    data[idx + 2] =
+                        (sb_pre + (data[idx + 2] as u32 * inv + 127) / 255).min(255) as u8;
+                    data[idx + 3] = (sa + (data[idx + 3] as u32 * inv + 127) / 255).min(255) as u8;
+                }
             }
-        }
-    });
+        },
+    );
 }
 
 fn rect_skia_path(rect: Rectangle) -> Option<SkiaPath> {
-    tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
-        .map(PathBuilder::from_rect)
+    tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height).map(PathBuilder::from_rect)
 }
 
 fn rounded_rect_skia_path(rect: Rectangle, radius: f32) -> Option<SkiaPath> {
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return None;
     }
-    let r = radius.min(rect.width * 0.5).min(rect.height * 0.5);
-    let k = r * KAPPA;
-    let x0 = rect.x;
-    let y0 = rect.y;
-    let x1 = rect.x + rect.width;
-    let y1 = rect.y + rect.height;
-    let mut pb = PathBuilder::new();
-    pb.move_to(x0 + r, y0);
-    pb.line_to(x1 - r, y0);
-    pb.cubic_to(x1 - r + k, y0, x1, y0 + r - k, x1, y0 + r);
-    pb.line_to(x1, y1 - r);
-    pb.cubic_to(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1);
-    pb.line_to(x0 + r, y1);
-    pb.cubic_to(x0 + r - k, y1, x0, y1 - r + k, x0, y1 - r);
-    pb.line_to(x0, y0 + r);
-    pb.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0);
-    pb.close();
-    pb.finish()
+    paths::skia_path(|sink| paths::emit_rounded_rect(sink, rect, radius))
 }
 
 fn ellipse_skia_path(cx: f32, cy: f32, rx: f32, ry: f32) -> Option<SkiaPath> {
-    let kx = rx * KAPPA;
-    let ky = ry * KAPPA;
-    let mut pb = PathBuilder::new();
-    pb.move_to(cx, cy - ry);
-    pb.cubic_to(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy);
-    pb.cubic_to(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry);
-    pb.cubic_to(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy);
-    pb.cubic_to(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry);
-    pb.close();
-    pb.finish()
+    if rx <= 0.0 || ry <= 0.0 {
+        return None;
+    }
+    paths::skia_path(|sink| paths::emit_ellipse(sink, cx, cy, rx, ry))
 }
 
 fn bubble_skia_path(rect: Rectangle, tail: BubbleTail, m: BubbleMetrics) -> Option<SkiaPath> {
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return None;
     }
-    let x0 = rect.x;
-    let y0 = rect.y;
-    let x1 = rect.x + rect.width;
-    let y1 = rect.y + rect.height;
-    let r = (rect.width.min(rect.height) * 0.5).min(m.max_corner_r);
-    let k = r * KAPPA;
-
-    let (span_lo, span_hi) = match tail.side {
-        BubbleSide::Bottom | BubbleSide::Top => (x0 + r, x1 - r),
-        BubbleSide::Left | BubbleSide::Right => (y0 + r, y1 - r),
-    };
-    let straight = (span_hi - span_lo).max(0.0);
-    let hw = m.beak_half_w.min(straight * 0.45);
-    let lo = span_lo + hw;
-    let hi = span_hi - hw;
-    let t = tail.offset.clamp(0.0, 1.0);
-    let raw = match tail.side {
-        BubbleSide::Bottom | BubbleSide::Top => x0 + rect.width * t,
-        BubbleSide::Left | BubbleSide::Right => y0 + rect.height * t,
-    };
-    let tc = if lo <= hi {
-        raw.clamp(lo, hi)
-    } else {
-        (span_lo + span_hi) * 0.5
-    };
-    let bh = m.beak_h;
-    let draw_beak = hw >= 1.5 && bh >= 1.5;
-
-    let mut pb = PathBuilder::new();
-    pb.move_to(x0 + r, y0);
-    if draw_beak && tail.side == BubbleSide::Top {
-        pb.line_to(tc - hw, y0);
-        pb.cubic_to(tc - hw * 0.42, y0, tc - hw * 0.10, y0 - bh * 0.72, tc, y0 - bh);
-        pb.cubic_to(tc + hw * 0.10, y0 - bh * 0.72, tc + hw * 0.42, y0, tc + hw, y0);
-    }
-    pb.line_to(x1 - r, y0);
-    pb.cubic_to(x1 - r + k, y0, x1, y0 + r - k, x1, y0 + r);
-
-    if draw_beak && tail.side == BubbleSide::Right {
-        pb.line_to(x1, tc - hw);
-        pb.cubic_to(x1, tc - hw * 0.42, x1 + bh * 0.72, tc - hw * 0.10, x1 + bh, tc);
-        pb.cubic_to(x1 + bh * 0.72, tc + hw * 0.10, x1, tc + hw * 0.42, x1, tc + hw);
-    }
-    pb.line_to(x1, y1 - r);
-    pb.cubic_to(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1);
-
-    if draw_beak && tail.side == BubbleSide::Bottom {
-        pb.line_to(tc + hw, y1);
-        pb.cubic_to(tc + hw * 0.42, y1, tc + hw * 0.10, y1 + bh * 0.72, tc, y1 + bh);
-        pb.cubic_to(tc - hw * 0.10, y1 + bh * 0.72, tc - hw * 0.42, y1, tc - hw, y1);
-    }
-    pb.line_to(x0 + r, y1);
-    pb.cubic_to(x0 + r - k, y1, x0, y1 - r + k, x0, y1 - r);
-
-    if draw_beak && tail.side == BubbleSide::Left {
-        pb.line_to(x0, tc + hw);
-        pb.cubic_to(x0, tc + hw * 0.42, x0 - bh * 0.72, tc + hw * 0.10, x0 - bh, tc);
-        pb.cubic_to(x0 - bh * 0.72, tc - hw * 0.10, x0, tc - hw * 0.42, x0, tc - hw);
-    }
-    pb.line_to(x0, y0 + r);
-    pb.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0);
-    pb.close();
-    pb.finish()
+    paths::skia_path(|sink| paths::emit_bubble(sink, rect, tail, m, 0.0))
 }
 
 #[cfg(test)]
@@ -890,11 +777,14 @@ mod tests {
             .pixels()
             .filter(|p| p[0] < 250 || p[1] < 250 || p[2] < 250)
             .count();
-        assert!(non_white > 5_000, "expected visible annotation pixels, got {non_white}");
+        assert!(
+            non_white > 5_000,
+            "expected visible annotation pixels, got {non_white}"
+        );
 
         let (crop, pixmap) = render_annotations_tight_pixmap(&anns, page, STAMP_DPI).unwrap();
         assert!(crop.width > 50.0 && crop.height > 50.0);
         assert!(pixmap.width() > 100 && pixmap.height() > 100);
-        assert!(pixmap.data().chunks_exact(4).any(|p| p[3] > 200));
+        assert!(pixmap.data().as_chunks::<4>().0.iter().any(|p| p[3] > 200));
     }
 }

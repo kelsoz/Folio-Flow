@@ -177,7 +177,7 @@ impl Icon {
         let mut rgba = pixmap.take();
 
         // The artwork is a single ink, so its coverage is all that is kept.
-        for pixel in rgba.chunks_exact_mut(4) {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
             let coverage = pixel[3] as u32;
 
             pixel[0] = red;
@@ -294,7 +294,9 @@ mod tests {
             panic!("expected pixels");
         };
         let rows: Vec<usize> = pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
             .filter(|(_, pixel)| pixel[3] > 0)
             .map(|(index, _)| index / 24)
@@ -321,8 +323,10 @@ mod tests {
 
         assert_eq!((*width, *height), (32, 32));
 
-        let inked: Vec<&[u8]> = pixels
-            .chunks_exact(4)
+        let inked: Vec<&[u8; 4]> = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|pixel| pixel[3] > 0)
             .collect();
 
@@ -359,10 +363,14 @@ mod tests {
         // Outer corner is transparent, interior has both ceramic white card and charcoal mark.
         assert_eq!(pixels[3], 0);
         let has_light_card = pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|p| p[3] == 255 && p[0] > 230 && p[1] > 230 && p[2] > 230);
         let has_dark_mark = pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|p| p[3] == 255 && p[0] < 70 && p[1] < 70 && p[2] < 80);
         assert!(has_light_card);
         assert!(has_dark_mark);

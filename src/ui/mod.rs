@@ -110,6 +110,7 @@ pub(crate) const PIXELS_PER_WHEEL_LINE: f32 = 36.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WheelScrollMode {
     Lines(u32),
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     Page,
 }
 
@@ -645,7 +646,7 @@ fn more_menu(app: &App, available_width: f32) -> Element<'_, Message> {
             primary_item(
                 lang.pick("保存", "Save"),
                 "Ctrl+S",
-                (ready && app.edits.dirty()).then_some(Message::Save),
+                (ready && app.is_dirty()).then_some(Message::Save),
             ),
             primary_item(
                 lang.pick("另存为…", "Save As…"),

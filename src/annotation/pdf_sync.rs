@@ -24,7 +24,8 @@ use super::rasterize::{AnnotationExportSnapshot, render_annotations_tight_pixmap
 const FOLIO_LAYER_PREFIX: &str = "folio-flow:v1:";
 /// Lightweight PDF attachment indexing which pages carry Folio Flow Stamp layers,
 /// so opening unannotated or huge PDFs parses zero pages (`O(1)` fast path).
-const FOLIO_INDEX_ATTACHMENT: &str = "folio-annotations-index.v1.json";
+const FOLIO_INDEX_ATTACHMENT: &str = "folio-flow-annotations-index.v1.json";
+const LEGACY_INDEX_ATTACHMENT: &str = "folio-annotations-index.v1.json";
 
 /// Fast-path index embedded as a tiny (~30 byte) PDF attachment.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,9 +62,13 @@ impl LoadedDocumentAnnotations {
     }
 }
 
+fn is_index_attachment_name(name: &str) -> bool {
+    name == FOLIO_INDEX_ATTACHMENT || name == LEGACY_INDEX_ATTACHMENT
+}
+
 fn read_annotation_index(document: &PdfDocument) -> Option<AnnotationIndexAttachment> {
     for attachment in document.attachments().iter() {
-        if attachment.name() == FOLIO_INDEX_ATTACHMENT {
+        if is_index_attachment_name(&attachment.name()) {
             if let Ok(bytes) = attachment.save_to_bytes()
                 && let Ok(index) = serde_json::from_slice::<AnnotationIndexAttachment>(&bytes)
             {
@@ -78,7 +83,7 @@ fn read_annotation_index(document: &PdfDocument) -> Option<AnnotationIndexAttach
 fn remove_annotation_index(document: &mut PdfDocument) {
     let mut indices = Vec::new();
     for (idx, attachment) in document.attachments().iter().enumerate() {
-        if attachment.name() == FOLIO_INDEX_ATTACHMENT {
+        if is_index_attachment_name(&attachment.name()) {
             indices.push(idx as PdfAttachmentIndex);
         }
     }
@@ -156,16 +161,17 @@ pub fn extract_and_strip_annotations(document: &mut PdfDocument) -> LoadedDocume
     let mut scanned = std::collections::HashSet::new();
     let mut found_pages = 0usize;
     for &slot in &index.pages {
-        if (slot as usize) < (page_count as usize) && scanned.insert(slot) {
-            if extract_from_page(
+        if (slot as usize) < (page_count as usize)
+            && scanned.insert(slot)
+            && extract_from_page(
                 document,
                 slot as PdfPageIndex,
                 &mut loaded,
                 &mut any_found,
                 &mut all_hidden,
-            ) {
-                found_pages += 1;
-            }
+            )
+        {
+            found_pages += 1;
         }
     }
 
@@ -189,6 +195,10 @@ pub fn extract_and_strip_annotations(document: &mut PdfDocument) -> LoadedDocume
     if any_found && all_hidden {
         loaded.visible = false;
     }
+
+    // Always strip the index attachment from the in-memory document as well so
+    // saving after deleting all annotations never leaves a stale index behind.
+    remove_annotation_index(document);
 
     loaded
 }
@@ -218,14 +228,12 @@ pub fn apply_annotations_to_document(
         };
 
         let page_points = {
-            let page = document
-                .pages()
-                .get(page_idx)
-                .map_err(|e| e.to_string())?;
+            let page = document.pages().get(page_idx).map_err(|e| e.to_string())?;
             Size::new(page.width().value, page.height().value)
         };
 
-        let Some((crop_vis, pixmap)) = render_annotations_tight_pixmap(annotations, page_points, dpi)
+        let Some((crop_vis, pixmap)) =
+            render_annotations_tight_pixmap(annotations, page_points, dpi)
         else {
             continue;
         };
@@ -237,24 +245,16 @@ pub fn apply_annotations_to_document(
         let json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
         let contents = format!("{FOLIO_LAYER_PREFIX}{json}");
 
-        // Convert premultiplied RGBA8 tiny-skia pixmap -> straight BGRA8 for PDFium.
+        // Convert premultiplied RGBA8 tiny-skia pixmap -> straight BGRA8 with 2-ring
+        // RGB edge dilation into transparent border pixels so PDF `/SMask` bilinear
+        // interpolation in external viewers never exhibits dark or bright fringes.
         let width = pixmap.width() as Pixels;
         let height = pixmap.height() as Pixels;
-        let mut bgra = Vec::with_capacity((pixmap.width() * pixmap.height() * 4) as usize);
-        for px in pixmap.data().chunks_exact(4) {
-            let a = px[3];
-            if a == 0 {
-                bgra.extend_from_slice(&[0, 0, 0, 0]);
-            } else if a == 255 {
-                bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
-            } else {
-                let a32 = u32::from(a);
-                let r = ((u32::from(px[0]) * 255 + a32 / 2) / a32).min(255) as u8;
-                let g = ((u32::from(px[1]) * 255 + a32 / 2) / a32).min(255) as u8;
-                let b = ((u32::from(px[2]) * 255 + a32 / 2) / a32).min(255) as u8;
-                bgra.extend_from_slice(&[b, g, r, a]);
-            }
-        }
+        let mut bgra = premultiplied_rgba_to_straight_bgra(
+            pixmap.data(),
+            pixmap.width() as usize,
+            pixmap.height() as usize,
+        );
 
         let bitmap = PdfBitmap::from_bytes(width, height, PdfBitmapFormat::BGRA, &mut bgra)
             .map_err(|e| e.to_string())?;
@@ -295,7 +295,6 @@ pub fn apply_annotations_to_document(
             .objects_mut()
             .add_image_object(image_object)
             .map_err(|e| e.to_string())?;
-        drop(stamp);
 
         page.regenerate_content().map_err(|e| e.to_string())?;
         written_pages.push(slot);
@@ -315,17 +314,140 @@ pub fn apply_annotations_to_document(
     Ok(())
 }
 
+/// Converts premultiplied RGBA8 pixels into straight BGRA8 for PDFium image objects,
+/// then performs 2-ring RGB edge dilation into `alpha == 0` pixels adjacent to
+/// non-transparent pixels. Because PDF stores RGB and `/SMask` as separate streams,
+/// bleeding edge colors into transparent neighbors eliminates dark/bright bilinear
+/// halos around white bubbles and colored strokes in Chrome, Edge, Preview, and Acrobat.
+fn premultiplied_rgba_to_straight_bgra(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let pixel_count = width * height;
+    let mut bgra = vec![0_u8; pixel_count * 4];
+    let mut seeded = vec![false; pixel_count];
+
+    for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
+        let base = i * 4;
+        let a = px[3];
+        if a == 0 {
+            bgra[base] = 255;
+            bgra[base + 1] = 255;
+            bgra[base + 2] = 255;
+            bgra[base + 3] = 0;
+        } else if a == 255 {
+            bgra[base] = px[2];
+            bgra[base + 1] = px[1];
+            bgra[base + 2] = px[0];
+            bgra[base + 3] = 255;
+            seeded[i] = true;
+        } else {
+            let a32 = u32::from(a);
+            let r = ((u32::from(px[0]) * 255 + a32 / 2) / a32).min(255) as u8;
+            let g = ((u32::from(px[1]) * 255 + a32 / 2) / a32).min(255) as u8;
+            let b = ((u32::from(px[2]) * 255 + a32 / 2) / a32).min(255) as u8;
+            bgra[base] = b;
+            bgra[base + 1] = g;
+            bgra[base + 2] = r;
+            bgra[base + 3] = a;
+            seeded[i] = true;
+        }
+    }
+
+    if width == 0 || height == 0 {
+        return bgra;
+    }
+
+    // Two morphological dilation rings propagate nearest straight BGR into `a == 0` neighbors.
+    let mut next_seeded = seeded.clone();
+    for _ in 0..2 {
+        let mut changed = false;
+        for y in 0..height {
+            let row = y * width;
+            for x in 0..width {
+                let idx = row + x;
+                if seeded[idx] {
+                    continue;
+                }
+                let mut sum_b = 0_u32;
+                let mut sum_g = 0_u32;
+                let mut sum_r = 0_u32;
+                let mut count = 0_u32;
+
+                let y0 = y.saturating_sub(1);
+                let y1 = (y + 1).min(height - 1);
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 1).min(width - 1);
+                for ny in y0..=y1 {
+                    let nrow = ny * width;
+                    for nx in x0..=x1 {
+                        let nidx = nrow + nx;
+                        if seeded[nidx] {
+                            let nb = nidx * 4;
+                            sum_b += u32::from(bgra[nb]);
+                            sum_g += u32::from(bgra[nb + 1]);
+                            sum_r += u32::from(bgra[nb + 2]);
+                            count += 1;
+                        }
+                    }
+                }
+                if let Some(avg_b) = (sum_b + count / 2).checked_div(count) {
+                    let base = idx * 4;
+                    bgra[base] = avg_b as u8;
+                    bgra[base + 1] = ((sum_g + count / 2) / count) as u8;
+                    bgra[base + 2] = ((sum_r + count / 2) / count) as u8;
+                    next_seeded[idx] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+        seeded.copy_from_slice(&next_seeded);
+    }
+
+    bgra
+}
+
 /// Maps a visual top-left rectangle (`crop_vis`, in PDF points) into:
 /// - `[a, b, c, d, e, f]` affine matrix mapping unit `[0,1]x[0,1]` PDF image coords
 ///   onto the exact page user-space quad;
 /// - `PdfRect` bounding that quad in page user-space.
+///
+/// Recovers the exact analytical floating-point basis from three integer-pixel probes
+/// with adaptive scale clamping so fractional coordinates suffer zero pixel-rounding
+/// jitter and oversized architectural CAD sheets never overflow `c_int`.
 fn visual_rect_to_pdf_transform(page: &PdfPage, crop_vis: Rectangle) -> ([f32; 6], PdfRect) {
-    const SCALE: f32 = 64.0;
-    let config = PdfRenderConfig::new().scale_page_by_factor(SCALE);
-    let to_pdf = |vx: f32, vy: f32| -> (f32, f32) {
-        page.pixels_to_points((vx * SCALE).round() as Pixels, (vy * SCALE).round() as Pixels, &config)
+    let max_dim = page.width().value.max(page.height().value).max(1.0);
+    let scale = (1_000_000.0 / max_dim).clamp(1.0, 64.0).floor().max(1.0);
+    const SPAN_PX: Pixels = 4096;
+    let span_pt = SPAN_PX as f32 / scale;
+    let config = PdfRenderConfig::new().scale_page_by_factor(scale);
+
+    let probe = |px: Pixels, py: Pixels| -> Option<(f32, f32)> {
+        page.pixels_to_points(px, py, &config)
+            .ok()
             .map(|(x, y)| (x.value, y.value))
-            .unwrap_or((vx, (page.height().value - vy).max(0.0)))
+    };
+
+    let (origin, x_axis, y_axis) = match (probe(0, 0), probe(SPAN_PX, 0), probe(0, SPAN_PX)) {
+        (Some(o), Some(px), Some(py)) => (
+            o,
+            (
+                ((px.0 - o.0) / span_pt).round(),
+                ((px.1 - o.1) / span_pt).round(),
+            ),
+            (
+                ((py.0 - o.0) / span_pt).round(),
+                ((py.1 - o.1) / span_pt).round(),
+            ),
+        ),
+        _ => ((0.0, page.height().value), (1.0, 0.0), (0.0, -1.0)),
+    };
+
+    let to_pdf = |vx: f32, vy: f32| -> (f32, f32) {
+        (
+            origin.0 + x_axis.0 * vx + y_axis.0 * vy,
+            origin.1 + x_axis.1 * vx + y_axis.1 * vy,
+        )
     };
 
     let bl = to_pdf(crop_vis.x, crop_vis.y + crop_vis.height);
@@ -364,20 +486,8 @@ mod tests {
     use crate::annotation::model::{AnnotationId, AnnotationStyle, Shape, TextKind};
     use crate::annotation::rasterize::STAMP_DPI;
 
-    fn bind_test_pdfium() -> Pdfium {
-        let beside_exe = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
-        let bindings = beside_exe
-            .as_deref()
-            .map(Pdfium::pdfium_platform_library_name_at_path)
-            .and_then(|p| Pdfium::bind_to_library(p).ok())
-            .or_else(|| {
-                Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(".")).ok()
-            })
-            .or_else(|| Pdfium::bind_to_system_library().ok())
-            .expect("pdfium library available for test");
-        Pdfium::new(bindings)
+    fn bind_test_pdfium() -> &'static Pdfium {
+        crate::engine::shared_pdfium()
     }
 
     #[test]
@@ -441,7 +551,9 @@ mod tests {
                 .unwrap();
             rendered_ext
                 .as_rgba_bytes()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|px| px[0] < 245 || px[1] < 245 || px[2] < 245)
                 .count()
         };
@@ -468,7 +580,9 @@ mod tests {
                 .unwrap();
             rendered_folio
                 .as_rgba_bytes()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|px| px[0] < 245 || px[1] < 245 || px[2] < 245)
                 .count()
         };
@@ -611,11 +725,16 @@ mod tests {
                 )
                 .unwrap();
             bmp.as_rgba_bytes()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|px| px[0] < 245 || px[1] < 245 || px[2] < 245)
                 .count()
         };
-        assert_eq!(non_white, 0, "hidden Stamp should not render in external viewers");
+        assert_eq!(
+            non_white, 0,
+            "hidden Stamp should not render in external viewers"
+        );
 
         // Folio Flow recovers both `visible == false` and the full lossless annotation.
         let loaded = extract_and_strip_annotations(&mut reopened);
@@ -630,7 +749,77 @@ mod tests {
         apply_annotations_to_document(&mut reopened, &empty, STAMP_DPI).unwrap();
         let cleaned_bytes = reopened.save_to_bytes().unwrap();
         let mut reopened2 = pdfium.load_pdf_from_byte_vec(cleaned_bytes, None).unwrap();
+        assert!(read_annotation_index(&reopened2).is_none());
         let loaded2 = extract_and_strip_annotations(&mut reopened2);
         assert!(loaded2.pages.is_empty());
+    }
+
+    #[test]
+    fn strip_removes_index_attachment_and_oversized_cad_page_transforms_without_overflow() {
+        let pdfium = bind_test_pdfium();
+        let mut doc = pdfium.create_new_pdf().unwrap();
+        // 14,400 x 10,800 pt architectural sheet (200 x 150 inches).
+        let _ = doc
+            .pages_mut()
+            .create_page_at_end(PdfPagePaperSize::new_custom(
+                PdfPoints::new(14_400.0),
+                PdfPoints::new(10_800.0),
+            ))
+            .unwrap();
+
+        let ann = Annotation {
+            id: AnnotationId(42),
+            shape: Shape::Rect {
+                a: NormPoint::new(0.1, 0.1),
+                b: NormPoint::new(0.2, 0.2),
+            },
+            style: AnnotationStyle {
+                color: [1.0, 0.0, 0.0, 1.0],
+                fill_color: [1.0, 0.0, 0.0, 1.0],
+                fill_enabled: true,
+                stroke_width: 0.0,
+                ..AnnotationStyle::default_shape()
+            },
+        };
+        let mut pages = HashMap::new();
+        pages.insert(0, vec![ann.clone()]);
+        let snapshot = AnnotationExportSnapshot {
+            visible: true,
+            pages,
+        };
+
+        apply_annotations_to_document(&mut doc, &snapshot, 72.0).unwrap();
+        let bytes = doc.save_to_bytes().unwrap();
+        let mut reopened = pdfium.load_pdf_from_byte_vec(bytes, None).unwrap();
+        assert!(read_annotation_index(&reopened).is_some());
+
+        // Extracting strips both the Stamp AND the index attachment in memory.
+        let loaded = extract_and_strip_annotations(&mut reopened);
+        assert_eq!(loaded.pages.get(&0).unwrap(), &[ann]);
+        assert!(read_annotation_index(&reopened).is_none());
+    }
+
+    #[test]
+    fn edge_dilation_bleeds_rgb_into_transparent_neighbors_without_dark_halos() {
+        // 3x3 premultiplied RGBA with a single pure red opaque center pixel surrounded by transparent zero pixels.
+        let mut rgba = vec![0_u8; 9 * 4];
+        rgba[4 * 4] = 240;
+        rgba[4 * 4 + 1] = 20;
+        rgba[4 * 4 + 2] = 30;
+        rgba[4 * 4 + 3] = 255;
+
+        let bgra = premultiplied_rgba_to_straight_bgra(&rgba, 3, 3);
+        for i in 0..9 {
+            let b = bgra[i * 4];
+            let g = bgra[i * 4 + 1];
+            let r = bgra[i * 4 + 2];
+            let a = bgra[i * 4 + 3];
+            assert_eq!(
+                (r, g, b),
+                (240, 20, 30),
+                "pixel {i} should inherit edge RGB"
+            );
+            assert_eq!(a, if i == 4 { 255 } else { 0 });
+        }
     }
 }

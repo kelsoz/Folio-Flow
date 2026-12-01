@@ -16,8 +16,9 @@ fn main() {
     if target.contains("windows") {
         embed_icon(&manifest_dir, &pkg_version, &display_version, build_number);
     } else if target.contains("apple-darwin")
-        && std::env::var("PROFILE").as_deref() != Ok("release")
+        && std::env::var("FOLIO_PACKAGED_BUNDLE").as_deref() != Ok("1")
     {
+        println!("cargo:rerun-if-env-changed=FOLIO_PACKAGED_BUNDLE");
         embed_macos_info_plist(&pkg_version, &display_version);
     }
 
@@ -44,12 +45,20 @@ fn main() {
         return;
     }
 
-    // OUT_DIR is <target dir>/<profile>/build/<package>-<hash>/out.
+    // OUT_DIR is `<target>/<profile>/build/<pkg>-<hash>/out` (classic Cargo)
+    // or `<target>/<profile>/build/<pkg>/<hash>/out` (Cargo build-dir layout).
+    // Locate `<target>/<profile>` as the parent of the `build` directory so
+    // `folio(.exe)` and all test executables always receive the library beside them.
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let _ = std::fs::copy(&source, out_dir.join(library));
 
-    if let Some(profile_dir) = out_dir.ancestors().nth(3) {
+    if let Some(profile_dir) = out_dir
+        .ancestors()
+        .find(|dir| dir.file_name().and_then(|n| n.to_str()) == Some("build"))
+        .and_then(Path::parent)
+    {
         let _ = std::fs::copy(&source, profile_dir.join(library));
-        // Test executables run from `deps`.
+        // Classic test executables run from `deps`.
         let _ = std::fs::copy(&source, profile_dir.join("deps").join(library));
     }
 }
@@ -184,7 +193,7 @@ fn push_icon_group(resource: &mut Vec<u8>, ico: &[u8], group_id: u16, next_icon_
     let count = usize::from(u16::from_le_bytes([ico[4], ico[5]]));
     let mut group = ico[..HEADER].to_vec();
 
-    for entry in ico[HEADER..].chunks_exact(ENTRY).take(count) {
+    for entry in ico[HEADER..].as_chunks::<ENTRY>().0.iter().take(count) {
         let id = *next_icon_id;
         *next_icon_id = id.checked_add(1).expect("icon resource id overflow");
         let size = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;

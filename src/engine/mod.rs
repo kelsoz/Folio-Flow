@@ -21,6 +21,13 @@ use std::sync::{Arc, Condvar, Mutex};
 
 pub use text::{Anchor, Granularity, Link, PageText, Rect, Target};
 
+#[cfg(test)]
+pub(crate) fn shared_pdfium() -> &'static pdfium_render::prelude::Pdfium {
+    worker::pdfium()
+        .as_ref()
+        .expect("pdfium library available for test")
+}
+
 /// Edge length of a render tile in device pixels.
 ///
 /// The renderer packs images into 2048² textures with a pixel of padding all
@@ -516,7 +523,7 @@ impl Engine {
         request
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     pub fn print(&self, target: print::Target) -> u64 {
         self.print_with_annotations(target, None)
     }
@@ -2293,10 +2300,19 @@ pub(crate) mod tests {
         assert!(
             bitmap
                 .rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|p| p[0] > 210 && p[1] < 40 && p[2] < 50)
         );
-        assert!(bitmap.rgba.chunks_exact(4).any(|p| p[2] > 200 && p[0] < 30));
+        assert!(
+            bitmap
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[2] > 200 && p[0] < 30)
+        );
         drop(reopened);
         std::fs::remove_file(output_path).unwrap();
     }

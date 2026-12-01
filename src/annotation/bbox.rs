@@ -207,7 +207,13 @@ mod tests {
 
     #[test]
     fn scale_corner_free_proportional_and_center() {
-        let free = scale_for_drag(R, Handle::BottomRight, VisPoint::new(2.0, 0.5), false, false);
+        let free = scale_for_drag(
+            R,
+            Handle::BottomRight,
+            VisPoint::new(2.0, 0.5),
+            false,
+            false,
+        );
         assert_eq!(free.apply_rect(R), VisRect::new(0.0, 0.0, 2.0, 0.5));
 
         let prop = scale_for_drag(R, Handle::BottomRight, VisPoint::new(2.0, 0.5), true, false);

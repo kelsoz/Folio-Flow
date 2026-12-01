@@ -286,7 +286,9 @@ pub fn render(
     // Render over white before converting to RGB; transparent pages stay white.
     let rgba = bitmap.as_rgba_bytes();
     let rgb = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
     RgbImage::from_raw(width, height, rgb)
@@ -346,7 +348,7 @@ impl<'p> Output<'p> {
             .ok_or_else(|| crate::i18n::pick("无效的导出目录", "Invalid export directory"))?;
         for _ in 0..32 {
             let stage = parent.join(format!(
-                ".folio-images-{}-{}",
+                ".folio-flow-images-{}-{}",
                 std::process::id(),
                 SEQUENCE.fetch_add(1, Ordering::Relaxed)
             ));

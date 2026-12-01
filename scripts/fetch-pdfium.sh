@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads the prebuilt PDFium libraries Folio links against at runtime.
+# Downloads the prebuilt PDFium libraries Folio Flow links against at runtime.
 # The version must match the `pdfium_*` feature selected in Cargo.toml.
 set -euo pipefail
 

@@ -1,15 +1,44 @@
 //! Core annotation data types, decoupled from UI theme colors.
 
+use std::num::NonZeroUsize;
+use std::sync::{Arc, LazyLock, Mutex};
+
 use iced::Size;
 use iced::advanced::graphics::text::Paragraph;
 use iced::advanced::text::{self as iced_text, Paragraph as _};
+use lru::LruCache;
 use serde::{Deserialize, Serialize};
 
 use super::bbox::ScaleTransform;
-use super::bubble::{BubbleTail, layout_bubble};
+use super::bubble::{BubbleTail, layout_bubble_cached};
 pub use super::color::{PRESET_COLORS, rgba_with_opacity};
 use super::geometry::{NormPoint, PageTransform, VisPoint, VisRect, rotate_norm};
 use super::tool::ToolId;
+
+const TEXT_LAYOUT_CACHE_CAP: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct TextLayoutKey {
+    content: String,
+    font_q: i32,
+    max_w_q: Option<i32>,
+    line_h_q: i32,
+    para_q: i32,
+}
+
+#[derive(Debug, Clone)]
+struct CachedTextLayout {
+    /// `(byte_start, byte_end, y_offset)` for each `\n`-delimited paragraph slice.
+    spans: Vec<(usize, usize, f32)>,
+    total: Size,
+}
+
+static TEXT_LAYOUT_CACHE: LazyLock<Mutex<LruCache<TextLayoutKey, Arc<CachedTextLayout>>>> =
+    LazyLock::new(|| {
+        Mutex::new(LruCache::new(
+            NonZeroUsize::new(TEXT_LAYOUT_CACHE_CAP).unwrap(),
+        ))
+    });
 
 /// Stable page identifier (maps to `PageOrder` source IDs, independent of display slot).
 pub type PageSourceId = u32;
@@ -198,53 +227,95 @@ pub fn layout_text_paragraphs<'a>(
 ) -> (Vec<PositionedParagraph<'a>>, Size) {
     let font_px = font_px.max(6.0);
     let line_h = line_height.max(1.0);
-    let line_px = font_px * line_h;
-    let para_extra = (paragraph_spacing - line_h).max(0.0) * font_px;
-
-    let parts: Vec<&str> = if content.is_empty() {
-        vec![""]
-    } else {
-        content.split('\n').collect()
+    let key = TextLayoutKey {
+        content: content.to_owned(),
+        font_q: (font_px * 32.0).round() as i32,
+        max_w_q: max_width
+            .is_finite()
+            .then(|| (max_width * 16.0).round() as i32),
+        line_h_q: (line_h * 100.0).round() as i32,
+        para_q: (paragraph_spacing * 100.0).round() as i32,
     };
-    let last_idx = parts.len().saturating_sub(1);
-    let mut laid_out = Vec::with_capacity(parts.len());
-    let mut y = 0.0_f32;
-    let mut max_w = 0.0_f32;
 
-    for (idx, part) in parts.into_iter().enumerate() {
-        laid_out.push(PositionedParagraph {
-            text: part,
-            y_offset: y,
-        });
-        let para_size = if part.is_empty() {
-            Size::new(0.0, line_px)
+    let cached = if let Ok(mut cache) = TEXT_LAYOUT_CACHE.lock()
+        && let Some(hit) = cache.get(&key)
+    {
+        hit.clone()
+    } else {
+        let line_px = font_px * line_h;
+        let para_extra = (paragraph_spacing - line_h).max(0.0) * font_px;
+
+        let mut spans = Vec::new();
+        let mut y = 0.0_f32;
+        let mut max_w = 0.0_f32;
+
+        if content.is_empty() {
+            spans.push((0, 0, 0.0));
+            y = line_px;
         } else {
-            let paragraph = Paragraph::with_text(iced_text::Text {
-                content: part,
-                bounds: Size::new(max_width.max(font_px), f32::INFINITY),
-                size: font_px.into(),
-                line_height: iced_text::LineHeight::Relative(line_h),
-                font: crate::ui::font(),
-                align_x: iced_text::Alignment::Default,
-                align_y: iced::alignment::Vertical::Top,
-                shaping: iced_text::Shaping::Advanced,
-                wrapping: if max_width.is_finite() {
-                    iced_text::Wrapping::WordOrGlyph
-                } else {
-                    iced_text::Wrapping::None
-                },
-            });
-            let sz = paragraph.min_bounds();
-            Size::new(sz.width, sz.height.max(line_px))
-        };
-        max_w = max_w.max(para_size.width);
-        y += para_size.height;
-        if idx < last_idx {
-            y += para_extra;
-        }
-    }
+            let bytes = content.as_bytes();
+            let mut seg_start = 0usize;
+            let mut parts_ranges = Vec::new();
+            for (i, &b) in bytes.iter().enumerate() {
+                if b == b'\n' {
+                    parts_ranges.push((seg_start, i));
+                    seg_start = i + 1;
+                }
+            }
+            parts_ranges.push((seg_start, content.len()));
+            let last_idx = parts_ranges.len().saturating_sub(1);
 
-    (laid_out, Size::new(max_w.max(font_px), y.max(line_px)))
+            for (idx, (s, e)) in parts_ranges.into_iter().enumerate() {
+                let part = &content[s..e];
+                spans.push((s, e, y));
+                let para_size = if part.is_empty() {
+                    Size::new(0.0, line_px)
+                } else {
+                    let paragraph = Paragraph::with_text(iced_text::Text {
+                        content: part,
+                        bounds: Size::new(max_width.max(font_px), f32::INFINITY),
+                        size: font_px.into(),
+                        line_height: iced_text::LineHeight::Relative(line_h),
+                        font: crate::ui::font(),
+                        align_x: iced_text::Alignment::Default,
+                        align_y: iced::alignment::Vertical::Top,
+                        shaping: iced_text::Shaping::Advanced,
+                        wrapping: if max_width.is_finite() {
+                            iced_text::Wrapping::WordOrGlyph
+                        } else {
+                            iced_text::Wrapping::None
+                        },
+                    });
+                    let sz = paragraph.min_bounds();
+                    Size::new(sz.width, sz.height.max(line_px))
+                };
+                max_w = max_w.max(para_size.width);
+                y += para_size.height;
+                if idx < last_idx {
+                    y += para_extra;
+                }
+            }
+        }
+
+        let built = Arc::new(CachedTextLayout {
+            spans,
+            total: Size::new(max_w.max(font_px), y.max(line_px)),
+        });
+        if let Ok(mut cache) = TEXT_LAYOUT_CACHE.lock() {
+            cache.put(key, built.clone());
+        }
+        built
+    };
+
+    let paragraphs = cached
+        .spans
+        .iter()
+        .map(|&(s, e, y_offset)| PositionedParagraph {
+            text: &content[s..e],
+            y_offset,
+        })
+        .collect();
+    (paragraphs, cached.total)
 }
 
 /// Measures rendered text size in logical pixels using the exact platform font,
@@ -356,7 +427,7 @@ impl Annotation {
                 match *kind {
                     TextKind::Point => {
                         let tl = tf.norm_to_vis(*anchor);
-                        let layout = layout_bubble(content, font_px, None, 0.0);
+                        let layout = layout_bubble_cached(content, font_px, None, 0.0);
                         VisRect::new(
                             tl.x,
                             tl.y,
@@ -365,10 +436,11 @@ impl Annotation {
                         )
                     }
                     TextKind::Area { end } => {
-                        let raw = VisRect::from_points(tf.norm_to_vis(*anchor), tf.norm_to_vis(end));
+                        let raw =
+                            VisRect::from_points(tf.norm_to_vis(*anchor), tf.norm_to_vis(end));
                         let w_px = raw.width() * tf.px_per_unit();
                         let h_px = raw.height() * tf.px_per_unit();
-                        let layout = layout_bubble(content, font_px, Some(w_px), h_px);
+                        let layout = layout_bubble_cached(content, font_px, Some(w_px), h_px);
                         VisRect::new(
                             raw.x0,
                             raw.y0,
@@ -646,5 +718,121 @@ mod tests {
         assert!((paras[1].y_offset - font_px * 2.5).abs() < 0.5);
         // Total height: para 1 (30px) + extra gap (20px) + para 2 (30px) = 80px.
         assert!((total.height - font_px * 4.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn rotated_annotations_match_live_rotated_page_transform_across_all_shapes() {
+        use iced::{Point, Rectangle};
+
+        let samples = [
+            Annotation {
+                id: AnnotationId(1),
+                shape: Shape::Rect {
+                    a: NormPoint::new(0.12, 0.18),
+                    b: NormPoint::new(0.45, 0.42),
+                },
+                style: AnnotationStyle::default_shape(),
+            },
+            Annotation {
+                id: AnnotationId(2),
+                shape: Shape::Ellipse {
+                    a: NormPoint::new(0.20, 0.25),
+                    b: NormPoint::new(0.55, 0.60),
+                },
+                style: AnnotationStyle::default_shape(),
+            },
+            Annotation {
+                id: AnnotationId(3),
+                shape: Shape::Arrow {
+                    start: NormPoint::new(0.15, 0.20),
+                    end: NormPoint::new(0.65, 0.70),
+                },
+                style: AnnotationStyle::default_shape(),
+            },
+            Annotation {
+                id: AnnotationId(4),
+                shape: Shape::Highlight {
+                    quads: vec![(NormPoint::new(0.10, 0.30), NormPoint::new(0.60, 0.34))],
+                },
+                style: AnnotationStyle::default_highlight(),
+            },
+            Annotation {
+                id: AnnotationId(5),
+                shape: Shape::Freehand {
+                    points: vec![
+                        (NormPoint::new(0.15, 0.15), 0.5),
+                        (NormPoint::new(0.35, 0.40), 0.5),
+                        (NormPoint::new(0.50, 0.30), 0.5),
+                    ],
+                },
+                style: AnnotationStyle::default_freehand(),
+            },
+            Annotation {
+                id: AnnotationId(6),
+                shape: Shape::Text {
+                    anchor: NormPoint::new(0.22, 0.28),
+                    kind: TextKind::Point,
+                    content: "旋转对齐测试".into(),
+                },
+                style: AnnotationStyle::default_text(),
+            },
+            Annotation {
+                id: AnnotationId(7),
+                shape: Shape::Text {
+                    anchor: NormPoint::new(0.18, 0.24),
+                    kind: TextKind::Area {
+                        end: NormPoint::new(0.58, 0.48),
+                    },
+                    content: "区域文字旋转后仍与实时预览一致".into(),
+                },
+                style: AnnotationStyle::default_text(),
+            },
+            Annotation {
+                id: AnnotationId(8),
+                shape: Shape::Bubble {
+                    anchor: NormPoint::new(0.25, 0.32),
+                    kind: TextKind::Point,
+                    tail: BubbleTail::default(),
+                    content: "气泡批注 [标签] [[重点]]".into(),
+                },
+                style: AnnotationStyle::default_bubble(),
+            },
+        ];
+
+        for turns in 0..4u8 {
+            let page_pts = if turns % 2 == 0 {
+                Size::new(612.0, 792.0)
+            } else {
+                Size::new(792.0, 612.0)
+            };
+            let rect = Rectangle::new(Point::new(40.0, 30.0), page_pts);
+            let live_tf = PageTransform::new(rect, turns);
+            let baked_tf = PageTransform::new(rect, 0);
+
+            for ann in &samples {
+                let b_live = ann.visual_bounds(live_tf, page_pts);
+                let b_baked = ann.rotated(turns).visual_bounds(baked_tf, page_pts);
+                assert!(
+                    (b_live.x0 - b_baked.x0).abs() < 1e-4,
+                    "turns={turns} ann={:?}",
+                    ann.id
+                );
+                assert!(
+                    (b_live.y0 - b_baked.y0).abs() < 1e-4,
+                    "turns={turns} ann={:?}",
+                    ann.id
+                );
+                assert!(
+                    (b_live.x1 - b_baked.x1).abs() < 1e-4,
+                    "turns={turns} ann={:?}",
+                    ann.id
+                );
+                assert!(
+                    (b_live.y1 - b_baked.y1).abs() < 1e-4,
+                    "turns={turns} ann={:?}",
+                    ann.id
+                );
+            }
+        }
     }
 }

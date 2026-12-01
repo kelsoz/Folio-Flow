@@ -111,12 +111,7 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
         capsule(scroll, max_read_width, capsule_height, palette)
     };
 
-    let actions_capsule = capsule(
-        action_tools(app),
-        Length::Shrink,
-        capsule_height,
-        palette,
-    );
+    let actions_capsule = capsule(action_tools(app), Length::Shrink, capsule_height, palette);
 
     let right_capsules = container(
         row![read_capsule, actions_capsule]
@@ -210,7 +205,7 @@ fn document_header(app: &App) -> Element<'_, Message> {
                 crate::i18n::Language::Zh => format!("第 {current} / {total} 页"),
                 crate::i18n::Language::En => format!("Page {current} of {total}"),
             };
-            if app.edits.dirty() {
+            if app.is_dirty() {
                 format!("{base}{}", lang.pick(" — 已编辑", " — Edited"))
             } else {
                 base

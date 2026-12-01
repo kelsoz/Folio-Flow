@@ -1,4 +1,4 @@
-# Downloads the prebuilt PDFium library Folio links against at runtime.
+# Downloads the prebuilt PDFium library Folio Flow links against at runtime.
 # The version must match the `pdfium_*` feature selected in Cargo.toml.
 $ErrorActionPreference = "Stop"
 

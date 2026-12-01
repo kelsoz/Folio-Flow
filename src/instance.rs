@@ -150,6 +150,7 @@ pub fn install_activation_sink(sink: ActivationSink) {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn set_window_handle(hwnd: isize) {
     if hwnd == 0 {
         return;
@@ -191,6 +192,7 @@ pub fn unregister_current_window() {
     }
 }
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub fn has_open_document(document_key: &str) -> bool {
     LOCAL
         .lock()
@@ -199,6 +201,7 @@ pub fn has_open_document(document_key: &str) -> bool {
 
 /// Validates an incoming activation payload against this window's live open
 /// documents and forwards it to the application loop if owned.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub fn accept_activation(payload: &[u8]) -> bool {
     let Ok(command) = serde_json::from_slice::<ActivationCommand>(payload) else {
         return false;
@@ -251,6 +254,7 @@ pub fn try_activate_existing_document(path: &Path) -> bool {
     }
 }
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 fn find_and_activate_in(
     dir: &Path,
     self_pid: u32,
@@ -262,6 +266,7 @@ fn find_and_activate_in(
         return false;
     };
 
+    let mut activated_any = false;
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -284,12 +289,15 @@ fn find_and_activate_in(
             let _ = fs::remove_file(&path);
             continue;
         }
-        if record.documents.iter().any(|doc| doc == document_key) && activate(&record) {
-            return true;
+        if !activated_any
+            && record.documents.iter().any(|doc| doc == document_key)
+            && activate(&record)
+        {
+            activated_any = true;
         }
     }
 
-    false
+    activated_any
 }
 
 #[cfg(all(windows, not(test)))]

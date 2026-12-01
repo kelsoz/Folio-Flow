@@ -217,7 +217,7 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
 
 /// PDFium can be bound once per process, so every engine shares this
 /// instance. The bindings serialise calls internally.
-fn pdfium() -> &'static Result<Pdfium, String> {
+pub(super) fn pdfium() -> &'static Result<Pdfium, String> {
     static PDFIUM: OnceLock<Result<Pdfium, String>> = OnceLock::new();
 
     PDFIUM.get_or_init(load_pdfium)
@@ -228,10 +228,31 @@ fn load_pdfium() -> Result<Pdfium, String> {
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
 
+    let try_dir = |dir: &Path| {
+        Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(dir)).ok()
+    };
+
+    #[cfg(debug_assertions)]
+    let dev_fallback = || {
+        let vendor_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/pdfium");
+        let arch_dir = if cfg!(target_os = "windows") {
+            "x86_64-pc-windows-msvc"
+        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            "aarch64-apple-darwin"
+        } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+            "x86_64-apple-darwin"
+        } else {
+            "x86_64-unknown-linux-gnu"
+        };
+        try_dir(&vendor_root.join(arch_dir))
+    };
+    #[cfg(not(debug_assertions))]
+    let dev_fallback = || None;
+
     let bindings = beside_exe
         .as_deref()
-        .map(Pdfium::pdfium_platform_library_name_at_path)
-        .and_then(|path| Pdfium::bind_to_library(path).ok())
+        .and_then(try_dir)
+        .or_else(dev_fallback)
         .map(Ok)
         .unwrap_or_else(Pdfium::bind_to_system_library)
         .map_err(|error| {
@@ -1949,7 +1970,7 @@ fn temporary_path(dest: &Path, sequence: &AtomicU64) -> PathBuf {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "document".into());
     parent.join(format!(
-        ".{name}.folio-{}-{}.tmp",
+        ".{name}.folio-flow-{}-{}.tmp",
         std::process::id(),
         sequence.fetch_add(1, Ordering::Relaxed)
     ))

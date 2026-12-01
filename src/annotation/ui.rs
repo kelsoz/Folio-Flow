@@ -13,7 +13,10 @@ use iced::keyboard;
 use iced::widget::{
     button, column, container, mouse_area, row, slider, space, text, text_editor, toggler, tooltip,
 };
-use iced::{Border, Center, Color, Element, Event, Fill, Length, Padding, Point, Rectangle, Size, Vector, border};
+use iced::{
+    Border, Center, Color, Element, Event, Fill, Length, Padding, Point, Rectangle, Size, Vector,
+    border,
+};
 
 use crate::app::{App, Message, ViewMode};
 use crate::ui::icon::Icon;
@@ -50,14 +53,7 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
 
     let (text_color, placeholder_color, border) = if is_bubble {
         let bp = BubblePalette::from_style(edit.style);
-        (
-            bp.text,
-            Color {
-                a: 0.45,
-                ..bp.text
-            },
-            Border::default(),
-        )
+        (bp.text, Color { a: 0.45, ..bp.text }, Border::default())
     } else {
         (
             rgba_with_opacity(edit.style.color, edit.style.opacity),
@@ -100,7 +96,10 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
     let left = (pos.x - pad).clamp(4.0, (size.width - editor_width - 4.0).max(4.0));
     let top = (pos.y - pad).clamp(4.0, (size.height - font_px * 1.5 - 8.0).max(4.0));
     let placeholder = if is_bubble {
-        lang.pick("输入气泡内容（[标签]  [[重点]]）", "Type bubble ([tag]  [[bold]])")
+        lang.pick(
+            "输入气泡内容（[标签]  [[重点]]）",
+            "Type bubble ([tag]  [[bold]])",
+        )
     } else if area_size.is_some() {
         lang.pick(
             "输入区域文字（Ctrl+Enter 确认）",
@@ -150,7 +149,8 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
             selection: palette.selection,
         });
 
-    let wrapped = mouse_area(field).on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured));
+    let wrapped =
+        mouse_area(field).on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured));
 
     Some(
         container(wrapped)
@@ -443,10 +443,14 @@ fn rail_tool_button<'a>(
         .on_press_maybe(message)
         .style(move |_, status| theme::ghost_button(palette, status, active));
 
-    tooltip(btn, crate::ui::hint(palette, label), tooltip::Position::Left)
-        .gap(10)
-        .delay(Duration::from_millis(380))
-        .into()
+    tooltip(
+        btn,
+        crate::ui::hint(palette, label),
+        tooltip::Position::Left,
+    )
+    .gap(10)
+    .delay(Duration::from_millis(380))
+    .into()
 }
 
 fn visibility_button<'a>(app: &'a App) -> Element<'a, Message> {
@@ -476,10 +480,14 @@ fn visibility_button<'a>(app: &'a App) -> Element<'a, Message> {
         .on_press(Message::Annotation(AnnotationMessage::ToggleVisible))
         .style(move |_, status| theme::ghost_button(palette, status, false));
 
-    tooltip(btn, crate::ui::hint(palette, label), tooltip::Position::Left)
-        .gap(10)
-        .delay(Duration::from_millis(380))
-        .into()
+    tooltip(
+        btn,
+        crate::ui::hint(palette, label),
+        tooltip::Position::Left,
+    )
+    .gap(10)
+    .delay(Duration::from_millis(380))
+    .into()
 }
 
 fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
@@ -524,7 +532,10 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
         header = header.push(
             tooltip(
                 del_btn,
-                crate::ui::hint(palette, lang.pick("删除标注  Delete", "Delete annotation  Delete")),
+                crate::ui::hint(
+                    palette,
+                    lang.pick("删除标注  Delete", "Delete annotation  Delete"),
+                ),
                 tooltip::Position::Top,
             )
             .gap(6)
@@ -677,11 +688,9 @@ fn property_slider<'a>(
 }
 
 fn rail_divider(palette: Palette) -> Element<'static, Message> {
-    container(
-        container(space().width(22).height(1)).style(move |_| theme::rule(palette)),
-    )
-    .padding([3, 0])
-    .into()
+    container(container(space().width(22).height(1)).style(move |_| theme::rule(palette)))
+        .padding([3, 0])
+        .into()
 }
 
 fn slider_style(palette: Palette) -> slider::Style {

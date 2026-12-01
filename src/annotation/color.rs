@@ -20,6 +20,7 @@ const MAX_RECENT_COLORS: usize = 6;
 /// Preset annotation palette (2 rows x 6 columns = 12 swatches):
 /// - Row 1: 5 signature vibrant accent colors + Folio Flow highlight gold (`#FFC400`);
 /// - Row 2: Folio Flow monochrome space-black / space-gray / silver / white scale.
+#[allow(clippy::approx_constant)]
 pub const PRESET_COLORS: &[[f32; 4]] = &[
     // Row 1 — Vibrant accents + Folio highlight gold
     [0.012, 0.663, 0.957, 1.0], // Sky Blue (#03A9F4)
@@ -73,7 +74,12 @@ pub fn rgba_to_color(rgba: [f32; 4]) -> Color {
 }
 
 pub fn rgba_with_opacity(rgba: [f32; 4], opacity: f32) -> Color {
-    Color::from_rgba(rgba[0], rgba[1], rgba[2], (rgba[3] * opacity).clamp(0.0, 1.0))
+    Color::from_rgba(
+        rgba[0],
+        rgba[1],
+        rgba[2],
+        (rgba[3] * opacity).clamp(0.0, 1.0),
+    )
 }
 
 pub fn same_rgb(a: [f32; 4], b: [f32; 4]) -> bool {
@@ -140,17 +146,18 @@ fn color_swatch<'a>(
     } else {
         Color::from_rgba(0.0, 0.0, 0.0, 0.16)
     };
-    let inner = container(space().width(SWATCH_SIZE - 6.0).height(SWATCH_SIZE - 6.0)).style(
-        move |_| container::Style {
-            background: Some(fill.into()),
-            border: Border {
-                color: inner_border,
-                width: 0.75,
-                radius: border::radius((SWATCH_SIZE - 6.0) / 2.0),
-            },
-            ..container::Style::default()
-        },
-    );
+    let inner =
+        container(space().width(SWATCH_SIZE - 6.0).height(SWATCH_SIZE - 6.0)).style(move |_| {
+            container::Style {
+                background: Some(fill.into()),
+                border: Border {
+                    color: inner_border,
+                    width: 0.75,
+                    radius: border::radius((SWATCH_SIZE - 6.0) / 2.0),
+                },
+                ..container::Style::default()
+            }
+        });
 
     button(container(inner).center(SWATCH_SIZE))
         .width(SWATCH_SIZE)

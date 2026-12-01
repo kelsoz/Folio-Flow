@@ -390,12 +390,10 @@ impl App {
             dialog::Operation::Compact => self
                 .engine
                 .compact_with_annotations(path, Some(annotations)),
-            dialog::Operation::Raster(settings) => self.engine.export_raster_with_annotations(
-                path,
-                settings,
-                pages,
-                Some(annotations),
-            ),
+            dialog::Operation::Raster(settings) => {
+                self.engine
+                    .export_raster_with_annotations(path, settings, pages, Some(annotations))
+            }
         };
         let kind = match operation {
             dialog::Operation::Markdown => JobKind::Export,

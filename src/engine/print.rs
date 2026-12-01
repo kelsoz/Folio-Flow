@@ -485,7 +485,7 @@ mod platform {
             use std::io::Write;
             static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             let path = std::env::temp_dir().join(format!(
-                "folio-print-{}-{}.pdf",
+                "folio-flow-print-{}-{}.pdf",
                 std::process::id(),
                 SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ));

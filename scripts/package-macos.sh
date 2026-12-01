@@ -20,8 +20,8 @@ bash "$ROOT/scripts/fetch-pdfium.sh" macos
 
 (
     cd "$ROOT"
-    cargo build --release --locked --target x86_64-apple-darwin
-    cargo build --release --locked --target aarch64-apple-darwin
+    FOLIO_PACKAGED_BUNDLE=1 cargo build --release --locked --target x86_64-apple-darwin
+    FOLIO_PACKAGED_BUNDLE=1 cargo build --release --locked --target aarch64-apple-darwin
 )
 
 rm -rf "$APP"

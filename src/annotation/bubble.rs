@@ -4,18 +4,37 @@
 //! - Lightweight inline badge syntax: `[tag]` -> soft pill, `[[emphasis]]` -> inverted solid pill
 //! - Automatic high-contrast text & badge palette for Ink Black, Pure White, and any custom color
 
+use std::num::NonZeroUsize;
+use std::sync::{Arc, LazyLock, Mutex};
+
 use iced::advanced::graphics::text::Paragraph;
 use iced::advanced::text::{self as iced_text, Paragraph as _};
 use iced::widget::canvas::{Frame, Path, Stroke, Text as CanvasText};
 use iced::{Color, Point, Rectangle, Size};
+use lru::LruCache;
 use serde::{Deserialize, Serialize};
 
 use super::model::{AnnotationStyle, rgba_with_opacity};
+use super::paths;
 
-/// Magic Bezier constant `(4/3) * tan(pi/8)` for quarter-circle corner arcs.
-const KAPPA: f32 = 0.552_284_8;
 /// Snap threshold (logical px) when dragging the tail handle near an edge's midpoint.
 const TAIL_CENTER_SNAP_PX: f32 = 7.0;
+const BUBBLE_LAYOUT_CACHE_CAP: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct BubbleLayoutKey {
+    content: String,
+    font_q: i32,
+    max_w_q: Option<i32>,
+    min_h_q: i32,
+}
+
+static BUBBLE_LAYOUT_CACHE: LazyLock<Mutex<LruCache<BubbleLayoutKey, Arc<BubbleLayout>>>> =
+    LazyLock::new(|| {
+        Mutex::new(LruCache::new(
+            NonZeroUsize::new(BUBBLE_LAYOUT_CACHE_CAP).unwrap(),
+        ))
+    });
 
 /// Which edge of the bubble card carries the concave pointer beak.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -272,8 +291,53 @@ fn split_wrappable_pieces(text: &str) -> Vec<&str> {
 }
 
 /// Lays out bubble text + inline `[soft]` / `[[solid]]` pills inside either an
-/// auto-sized capsule (`max_body_width == None`) or a fixed-width wrapping card.
+/// auto-sized capsule (`max_body_width == None`) or a fixed-width wrapping card,
+/// backed by an `O(1)` LRU cache so repeated per-frame bounds/hit/draw queries
+/// perform zero redundant `cosmic_text` shaping.
+pub fn layout_bubble_cached(
+    content: &str,
+    font_px: f32,
+    max_body_width: Option<f32>,
+    min_body_height: f32,
+) -> Arc<BubbleLayout> {
+    let key = BubbleLayoutKey {
+        content: content.to_owned(),
+        font_q: (font_px.max(8.0) * 32.0).round() as i32,
+        max_w_q: max_body_width
+            .filter(|w| w.is_finite())
+            .map(|w| (w * 16.0).round() as i32),
+        min_h_q: (min_body_height.max(0.0) * 16.0).round() as i32,
+    };
+    if let Ok(mut cache) = BUBBLE_LAYOUT_CACHE.lock()
+        && let Some(hit) = cache.get(&key)
+    {
+        return hit.clone();
+    }
+
+    let computed = Arc::new(compute_bubble_layout(
+        content,
+        font_px,
+        max_body_width,
+        min_body_height,
+    ));
+    if let Ok(mut cache) = BUBBLE_LAYOUT_CACHE.lock() {
+        cache.put(key, computed.clone());
+    }
+    computed
+}
+
+/// Owned convenience wrapper around [`layout_bubble_cached`].
+#[allow(dead_code)]
 pub fn layout_bubble(
+    content: &str,
+    font_px: f32,
+    max_body_width: Option<f32>,
+    min_body_height: f32,
+) -> BubbleLayout {
+    (*layout_bubble_cached(content, font_px, max_body_width, min_body_height)).clone()
+}
+
+fn compute_bubble_layout(
     content: &str,
     font_px: f32,
     max_body_width: Option<f32>,
@@ -291,6 +355,9 @@ pub fn layout_bubble(
     let text_y_in_row = ((m.row_h - text_line_h) * 0.5).max(0.0);
     let pill_y_in_row = ((m.row_h - m.pill_h) * 0.5).max(0.0);
     let pill_text_y_in_pill = ((m.pill_h - pill_text_h) * 0.5).max(0.0);
+    let space_w = measure_single_run("a b", m.font_px, regular_font).width
+        - measure_single_run("ab", m.font_px, regular_font).width;
+    let space_w = space_w.max(m.font_px * 0.25);
 
     let paragraphs: Vec<&str> = if content.is_empty() {
         vec![""]
@@ -334,10 +401,7 @@ pub fn layout_bubble(
                         Point::new(m.pad_x + x, y + pill_y_in_row),
                         Size::new(pill_w, m.pill_h),
                     );
-                    let text_pos = Point::new(
-                        rect.x + m.pill_pad_x,
-                        rect.y + pill_text_y_in_pill,
-                    );
+                    let text_pos = Point::new(rect.x + m.pill_pad_x, rect.y + pill_text_y_in_pill);
                     items.push(LaidOutItem::Pill {
                         text: label.to_string(),
                         rect,
@@ -349,8 +413,6 @@ pub fn layout_bubble(
                     prev_was_pill = true;
                 }
                 BubbleToken::Text(raw) => {
-                    // Trim a single space adjacent to a pill because `m.pill_gap`
-                    // already provides crisp optical breathing room around pills.
                     let mut slice = raw;
                     if prev_was_pill {
                         slice = slice.strip_prefix(' ').unwrap_or(slice);
@@ -379,51 +441,64 @@ pub fn layout_bubble(
                         row_has_items = true;
                         prev_was_pill = false;
                     } else {
+                        // Linear `O(N)` piece-advance wrapping (avoids `O(N^2)` prefix re-shaping).
                         let pieces = split_wrappable_pieces(slice);
                         let mut buf = String::new();
                         let mut buf_start_x = x + leading_gap;
-                        let mut cur_x = buf_start_x;
+                        let mut approx_w = 0.0_f32;
 
                         for piece in pieces {
                             if buf.is_empty() && !row_has_items && piece == " " {
                                 continue;
                             }
-                            let candidate = format!("{buf}{piece}");
-                            let cand_w = measure_single_run(&candidate, m.font_px, regular_font).width;
-                            if buf_start_x + cand_w <= inner_max_w || (buf.is_empty() && !row_has_items) {
-                                buf = candidate;
-                                cur_x = buf_start_x + cand_w;
+                            let piece_w = if piece == " " {
+                                space_w
+                            } else {
+                                measure_single_run(piece, m.font_px, regular_font).width
+                            };
+                            if buf_start_x + approx_w + piece_w <= inner_max_w
+                                || (buf.is_empty() && !row_has_items)
+                            {
+                                buf.push_str(piece);
+                                approx_w += piece_w;
                             } else {
                                 if !buf.is_empty() {
                                     let trimmed = buf.trim_end_matches(' ');
                                     if !trimmed.is_empty() {
-                                        let w = measure_single_run(trimmed, m.font_px, regular_font).width;
+                                        let exact_w =
+                                            measure_single_run(trimmed, m.font_px, regular_font)
+                                                .width;
                                         items.push(LaidOutItem::Text {
                                             text: trimmed.to_string(),
-                                            pos: Point::new(m.pad_x + buf_start_x, y + text_y_in_row),
+                                            pos: Point::new(
+                                                m.pad_x + buf_start_x,
+                                                y + text_y_in_row,
+                                            ),
                                         });
-                                        cur_x = buf_start_x + w;
+                                        max_line_w = max_line_w.max(buf_start_x + exact_w);
                                     }
                                     buf.clear();
+                                } else {
+                                    max_line_w = max_line_w.max(buf_start_x);
                                 }
-                                max_line_w = max_line_w.max(cur_x);
                                 y += m.row_h;
                                 buf_start_x = 0.0;
-                                cur_x = 0.0;
+                                approx_w = 0.0;
                                 row_has_items = false;
                                 if piece != " " {
                                     buf.push_str(piece);
-                                    cur_x = measure_single_run(&buf, m.font_px, regular_font).width;
+                                    approx_w = piece_w;
                                 }
                             }
                         }
 
                         if !buf.is_empty() {
+                            let exact_w = measure_single_run(&buf, m.font_px, regular_font).width;
                             items.push(LaidOutItem::Text {
                                 text: buf,
                                 pos: Point::new(m.pad_x + buf_start_x, y + text_y_in_row),
                             });
-                            x = cur_x;
+                            x = buf_start_x + exact_w;
                             row_has_items = true;
                             prev_was_pill = false;
                         }
@@ -444,7 +519,9 @@ pub fn layout_bubble(
         Some(fixed) => fixed.max(m.font_px * 3.5 + m.pad_x * 2.0),
         None => content_w,
     };
-    let body_h = (y + m.pad_y).max(min_body_height).max(m.row_h + m.pad_y * 2.0);
+    let body_h = (y + m.pad_y)
+        .max(min_body_height)
+        .max(m.row_h + m.pad_y * 2.0);
 
     BubbleLayout {
         body_size: Size::new(body_w, body_h),
@@ -454,7 +531,12 @@ pub fn layout_bubble(
 
 /// Computes the clamped center coordinate of the beak along its edge and the
 /// effective half-width so the concave shoulders never overlap corner arcs.
-fn beak_geometry(rect: Rectangle, tail: BubbleTail, m: BubbleMetrics, r: f32) -> (f32, f32) {
+pub(super) fn beak_geometry(
+    rect: Rectangle,
+    tail: BubbleTail,
+    m: BubbleMetrics,
+    r: f32,
+) -> (f32, f32) {
     let (span_lo, span_hi) = match tail.side {
         BubbleSide::Bottom | BubbleSide::Top => (rect.x + r, rect.x + rect.width - r),
         BubbleSide::Left | BubbleSide::Right => (rect.y + r, rect.y + rect.height - r),
@@ -544,144 +626,12 @@ pub fn project_tail_from_point(body: Rectangle, target: Point, m: BubbleMetrics)
 
 /// Builds ONE continuous closed Bezier path combining the rounded card/capsule
 /// and its C1-continuous concave pointer beak (zero overlap seam!).
-pub fn build_bubble_path(
-    body: Rectangle,
-    tail: BubbleTail,
-    m: BubbleMetrics,
-    expand: f32,
-) -> Path {
-    let rect = Rectangle::new(
-        Point::new(body.x - expand, body.y - expand),
-        Size::new(
-            (body.width + expand * 2.0).max(2.0),
-            (body.height + expand * 2.0).max(2.0),
-        ),
-    );
-    let x0 = rect.x;
-    let y0 = rect.y;
-    let x1 = rect.x + rect.width;
-    let y1 = rect.y + rect.height;
-    let r = (rect.width.min(rect.height) * 0.5).min(m.max_corner_r + expand);
-    let k = r * KAPPA;
-    let (tc, hw) = beak_geometry(rect, tail, m, r);
-    let bh = m.beak_h + expand * 0.35;
-    let draw_beak = hw >= 1.5 && bh >= 1.5;
-
-    Path::new(|b| {
-        // Start at top-left after corner arc.
-        b.move_to(Point::new(x0 + r, y0));
-
-        // Top edge (left -> right)
-        if draw_beak && tail.side == BubbleSide::Top {
-            b.line_to(Point::new(tc - hw, y0));
-            b.bezier_curve_to(
-                Point::new(tc - hw * 0.42, y0),
-                Point::new(tc - hw * 0.10, y0 - bh * 0.72),
-                Point::new(tc, y0 - bh),
-            );
-            b.bezier_curve_to(
-                Point::new(tc + hw * 0.10, y0 - bh * 0.72),
-                Point::new(tc + hw * 0.42, y0),
-                Point::new(tc + hw, y0),
-            );
-        }
-        b.line_to(Point::new(x1 - r, y0));
-        // Top-right corner
-        b.bezier_curve_to(
-            Point::new(x1 - r + k, y0),
-            Point::new(x1, y0 + r - k),
-            Point::new(x1, y0 + r),
-        );
-
-        // Right edge (top -> bottom)
-        if draw_beak && tail.side == BubbleSide::Right {
-            b.line_to(Point::new(x1, tc - hw));
-            b.bezier_curve_to(
-                Point::new(x1, tc - hw * 0.42),
-                Point::new(x1 + bh * 0.72, tc - hw * 0.10),
-                Point::new(x1 + bh, tc),
-            );
-            b.bezier_curve_to(
-                Point::new(x1 + bh * 0.72, tc + hw * 0.10),
-                Point::new(x1, tc + hw * 0.42),
-                Point::new(x1, tc + hw),
-            );
-        }
-        b.line_to(Point::new(x1, y1 - r));
-        // Bottom-right corner
-        b.bezier_curve_to(
-            Point::new(x1, y1 - r + k),
-            Point::new(x1 - r + k, y1),
-            Point::new(x1 - r, y1),
-        );
-
-        // Bottom edge (right -> left)
-        if draw_beak && tail.side == BubbleSide::Bottom {
-            b.line_to(Point::new(tc + hw, y1));
-            b.bezier_curve_to(
-                Point::new(tc + hw * 0.42, y1),
-                Point::new(tc + hw * 0.10, y1 + bh * 0.72),
-                Point::new(tc, y1 + bh),
-            );
-            b.bezier_curve_to(
-                Point::new(tc - hw * 0.10, y1 + bh * 0.72),
-                Point::new(tc - hw * 0.42, y1),
-                Point::new(tc - hw, y1),
-            );
-        }
-        b.line_to(Point::new(x0 + r, y1));
-        // Bottom-left corner
-        b.bezier_curve_to(
-            Point::new(x0 + r - k, y1),
-            Point::new(x0, y1 - r + k),
-            Point::new(x0, y1 - r),
-        );
-
-        // Left edge (bottom -> top)
-        if draw_beak && tail.side == BubbleSide::Left {
-            b.line_to(Point::new(x0, tc + hw));
-            b.bezier_curve_to(
-                Point::new(x0, tc + hw * 0.42),
-                Point::new(x0 - bh * 0.72, tc + hw * 0.10),
-                Point::new(x0 - bh, tc),
-            );
-            b.bezier_curve_to(
-                Point::new(x0 - bh * 0.72, tc - hw * 0.10),
-                Point::new(x0, tc - hw * 0.42),
-                Point::new(x0, tc - hw),
-            );
-        }
-        b.line_to(Point::new(x0, y0 + r));
-        // Top-left corner
-        b.bezier_curve_to(
-            Point::new(x0, y0 + r - k),
-            Point::new(x0 + r - k, y0),
-            Point::new(x0 + r, y0),
-        );
-
-        b.close();
-    })
+pub fn build_bubble_path(body: Rectangle, tail: BubbleTail, m: BubbleMetrics, expand: f32) -> Path {
+    paths::canvas_path(|sink| paths::emit_bubble(sink, body, tail, m, expand))
 }
 
 fn rounded_pill_path(rect: Rectangle, radius: f32) -> Path {
-    let r = radius.min(rect.width * 0.5).min(rect.height * 0.5);
-    let k = r * KAPPA;
-    let x0 = rect.x;
-    let y0 = rect.y;
-    let x1 = rect.x + rect.width;
-    let y1 = rect.y + rect.height;
-    Path::new(|b| {
-        b.move_to(Point::new(x0 + r, y0));
-        b.line_to(Point::new(x1 - r, y0));
-        b.bezier_curve_to(Point::new(x1 - r + k, y0), Point::new(x1, y0 + r - k), Point::new(x1, y0 + r));
-        b.line_to(Point::new(x1, y1 - r));
-        b.bezier_curve_to(Point::new(x1, y1 - r + k), Point::new(x1 - r + k, y1), Point::new(x1 - r, y1));
-        b.line_to(Point::new(x0 + r, y1));
-        b.bezier_curve_to(Point::new(x0 + r - k, y1), Point::new(x0, y1 - r + k), Point::new(x0, y1 - r));
-        b.line_to(Point::new(x0, y0 + r));
-        b.bezier_curve_to(Point::new(x0, y0 + r - k), Point::new(x0 + r - k, y0), Point::new(x0 + r, y0));
-        b.close();
-    })
+    paths::canvas_path(|sink| paths::emit_rounded_rect(sink, rect, radius))
 }
 
 /// Draws the smooth Gaussian-falloff ambient shadow + unified concave bubble fill + hairline border.
@@ -695,46 +645,20 @@ pub fn draw_bubble_backdrop(
 ) {
     let m = BubbleMetrics::for_font(font_px);
     let pal = BubblePalette::from_style(style);
-    let op = style.opacity.clamp(0.1, 1.0);
 
-    // Multi-step analytical Gaussian falloff shadow (16 sub-pixel steps, <1.5% alpha per step)
-    // so there is zero staircase banding and no ghosted double-tip hanging beneath the beak.
-    const SHADOW_STEPS: usize = 16;
-    let blur_r = (m.font_px * 0.78).clamp(6.0, 22.0);
-    let offset_y = (m.font_px * 0.22).clamp(1.5, 6.0);
-    let peak_alpha = if pal.is_light { 0.14 } else { 0.20 } * op;
-    let base_r = (body.width.min(body.height) * 0.5).min(m.max_corner_r);
-
-    let gaussian = |u: f32| -> f32 {
-        let fade = 1.0 - u;
-        peak_alpha * (-3.2 * u * u).exp() * fade * fade
-    };
-
-    let mut prev_cum = 0.0_f32;
-    for i in 0..SHADOW_STEPS {
-        // Walk from outermost (u = 1.0 - step) inward to tightest (u = 0.0).
-        let u = 1.0 - (i + 1) as f32 / SHADOW_STEPS as f32;
-        let target_cum = gaussian(u);
-        let step_alpha = ((target_cum - prev_cum) / (1.0 - prev_cum).max(1e-4)).clamp(0.0, 1.0);
-        prev_cum = target_cum;
-        if step_alpha < 0.0005 {
-            continue;
-        }
-        let expand = u * blur_r;
-        let dy = (0.30 + 0.70 * u) * offset_y;
-        let shadow_rect = Rectangle::new(
-            Point::new(body.x - expand, body.y - expand + dy),
-            Size::new(body.width + expand * 2.0, body.height + expand * 2.0),
-        );
-        let shadow_path = rounded_pill_path(shadow_rect, base_r + expand * 0.65);
-        frame.fill(&shadow_path, Color::from_rgba(0.0, 0.0, 0.0, step_alpha));
+    for step in paths::bubble_shadow_steps(body, m, pal.is_light, style.opacity) {
+        let shadow_path = rounded_pill_path(step.rect, step.radius);
+        frame.fill(&shadow_path, Color::from_rgba(0.0, 0.0, 0.0, step.alpha));
     }
 
     let main_path = build_bubble_path(body, tail, m, 0.0);
+    let border_w = 0.8 * (m.font_px / 14.0).max(0.8);
     frame.fill(&main_path, pal.bg);
     frame.stroke(
         &main_path,
-        Stroke::default().with_width(0.8).with_color(pal.border),
+        Stroke::default()
+            .with_width(border_w)
+            .with_color(pal.border),
     );
 }
 
@@ -750,7 +674,7 @@ pub fn draw_bubble(
 ) {
     let m = BubbleMetrics::for_font(font_px);
     let pal = BubblePalette::from_style(style);
-    let layout = layout_bubble(
+    let layout = layout_bubble_cached(
         content,
         font_px,
         fixed_width.then_some(body.width),
@@ -759,7 +683,11 @@ pub fn draw_bubble(
     let render_body = Rectangle::new(
         body.position(),
         Size::new(
-            if fixed_width { body.width } else { layout.body_size.width },
+            if fixed_width {
+                body.width
+            } else {
+                layout.body_size.width
+            },
             layout.body_size.height.max(body.height),
         ),
     );
@@ -769,11 +697,11 @@ pub fn draw_bubble(
     let regular_font = crate::ui::font();
     let strong_font = crate::ui::strong();
 
-    for item in layout.items {
+    for item in &layout.items {
         match item {
             LaidOutItem::Text { text, pos } => {
                 frame.fill_text(CanvasText {
-                    content: text,
+                    content: text.clone(),
                     position: Point::new(render_body.x + pos.x, render_body.y + pos.y),
                     max_width: f32::INFINITY,
                     color: pal.text,
@@ -795,14 +723,14 @@ pub fn draw_bubble(
                     rect.size(),
                 );
                 let pill_path = rounded_pill_path(pill_rect, m.pill_radius);
-                let (bg, fg, font) = if solid {
+                let (bg, fg, font) = if *solid {
                     (pal.solid_pill_bg, pal.solid_pill_text, strong_font)
                 } else {
                     (pal.soft_pill_bg, pal.soft_pill_text, regular_font)
                 };
                 frame.fill(&pill_path, bg);
                 frame.fill_text(CanvasText {
-                    content: text,
+                    content: text.clone(),
                     position: Point::new(render_body.x + text_pos.x, render_body.y + text_pos.y),
                     max_width: f32::INFINITY,
                     color: fg,

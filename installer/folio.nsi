@@ -1,4 +1,4 @@
-; Folio installer.
+; Folio Flow installer.
 ;
 ; Built by scripts/package-windows.sh, which supplies:
 ;   VERSION   the version from Cargo.toml, e.g. 0.1.0
@@ -27,7 +27,7 @@ SetCompressor /SOLID lzma
 !define SETTINGS_KEY "Software\Folio Flow"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Folio Flow"
 !define CLASSES "Software\Classes"
-; The file type Folio offers itself for. It is added to the "Open with" list
+; The file type Folio Flow offers itself for. It is added to the "Open with" list
 ; for .pdf; whichever program currently opens PDFs keeps doing so until the
 ; user chooses otherwise.
 !macro ImageProgId PROGID DESC ICON_INDEX
@@ -168,7 +168,7 @@ Section "Install"
   WriteRegStr HKCU "${CLASSES}\Applications\${EXE}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
   WriteRegStr HKCU "${CLASSES}\Applications\${EXE}\shell\print\command" "" '"$INSTDIR\${EXE}" "%1" --print'
 
-  ; Lets Settings > Default apps list Folio as a choice for PDF.
+  ; Lets Settings > Default apps list Folio Flow as a choice for PDF.
   WriteRegStr HKCU "${SETTINGS_KEY}\Capabilities" "ApplicationName" "${NAME}"
   WriteRegStr HKCU "${SETTINGS_KEY}\Capabilities" "ApplicationDescription" "${DESCRIPTION}"
   WriteRegStr HKCU "${SETTINGS_KEY}\Capabilities" "ApplicationIcon" "$INSTDIR\folio.ico"

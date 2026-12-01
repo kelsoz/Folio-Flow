@@ -174,8 +174,12 @@ fn presentation_scope(
             KeyOutcome::Action(ShortcutAction::PresentationStep(-1))
         }
         Key::Named(Named::Space) => KeyOutcome::Action(ShortcutAction::PresentationStep(1)),
-        Key::Named(Named::Home) => KeyOutcome::Action(ShortcutAction::PresentationEdge { end: false }),
-        Key::Named(Named::End) => KeyOutcome::Action(ShortcutAction::PresentationEdge { end: true }),
+        Key::Named(Named::Home) => {
+            KeyOutcome::Action(ShortcutAction::PresentationEdge { end: false })
+        }
+        Key::Named(Named::End) => {
+            KeyOutcome::Action(ShortcutAction::PresentationEdge { end: true })
+        }
         _ => KeyOutcome::Swallow,
     }
 }
@@ -200,13 +204,10 @@ fn global_document_scope(
     key: &Key,
     modifiers: keyboard::Modifiers,
 ) -> KeyOutcome {
-    match key.as_ref() {
-        Key::Named(Named::F5) => {
-            return KeyOutcome::Action(ShortcutAction::StartPresentation {
-                from_current: modifiers.shift(),
-            });
-        }
-        _ => {}
+    if let Key::Named(Named::F5) = key.as_ref() {
+        return KeyOutcome::Action(ShortcutAction::StartPresentation {
+            from_current: modifiers.shift(),
+        });
     }
 
     if !modifiers.command() {
@@ -315,10 +316,7 @@ fn annotation_scope(ctx: ShortcutContext, key: &Key, modifiers: keyboard::Modifi
                 return KeyOutcome::Action(ShortcutAction::AnnotationDeleteSelected);
             }
             Key::Named(
-                arrow @ (Named::ArrowUp
-                | Named::ArrowDown
-                | Named::ArrowLeft
-                | Named::ArrowRight),
+                arrow @ (Named::ArrowUp | Named::ArrowDown | Named::ArrowLeft | Named::ArrowRight),
             ) if !modifiers.command() && !modifiers.alt() => {
                 let delta = if modifiers.shift() { 10.0 } else { 1.0 };
                 let (dx_px, dy_px) = match arrow {
@@ -437,11 +435,19 @@ mod tests {
             ..reader_ctx()
         };
         assert_eq!(
-            resolve(ann_ctx, &Key::Character("r".into()), keyboard::Modifiers::default()),
+            resolve(
+                ann_ctx,
+                &Key::Character("r".into()),
+                keyboard::Modifiers::default()
+            ),
             Some(ShortcutAction::AnnotationSelectTool(ToolId::Rect))
         );
         assert_eq!(
-            resolve(ann_ctx, &Key::Character("V".into()), keyboard::Modifiers::default()),
+            resolve(
+                ann_ctx,
+                &Key::Character("V".into()),
+                keyboard::Modifiers::default()
+            ),
             Some(ShortcutAction::AnnotationSelectTool(ToolId::Select))
         );
 
@@ -451,7 +457,11 @@ mod tests {
             ..ann_ctx
         };
         assert_eq!(
-            resolve(find_ctx, &Key::Character("m".into()), keyboard::Modifiers::default()),
+            resolve(
+                find_ctx,
+                &Key::Character("m".into()),
+                keyboard::Modifiers::default()
+            ),
             None
         );
     }
@@ -464,11 +474,19 @@ mod tests {
             ..reader_ctx()
         };
         assert_eq!(
-            resolve(dialog_ctx, &Key::Named(Named::Space), keyboard::Modifiers::default()),
+            resolve(
+                dialog_ctx,
+                &Key::Named(Named::Space),
+                keyboard::Modifiers::default()
+            ),
             None
         );
         assert_eq!(
-            resolve(dialog_ctx, &Key::Named(Named::Escape), keyboard::Modifiers::default()),
+            resolve(
+                dialog_ctx,
+                &Key::Named(Named::Escape),
+                keyboard::Modifiers::default()
+            ),
             Some(ShortcutAction::CloseDialog)
         );
 
@@ -478,7 +496,11 @@ mod tests {
             ..reader_ctx()
         };
         assert_eq!(
-            resolve(present_ctx, &Key::Named(Named::Space), keyboard::Modifiers::default()),
+            resolve(
+                present_ctx,
+                &Key::Named(Named::Space),
+                keyboard::Modifiers::default()
+            ),
             Some(ShortcutAction::PresentationStep(1))
         );
     }
@@ -491,18 +513,30 @@ mod tests {
             ..reader_ctx()
         };
         assert_eq!(
-            resolve(ctx, &Key::Named(Named::Delete), keyboard::Modifiers::default()),
+            resolve(
+                ctx,
+                &Key::Named(Named::Delete),
+                keyboard::Modifiers::default()
+            ),
             Some(ShortcutAction::AnnotationDeleteSelected)
         );
         assert_eq!(
-            resolve(ctx, &Key::Named(Named::ArrowDown), keyboard::Modifiers::default()),
+            resolve(
+                ctx,
+                &Key::Named(Named::ArrowDown),
+                keyboard::Modifiers::default()
+            ),
             Some(ShortcutAction::AnnotationNudge {
                 dx_px: 0.0,
                 dy_px: 1.0
             })
         );
         assert_eq!(
-            resolve(ctx, &Key::Named(Named::ArrowDown), keyboard::Modifiers::SHIFT),
+            resolve(
+                ctx,
+                &Key::Named(Named::ArrowDown),
+                keyboard::Modifiers::SHIFT
+            ),
             Some(ShortcutAction::AnnotationNudge {
                 dx_px: 0.0,
                 dy_px: 10.0

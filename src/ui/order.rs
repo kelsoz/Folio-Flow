@@ -177,6 +177,10 @@ impl EditHistory {
         !self.future.is_empty()
     }
 
+    pub fn clear_redo(&mut self) {
+        self.future.clear();
+    }
+
     pub fn commit(&mut self, next: EditState) -> bool {
         if next == self.present {
             return false;

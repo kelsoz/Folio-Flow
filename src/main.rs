@@ -52,15 +52,21 @@ Options:
   -h, --help             Show this help
 "#;
 
-fn usage() -> &'static str {
+#[cfg(windows)]
+const BIN_NAME: &str = "Folio Flow.exe";
+#[cfg(not(windows))]
+const BIN_NAME: &str = "Folio Flow";
+
+fn usage() -> String {
     match preferences::load_language() {
-        Language::Zh => USAGE_ZH,
-        Language::En => USAGE_EN,
+        Language::Zh => USAGE_ZH.replace("\"Folio Flow.exe\"", &format!("\"{BIN_NAME}\"")),
+        Language::En => USAGE_EN.replace("\"Folio Flow.exe\"", &format!("\"{BIN_NAME}\"")),
     }
 }
 
 fn main() -> iced::Result {
     trace::init();
+    app::macos_menu::init_process_name();
     i18n::set_current(preferences::load_language());
 
     let mut options = app::Options::default();

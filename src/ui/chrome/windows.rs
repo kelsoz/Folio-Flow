@@ -41,26 +41,27 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
         .into()
     } else {
         row![
-            drag_area(
-                container(capsule(file_capsule(app), FILE_WIDTH, height, palette))
-                    .width(Fill)
-                    .height(height)
-                    .align_x(iced::Left)
-                    .align_y(Center),
-            ),
+            container(capsule(file_capsule(app), FILE_WIDTH, height, palette))
+                .width(Fill)
+                .height(height)
+                .align_x(iced::Left)
+                .align_y(Center),
             capsule(
                 read_tools(app, false, true),
                 Length::Shrink,
                 height,
                 palette,
             ),
-            drag_area(
-                container(capsule(action_capsule(app), Length::Shrink, height, palette))
-                    .width(Fill)
-                    .height(height)
-                    .align_x(iced::Right)
-                    .align_y(Center),
-            ),
+            container(capsule(
+                action_capsule(app),
+                Length::Shrink,
+                height,
+                palette
+            ))
+            .width(Fill)
+            .height(height)
+            .align_x(iced::Right)
+            .align_y(Center),
         ]
         .align_y(Center)
         .into()

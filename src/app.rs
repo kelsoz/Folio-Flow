@@ -1,7 +1,7 @@
 //! Application state and the message loop.
 
 mod file_dialog;
-mod macos_menu;
+pub(crate) mod macos_menu;
 pub(crate) mod native_window;
 mod navigation;
 mod presentation;
@@ -956,6 +956,7 @@ impl App {
     fn record_annotation_undo(&mut self) {
         self.undo_timeline.push(UndoEntry::Annotation);
         self.redo_timeline.clear();
+        self.edits.clear_redo();
     }
 
     fn record_page_edit_undo(&mut self) {
@@ -974,8 +975,11 @@ impl App {
                     return;
                 }
                 UndoEntry::PageEdit if self.edits.can_undo() => {
-                    self.undo_edit();
-                    self.redo_timeline.push(UndoEntry::PageEdit);
+                    if self.undo_edit() {
+                        self.redo_timeline.push(UndoEntry::PageEdit);
+                    } else {
+                        self.undo_timeline.push(UndoEntry::PageEdit);
+                    }
                     return;
                 }
                 _ => continue,
@@ -985,8 +989,7 @@ impl App {
             if self.annotation.undo() {
                 self.redo_timeline.push(UndoEntry::Annotation);
             }
-        } else if self.edits.can_undo() {
-            self.undo_edit();
+        } else if self.edits.can_undo() && self.undo_edit() {
             self.redo_timeline.push(UndoEntry::PageEdit);
         }
     }
@@ -1001,8 +1004,11 @@ impl App {
                     return;
                 }
                 UndoEntry::PageEdit if self.edits.can_redo() => {
-                    self.redo_edit();
-                    self.undo_timeline.push(UndoEntry::PageEdit);
+                    if self.redo_edit() {
+                        self.undo_timeline.push(UndoEntry::PageEdit);
+                    } else {
+                        self.redo_timeline.push(UndoEntry::PageEdit);
+                    }
                     return;
                 }
                 _ => continue,
@@ -1012,8 +1018,7 @@ impl App {
             if self.annotation.redo() {
                 self.undo_timeline.push(UndoEntry::Annotation);
             }
-        } else if self.edits.can_redo() {
-            self.redo_edit();
+        } else if self.edits.can_redo() && self.redo_edit() {
             self.undo_timeline.push(UndoEntry::PageEdit);
         }
     }
@@ -1082,8 +1087,13 @@ impl App {
         start: Point,
         end: Point,
         granularity: crate::engine::Granularity,
-    ) -> Vec<(u32, Vec<(crate::annotation::geometry::NormPoint, crate::annotation::geometry::NormPoint)>)>
-    {
+    ) -> Vec<(
+        u32,
+        Vec<(
+            crate::annotation::geometry::NormPoint,
+            crate::annotation::geometry::NormPoint,
+        )>,
+    )> {
         use crate::annotation::geometry::VisPoint;
         self.viewer
             .text_highlight_quads(start, end, granularity)
@@ -1282,8 +1292,8 @@ impl App {
         ui::view(self)
     }
 
-    fn is_dirty(&self) -> bool {
-        self.edits.dirty() || self.annotation.is_dirty()
+    pub fn is_dirty(&self) -> bool {
+        self.document().is_some() && (self.edits.dirty() || self.annotation.is_dirty())
     }
 
     pub(super) fn annotation_export_snapshot(
@@ -1771,6 +1781,17 @@ impl App {
             return;
         }
 
+        if self.annotation.commit_text_edit() {
+            self.record_annotation_undo();
+        }
+        let _ = self.annotation.cancel_drag();
+        self.annotation_space_held = false;
+        if let Some((source, _)) = self.annotation.selected()
+            && next.order.slot_of(source).is_none()
+        {
+            self.annotation.clear_selection();
+        }
+
         let previous = self.edits.clone();
         let selection = self.selected_sources();
         let focus = self.focus_source();
@@ -1846,27 +1867,33 @@ impl App {
         self.close_more_menu();
     }
 
-    fn undo_edit(&mut self) {
+    fn undo_edit(&mut self) -> bool {
         if self.document_busy() || self.opening.is_some() {
-            return;
+            return false;
         }
         let previous = self.edits.clone();
         let selection = self.selected_sources();
         let focus = self.focus_source();
         if self.edits.undo() {
             self.start_engine_edit(previous, selection, focus);
+            true
+        } else {
+            false
         }
     }
 
-    fn redo_edit(&mut self) {
+    fn redo_edit(&mut self) -> bool {
         if self.document_busy() || self.opening.is_some() {
-            return;
+            return false;
         }
         let previous = self.edits.clone();
         let selection = self.selected_sources();
         let focus = self.focus_source();
         if self.edits.redo() {
             self.start_engine_edit(previous, selection, focus);
+            true
+        } else {
+            false
         }
     }
 
@@ -2412,7 +2439,9 @@ impl App {
                                 self.record_annotation_undo();
                             }
                             self.annotation_consumed_press = true;
-                            return iced::widget::operation::focus(iced::widget::Id::new("document"));
+                            return iced::widget::operation::focus(iced::widget::Id::new(
+                                "document",
+                            ));
                         }
 
                         if self.annotation.active_tool == ToolId::Highlight {
@@ -2468,8 +2497,7 @@ impl App {
                                 alt: self.modifiers.alt(),
                                 space: self.annotation_space_held,
                             };
-                            self.annotation
-                                .pointer_drag(tf.screen_to_vis(at), tf, mods);
+                            self.annotation.pointer_drag(tf.screen_to_vis(at), tf, mods);
                         }
                     } else {
                         self.viewer.drag(at);
@@ -2937,9 +2965,11 @@ impl App {
                         progress: Some(0.0),
                     });
                     let annotations = self.annotation_export_snapshot();
-                    let request =
-                        self.engine
-                            .extract_with_annotations(path.clone(), pages, Some(annotations));
+                    let request = self.engine.extract_with_annotations(
+                        path.clone(),
+                        pages,
+                        Some(annotations),
+                    );
                     self.pending_job = Some(PendingJob {
                         request,
                         doc,
@@ -4262,9 +4292,7 @@ impl App {
                 self.annotation_space_held = true;
             }
             ShortcutAction::AnnotationSelectTool(tool) => {
-                let effect = self
-                    .annotation
-                    .update(AnnotationMessage::SelectTool(tool));
+                let effect = self.annotation.update(AnnotationMessage::SelectTool(tool));
                 if effect.recorded_edit {
                     self.record_annotation_undo();
                 }
@@ -4653,6 +4681,7 @@ pub fn run(options: Options) -> iced::Result {
         .theme(App::theme)
         .subscription(App::subscription)
         .settings(iced::Settings {
+            id: Some("Folio Flow".into()),
             default_text_size: ui::theme::TEXT.into(),
             default_font: ui::font(),
             ..iced::Settings::default()
@@ -5744,13 +5773,14 @@ mod tests {
             ..Options::default()
         });
         settle(&mut app, |app| app.document().is_some());
-        seed_thumbnails(&mut app);
         let bounds = Rectangle::new(Point::new(20.0, 158.0), Size::new(222.0, 500.0));
         let _ = app.update(Message::SidebarPagesFrame {
             size: bounds.size(),
             bounds,
             animating: false,
         });
+        settle_thumbnails(&mut app);
+        seed_thumbnails(&mut app);
         let image_path =
             std::env::temp_dir().join(format!("folio-app-drop-{}.png", std::process::id()));
         image::RgbImage::from_pixel(100, 60, image::Rgb([20, 100, 210]))
@@ -8084,10 +8114,8 @@ mod tests {
 
     #[test]
     fn annotation_dirty_leave_prompt_save_reopen_and_raster_export_respect_eye_toggle() {
-        let root = std::env::temp_dir().join(format!(
-            "folio-app-ann-stage3-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("folio-app-ann-stage3-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let pdf_path = root.join("annotated.pdf");
@@ -8220,5 +8248,166 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_window_opens_document_via_welcome_button_dialog_recent_and_drop() {
+        for chrome in [theme::ChromeStyle::Windows, theme::ChromeStyle::MacOs] {
+            let (mut app, _) = App::boot(Options {
+                chrome: Some(chrome),
+                ..Options::default()
+            });
+            assert!(app.document().is_none());
+            assert!(!app.annotation.is_dirty());
+            assert!(!app.is_dirty());
+
+            // 1. Welcome screen primary button is reachable and emits `Message::OpenDialog`.
+            {
+                let mut ui = iced_test::Simulator::with_size(
+                    iced::Settings {
+                        default_font: ui::font(),
+                        ..iced::Settings::default()
+                    },
+                    WINDOW,
+                    app.view(),
+                );
+                ui.click("打开 PDF 或图片").unwrap();
+                let msgs: Vec<_> = ui.into_messages().collect();
+                assert!(msgs.iter().any(|m| matches!(m, Message::OpenDialog)));
+            }
+
+            // 2. Picking a file (`Message::Open(Some(..))`) from an empty window opens cleanly
+            //    without being swallowed by `request_leave`.
+            let _ = app.update(Message::Open(Some(fixture_path())));
+            assert!(app.dialog.is_none());
+            assert!(app.opening.is_some());
+            settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+            assert_eq!(app.viewer.page_count(), 3);
+            assert!(!app.is_dirty());
+
+            // 3. Close document -> return to empty welcome state -> open via File Drop.
+            let _ = app.update(Message::CloseDocument);
+            assert!(app.document().is_none());
+            assert!(!app.is_dirty());
+
+            let _ = app.update(Message::DropAt {
+                path: fixture_path(),
+                point: Some(Point::new(680.0, 420.0)),
+            });
+            settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+            assert_eq!(app.viewer.page_count(), 3);
+
+            // 4. Close again -> open via `Message::OpenRecent`.
+            let _ = app.update(Message::CloseDocument);
+            assert!(app.document().is_none());
+            assert!(!app.is_dirty());
+            let _ = app.update(Message::OpenRecent(fixture_path()));
+            settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+            assert_eq!(app.viewer.page_count(), 3);
+        }
+    }
+
+    #[test]
+    fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edits() {
+        let (mut app, _) = App::boot(Options {
+            file: Some(fixture_path()),
+            sidebar: Some("hidden".into()),
+            ..Options::default()
+        });
+        settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+
+        // 1. Draw a rectangle on page 0.
+        let _ = app.update(Message::Annotation(AnnotationMessage::ToggleMode));
+        let _ = app.update(Message::Annotation(AnnotationMessage::SelectTool(
+            ToolId::Rect,
+        )));
+        let hit0 = make_page_hit(
+            0,
+            Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0)),
+            0,
+            Size::new(612.0, 792.0),
+            Point::new(80.0, 80.0),
+        );
+        let hit1 = make_page_hit(
+            0,
+            Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0)),
+            0,
+            Size::new(612.0, 792.0),
+            Point::new(300.0, 260.0),
+        );
+        assert!(app.annotation.pointer_down(hit0, false).consumed);
+        app.annotation
+            .pointer_drag(hit1.point_vis, hit1.transform, PointerMods::default());
+        assert!(app.annotation.pointer_up().recorded_edit);
+        app.record_annotation_undo();
+        assert_eq!(app.undo_timeline.len(), 1);
+
+        // 2. Drag StrokeWidth slider across 8 ticks -> App::undo_timeline grows by only 1!
+        for w in [3.0, 4.0, 5.5, 7.0, 8.5, 9.5, 11.0, 12.0] {
+            let _ = app.update(Message::Annotation(AnnotationMessage::SetStrokeWidth(w)));
+        }
+        assert_eq!(app.undo_timeline.len(), 2);
+        assert!(
+            (app.annotation
+                .selected_annotation()
+                .unwrap()
+                .style
+                .stroke_width
+                - 12.0)
+                .abs()
+                < 1e-6
+        );
+
+        // 3. Rotate page 0, Undo while busy (guarded without corrupting timeline!), settle,
+        //    then Undo that page rotation and drag Opacity: PageEdit redo stack must clear symmetrically.
+        let _ = app.update(Message::Rotate(1));
+        assert_eq!(app.undo_timeline.len(), 3);
+        // Pressing Undo while engine edit is still in-flight preserves the timeline entry cleanly!
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.undo_timeline.len(), 3);
+        assert!(app.redo_timeline.is_empty());
+
+        settle(&mut app, |a| !a.document_busy());
+        let _ = app.update(Message::Undo);
+        settle(&mut app, |a| !a.document_busy());
+        assert!(app.edits.can_redo());
+        assert!(app.can_redo());
+
+        for op in [0.85, 0.7, 0.55, 0.4] {
+            let _ = app.update(Message::Annotation(AnnotationMessage::SetOpacity(op)));
+        }
+        assert!(!app.edits.can_redo());
+        assert!(!app.can_redo());
+        assert_eq!(app.undo_timeline.len(), 3);
+
+        // 4. Three Undos cleanly revert: Opacity drag -> StrokeWidth drag -> Creation!
+        let _ = app.update(Message::Undo);
+        assert!((app.annotation.selected_annotation().unwrap().style.opacity - 1.0).abs() < 1e-6);
+        assert!(
+            (app.annotation
+                .selected_annotation()
+                .unwrap()
+                .style
+                .stroke_width
+                - 12.0)
+                .abs()
+                < 1e-6
+        );
+
+        let _ = app.update(Message::Undo);
+        assert!(
+            (app.annotation
+                .selected_annotation()
+                .unwrap()
+                .style
+                .stroke_width
+                - crate::annotation::model::AnnotationStyle::default_shape().stroke_width)
+                .abs()
+                < 1e-6
+        );
+
+        let _ = app.update(Message::Undo);
+        assert!(!app.annotation.has_any_annotations());
+        assert!(!app.is_dirty());
     }
 }

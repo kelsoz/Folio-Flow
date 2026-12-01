@@ -14,6 +14,7 @@ use super::interaction::{bubble_tail_info, live_bubble_edit_rect, type_widget_in
 use super::model::{
     Annotation, PageSourceId, Shape, TextKind, layout_text_paragraphs, rgba_with_opacity,
 };
+use super::paths;
 use super::state::AnnotationState;
 
 /// Classic Illustrator selection blue (`#2680EB`).
@@ -22,8 +23,6 @@ const SELECTION_BLUE: Color = Color::from_rgb(0.149, 0.502, 0.922);
 const TAIL_HANDLE_AMBER: Color = Color::from_rgb(0.961, 0.620, 0.043);
 const HANDLE_SIZE: f32 = 6.5;
 const TYPE_WIDGET_RADIUS: f32 = 4.0;
-/// Magic Bezier constant `(4/3) * tan(pi/8)` for quarter-ellipse arcs.
-const KAPPA: f32 = 0.552_284_8;
 
 /// Draws all visible annotations for a single page inside `frame`, clipped to
 /// `rect`, and returns the selected annotation on this page (if any) so its
@@ -41,9 +40,7 @@ pub fn draw_page_annotations<'a>(
     }
 
     let editing_text_id = state.active_text_edit().and_then(|e| e.editing_id);
-    let selected_id = show_selection
-        .then(|| state.selected_on(source))
-        .flatten();
+    let selected_id = show_selection.then(|| state.selected_on(source)).flatten();
     let mut selected_ann = None;
 
     frame.with_clip(tf.rect, |frame| {
@@ -66,14 +63,12 @@ pub fn draw_page_annotations<'a>(
             let tl = tf.vis_to_screen(VisPoint::new(area_rect.x0, area_rect.y0));
             let br = tf.vis_to_screen(VisPoint::new(area_rect.x1, area_rect.y1));
             let size = Size::new((br.x - tl.x).max(1.0), (br.y - tl.y).max(1.0));
-            frame.fill_rectangle(
-                tl,
-                size,
-                Color::from_rgba(0.149, 0.502, 0.922, 0.06),
-            );
+            frame.fill_rectangle(tl, size, Color::from_rgba(0.149, 0.502, 0.922, 0.06));
             frame.stroke(
                 &Path::rectangle(tl, size),
-                Stroke::default().with_width(1.25).with_color(SELECTION_BLUE),
+                Stroke::default()
+                    .with_width(1.25)
+                    .with_color(SELECTION_BLUE),
             );
         }
         // Live breathing bubble card & concave tail drawn beneath the transparent `text_editor`.
@@ -96,9 +91,7 @@ pub fn draw_selection_overlay(
     tf: PageTransform,
     page_points: Size,
 ) {
-    let outline_stroke = Stroke::default()
-        .with_width(1.0)
-        .with_color(SELECTION_BLUE);
+    let outline_stroke = Stroke::default().with_width(1.0).with_color(SELECTION_BLUE);
 
     match &ann.shape {
         Shape::Line { start, end } | Shape::Arrow { start, end } => {
@@ -113,9 +106,10 @@ pub fn draw_selection_overlay(
             draw_eight_handle_box(frame, bounds, tf, outline_stroke);
         }
         Shape::Highlight { quads } => {
+            let unit_px = tf.stroke_px(1.0, page_points);
             for (a, b) in quads {
-                let (tl, size) = highlight_screen_rect(*a, *b, tf);
-                frame.stroke(&rounded_rect_path(tl, size, 2.5), outline_stroke);
+                let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
+                frame.stroke(&rounded_rect_path(rect, radius), outline_stroke);
             }
         }
         Shape::Text { kind, .. } => {
@@ -142,10 +136,19 @@ pub fn draw_selection_overlay(
                 let center = tf.vis_to_screen(widget_vis);
                 frame.stroke(&Path::line(edge_mid, center), outline_stroke);
                 let circle = Path::circle(center, TYPE_WIDGET_RADIUS);
-                frame.fill(&circle, if is_area { SELECTION_BLUE } else { Color::WHITE });
+                frame.fill(
+                    &circle,
+                    if is_area {
+                        SELECTION_BLUE
+                    } else {
+                        Color::WHITE
+                    },
+                );
                 frame.stroke(
                     &circle,
-                    Stroke::default().with_width(1.25).with_color(SELECTION_BLUE),
+                    Stroke::default()
+                        .with_width(1.25)
+                        .with_color(SELECTION_BLUE),
                 );
             }
         }
@@ -202,7 +205,9 @@ fn draw_handle_square(frame: &mut Frame, center: Point) {
     frame.fill_rectangle(rect.position(), rect.size(), Color::WHITE);
     frame.stroke(
         &Path::rectangle(rect.position(), rect.size()),
-        Stroke::default().with_width(1.25).with_color(SELECTION_BLUE),
+        Stroke::default()
+            .with_width(1.25)
+            .with_color(SELECTION_BLUE),
     );
 }
 
@@ -211,6 +216,7 @@ fn draw_annotation(frame: &mut Frame, ann: &Annotation, tf: PageTransform, page_
     let stroke_color = rgba_with_opacity(style.color, style.opacity);
     let fill_color = rgba_with_opacity(style.fill_color, style.opacity);
     let stroke_px = tf.stroke_px(style.stroke_width, page_points);
+    let unit_px = tf.stroke_px(1.0, page_points);
 
     match &ann.shape {
         Shape::Rect { a, b } => {
@@ -224,7 +230,7 @@ fn draw_annotation(frame: &mut Frame, ann: &Annotation, tf: PageTransform, page_
                 0.0
             };
             if radius > 0.25 {
-                let path = rounded_rect_path(tl, size, radius);
+                let path = rounded_rect_path(Rectangle::new(tl, size), radius);
                 if style.fill_enabled {
                     frame.fill(&path, fill_color);
                 }
@@ -289,47 +295,33 @@ fn draw_annotation(frame: &mut Frame, ann: &Annotation, tf: PageTransform, page_
         Shape::Arrow { start, end } => {
             let p0 = tf.norm_to_screen(*start);
             let p1 = tf.norm_to_screen(*end);
-            let dx = p1.x - p0.x;
-            let dy = p1.y - p0.y;
-            let len = dx.hypot(dy);
-            if len < 0.5 {
+            let Some(arrow) = paths::compute_arrow(p0, p1, stroke_px, unit_px) else {
                 return;
-            }
-            let ux = dx / len;
-            let uy = dy / len;
-            let px = -uy;
-            let py = ux;
-
-            let head_len = (stroke_px * 4.4).clamp(10.0, 38.0).min(len * 0.75);
-            let head_half_w = head_len * 0.42;
-            let shaft_end = Point::new(p1.x - ux * head_len * 0.65, p1.y - uy * head_len * 0.65);
+            };
 
             frame.stroke(
-                &Path::line(p0, shaft_end),
+                &Path::line(arrow.shaft_start, arrow.shaft_end),
                 Stroke::default()
                     .with_width(stroke_px)
                     .with_color(stroke_color)
                     .with_line_cap(LineCap::Round),
             );
 
-            let base = Point::new(p1.x - ux * head_len, p1.y - uy * head_len);
-            let left = Point::new(base.x + px * head_half_w, base.y + py * head_half_w);
-            let right = Point::new(base.x - px * head_half_w, base.y - py * head_half_w);
             let head = Path::new(|b| {
-                b.move_to(p1);
-                b.line_to(left);
-                b.line_to(right);
+                b.move_to(arrow.tip);
+                b.line_to(arrow.left);
+                b.line_to(arrow.right);
                 b.close();
             });
             frame.fill(&head, stroke_color);
         }
         Shape::Highlight { quads } => {
             for (a, b) in quads {
-                let (tl, size) = highlight_screen_rect(*a, *b, tf);
-                if size.width < 0.5 || size.height < 0.5 {
+                let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
+                if rect.width < 0.5 || rect.height < 0.5 {
                     continue;
                 }
-                frame.fill(&rounded_rect_path(tl, size, 2.5), stroke_color);
+                frame.fill(&rounded_rect_path(rect, radius), stroke_color);
             }
         }
         Shape::Freehand { points } => {
@@ -341,7 +333,8 @@ fn draw_annotation(frame: &mut Frame, ann: &Annotation, tf: PageTransform, page_
                 frame.fill(&Path::circle(p, stroke_px * 0.5), stroke_color);
                 return;
             }
-            let screen_pts: Vec<Point> = points.iter().map(|(p, _)| tf.norm_to_screen(*p)).collect();
+            let screen_pts: Vec<Point> =
+                points.iter().map(|(p, _)| tf.norm_to_screen(*p)).collect();
             let path = smooth_freehand_path(&screen_pts);
             frame.stroke(
                 &path,
@@ -449,100 +442,13 @@ fn draw_annotation(frame: &mut Frame, ann: &Annotation, tf: PageTransform, page_
 
 /// Builds a smooth quadratic midpoint curve through sampled freehand points.
 fn smooth_freehand_path(pts: &[Point]) -> Path {
-    Path::new(|b| {
-        b.move_to(pts[0]);
-        if pts.len() == 2 {
-            b.line_to(pts[1]);
-            return;
-        }
-        for i in 1..pts.len() - 1 {
-            let mid = Point::new(
-                (pts[i].x + pts[i + 1].x) * 0.5,
-                (pts[i].y + pts[i + 1].y) * 0.5,
-            );
-            b.quadratic_curve_to(pts[i], mid);
-        }
-        if let Some(&last) = pts.last() {
-            b.line_to(last);
-        }
-    })
+    paths::canvas_path(|sink| paths::emit_smooth_freehand(sink, pts))
 }
 
-fn highlight_screen_rect(
-    a: super::geometry::NormPoint,
-    b: super::geometry::NormPoint,
-    tf: PageTransform,
-) -> (Point, Size) {
-    let p0 = tf.norm_to_screen(a);
-    let p1 = tf.norm_to_screen(b);
-    let pad_y = 1.0;
-    let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y) - pad_y);
-    let size = Size::new((p1.x - p0.x).abs(), (p1.y - p0.y).abs() + pad_y * 2.0);
-    (tl, size)
-}
-
-fn rounded_rect_path(tl: Point, size: Size, radius: f32) -> Path {
-    let r = radius.min(size.width * 0.5).min(size.height * 0.5).max(0.0);
-    let x0 = tl.x;
-    let y0 = tl.y;
-    let x1 = tl.x + size.width;
-    let y1 = tl.y + size.height;
-    let k = r * KAPPA;
-    Path::new(|b| {
-        b.move_to(Point::new(x0 + r, y0));
-        b.line_to(Point::new(x1 - r, y0));
-        b.bezier_curve_to(
-            Point::new(x1 - r + k, y0),
-            Point::new(x1, y0 + r - k),
-            Point::new(x1, y0 + r),
-        );
-        b.line_to(Point::new(x1, y1 - r));
-        b.bezier_curve_to(
-            Point::new(x1, y1 - r + k),
-            Point::new(x1 - r + k, y1),
-            Point::new(x1 - r, y1),
-        );
-        b.line_to(Point::new(x0 + r, y1));
-        b.bezier_curve_to(
-            Point::new(x0 + r - k, y1),
-            Point::new(x0, y1 - r + k),
-            Point::new(x0, y1 - r),
-        );
-        b.line_to(Point::new(x0, y0 + r));
-        b.bezier_curve_to(
-            Point::new(x0, y0 + r - k),
-            Point::new(x0 + r - k, y0),
-            Point::new(x0 + r, y0),
-        );
-        b.close();
-    })
+fn rounded_rect_path(rect: Rectangle, radius: f32) -> Path {
+    paths::canvas_path(|sink| paths::emit_rounded_rect(sink, rect, radius))
 }
 
 fn ellipse_path(cx: f32, cy: f32, rx: f32, ry: f32) -> Path {
-    let kx = rx * KAPPA;
-    let ky = ry * KAPPA;
-    Path::new(|b| {
-        b.move_to(Point::new(cx, cy - ry));
-        b.bezier_curve_to(
-            Point::new(cx + kx, cy - ry),
-            Point::new(cx + rx, cy - ky),
-            Point::new(cx + rx, cy),
-        );
-        b.bezier_curve_to(
-            Point::new(cx + rx, cy + ky),
-            Point::new(cx + kx, cy + ry),
-            Point::new(cx, cy + ry),
-        );
-        b.bezier_curve_to(
-            Point::new(cx - kx, cy + ry),
-            Point::new(cx - rx, cy + ky),
-            Point::new(cx - rx, cy),
-        );
-        b.bezier_curve_to(
-            Point::new(cx - rx, cy - ky),
-            Point::new(cx - kx, cy - ry),
-            Point::new(cx, cy - ry),
-        );
-        b.close();
-    })
+    paths::canvas_path(|sink| paths::emit_ellipse(sink, cx, cy, rx, ry))
 }

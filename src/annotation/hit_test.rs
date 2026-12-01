@@ -35,9 +35,7 @@ pub fn hit_annotation(
             }
             // Unfilled rectangle: hit any of the 4 edges within `tol`.
             let inner = r.inflate(-tol, -tol);
-            let inside_hole = inner.x0 < inner.x1
-                && inner.y0 < inner.y1
-                && inner.contains(point);
+            let inside_hole = inner.x0 < inner.x1 && inner.y0 < inner.y1 && inner.contains(point);
             !inside_hole
         }
         Shape::Ellipse { a, b } => {
@@ -143,14 +141,29 @@ mod tests {
         };
 
         // Edge hit succeeds.
-        assert!(hit_annotation(&ann, tf.norm_to_vis(NormPoint::new(0.2, 0.5)), tf, page));
+        assert!(hit_annotation(
+            &ann,
+            tf.norm_to_vis(NormPoint::new(0.2, 0.5)),
+            tf,
+            page
+        ));
         // Interior of unfilled rect does NOT hijack clicks (1B Smart Select).
-        assert!(!hit_annotation(&ann, tf.norm_to_vis(NormPoint::new(0.5, 0.5)), tf, page));
+        assert!(!hit_annotation(
+            &ann,
+            tf.norm_to_vis(NormPoint::new(0.5, 0.5)),
+            tf,
+            page
+        ));
 
         // When fill is enabled, interior hits.
         let mut filled = ann;
         filled.style.fill_enabled = true;
-        assert!(hit_annotation(&filled, tf.norm_to_vis(NormPoint::new(0.5, 0.5)), tf, page));
+        assert!(hit_annotation(
+            &filled,
+            tf.norm_to_vis(NormPoint::new(0.5, 0.5)),
+            tf,
+            page
+        ));
     }
 
     #[test]
@@ -165,7 +178,17 @@ mod tests {
             },
             style: AnnotationStyle::default_shape(),
         };
-        assert!(hit_annotation(&line, tf.norm_to_vis(NormPoint::new(0.5, 0.5)), tf, page));
-        assert!(!hit_annotation(&line, tf.norm_to_vis(NormPoint::new(0.9, 0.1)), tf, page));
+        assert!(hit_annotation(
+            &line,
+            tf.norm_to_vis(NormPoint::new(0.5, 0.5)),
+            tf,
+            page
+        ));
+        assert!(!hit_annotation(
+            &line,
+            tf.norm_to_vis(NormPoint::new(0.9, 0.1)),
+            tf,
+            page
+        ));
     }
 }

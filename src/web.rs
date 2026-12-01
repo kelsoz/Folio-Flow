@@ -51,11 +51,17 @@ pub fn repair_pdf_association_if_needed() {
 #[cfg(not(windows))]
 pub fn repair_pdf_association_if_needed() {}
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 const PDF_PROGID: &str = "FolioFlow.PDF";
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 const LEGACY_IMAGE_PROGID: &str = "FolioFlow.Image";
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 const APP_DISPLAY_NAME: &str = "Folio Flow";
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 const APP_DESCRIPTION: &str = "PDF reader and page editor";
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 const DEFAULT_EXE_NAME: &str = "Folio Flow.exe";
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 const CAPABILITIES_KEY: &str = r"Software\Folio Flow\Capabilities";
 
 /// Embedded Windows icon indices inside `Folio Flow.exe` (must match `build.rs`):
@@ -108,7 +114,7 @@ const IMAGE_PROGIDS: &[ImageProgId] = &[
     },
 ];
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn normalize_exe_path(path: &std::path::Path) -> String {
     let raw = path.to_string_lossy();
     strip_verbatim_prefix(&raw)

@@ -265,7 +265,10 @@ pub fn bubble_tail_info(
     let bounds = ann.visual_bounds(tf, page_points);
     let tl = tf.vis_to_screen(VisPoint::new(bounds.x0, bounds.y0));
     let br = tf.vis_to_screen(VisPoint::new(bounds.x1, bounds.y1));
-    let body = Rectangle::new(tl, Size::new((br.x - tl.x).max(1.0), (br.y - tl.y).max(1.0)));
+    let body = Rectangle::new(
+        tl,
+        Size::new((br.x - tl.x).max(1.0), (br.y - tl.y).max(1.0)),
+    );
     let font_px = tf.stroke_px(ann.style.font_size, page_points).max(8.0);
     let m = BubbleMetrics::for_font(font_px);
     let tip_screen = tail_tip_screen(body, *tail, m);
@@ -346,6 +349,7 @@ pub fn hit_topmost_annotation(
 }
 
 /// Builds a preview/committed [`Annotation`] for an in-flight draw drag.
+#[allow(clippy::too_many_arguments)]
 pub fn build_draw_annotation(
     id: AnnotationId,
     tool: ToolId,
@@ -400,10 +404,8 @@ pub fn build_draw_annotation(
         }
         ToolId::Freehand => {
             let pts: Vec<(NormPoint, f32)> = if mods.shift {
-                let (dx, dy) = constrain_angle_45(
-                    current_vis.x - start_vis.x,
-                    current_vis.y - start_vis.y,
-                );
+                let (dx, dy) =
+                    constrain_angle_45(current_vis.x - start_vis.x, current_vis.y - start_vis.y);
                 let end = VisPoint::new(start_vis.x + dx, start_vis.y + dy);
                 if start_vis.distance(end) < min_vis {
                     return None;
@@ -460,7 +462,10 @@ pub fn drag_endpoint(
 /// Appends a sampled freehand point when pointer travel exceeds [`FREEHAND_SAMPLE_PX`].
 pub fn push_freehand_sample(points: &mut Vec<VisPoint>, next: VisPoint, tf: PageTransform) {
     let min_step = tf.px_to_vis(FREEHAND_SAMPLE_PX);
-    if points.last().is_none_or(|prev| prev.distance(next) >= min_step) {
+    if points
+        .last()
+        .is_none_or(|prev| prev.distance(next) >= min_step)
+    {
         points.push(next);
     }
 }

@@ -8,6 +8,7 @@ pub mod history;
 pub mod hit_test;
 pub mod interaction;
 pub mod model;
+pub mod paths;
 pub mod pdf_sync;
 pub mod rasterize;
 pub mod render;

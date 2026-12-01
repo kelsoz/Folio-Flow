@@ -345,7 +345,7 @@ fn encode_dib(rgba: &[u8], size: u32) -> Vec<u8> {
     out.extend([0u8; 24]);
 
     for row in rgba.chunks_exact(size as usize * 4).rev() {
-        for pixel in row.chunks_exact(4) {
+        for pixel in row.as_chunks::<4>().0 {
             out.extend([pixel[2], pixel[1], pixel[0], pixel[3]]);
         }
     }
@@ -353,7 +353,7 @@ fn encode_dib(rgba: &[u8], size: u32) -> Vec<u8> {
     let mask_row = size.div_ceil(32) as usize * 4;
     for row in rgba.chunks_exact(size as usize * 4).rev() {
         let mut bits = vec![0u8; mask_row];
-        for (x, pixel) in row.chunks_exact(4).enumerate() {
+        for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
             if pixel[3] == 0 {
                 bits[x / 8] |= 0x80 >> (x % 8);
             }

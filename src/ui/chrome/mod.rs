@@ -318,7 +318,7 @@ fn file_capsule(app: &App) -> Element<'_, Message> {
         }
         (Some(doc), None) => text(format!(
             "{}{}",
-            if app.edits.dirty() { "● " } else { "" },
+            if app.is_dirty() { "● " } else { "" },
             doc.path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -886,11 +886,12 @@ mod tests {
             capsule(space().width(Fill).height(Fill), 200.0, 50.0, Palette::DARK),
         );
         ui.point_at(Point::new(150.0, 25.0));
-        ui.simulate([press]);
-        #[cfg(windows)]
-        ui.simulate([Event::Mouse(mouse::Event::CursorMoved {
-            position: Point::new(150.0, 33.0),
-        })]);
+        ui.simulate([
+            press,
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(150.0, 33.0),
+            }),
+        ]);
 
         let messages: Vec<_> = ui.into_messages().collect();
         assert_eq!(messages.len(), 1);
@@ -905,13 +906,12 @@ mod tests {
             capsule(space().width(Fill).height(Fill), 200.0, 50.0, Palette::DARK),
         );
         ui.point_at(Point::new(195.0, 25.0));
-        ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(
-            mouse::Button::Left,
-        ))]);
-        #[cfg(windows)]
-        ui.simulate([Event::Mouse(mouse::Event::CursorMoved {
-            position: Point::new(195.0, 33.0),
-        })]);
+        ui.simulate([
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(195.0, 33.0),
+            }),
+        ]);
 
         let messages: Vec<_> = ui.into_messages().collect();
         assert_eq!(messages.len(), 1);
@@ -926,13 +926,12 @@ mod tests {
             drag_space(Fill, 50.0),
         );
         ui.point_at(Point::new(100.0, 25.0));
-        ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(
-            mouse::Button::Left,
-        ))]);
-        #[cfg(windows)]
-        ui.simulate([Event::Mouse(mouse::Event::CursorMoved {
-            position: Point::new(100.0, 33.0),
-        })]);
+        ui.simulate([
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(100.0, 33.0),
+            }),
+        ]);
 
         let messages: Vec<_> = ui.into_messages().collect();
         assert_eq!(messages.len(), 1);

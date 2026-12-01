@@ -1264,6 +1264,21 @@ mod platform {
         }
     }
 
+    pub fn init_process_name() {
+        let Some(cls) = AnyClass::get(c"NSProcessInfo") else {
+            return;
+        };
+        unsafe {
+            let info: *mut AnyObject = msg_send![cls, processInfo];
+            if !info.is_null() {
+                let name = ns_string("Folio Flow");
+                if !name.is_null() {
+                    let _: () = msg_send![info, setProcessName: name];
+                }
+            }
+        }
+    }
+
     pub fn sync(state: MenuState) {
         let Some(app_cls) = AnyClass::get(c"NSApplication") else {
             return;
@@ -1279,6 +1294,7 @@ mod platform {
                 .map(|guard| (guard.is_none(), *guard != Some(state.language)))
                 .unwrap_or((true, true));
             if first_install {
+                init_process_name();
                 ensure_delegate_open_handlers();
                 install_app_icon(ns_app);
             }
@@ -1310,6 +1326,14 @@ mod platform {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+pub fn init_process_name() {
+    platform::init_process_name();
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn init_process_name() {}
 
 #[cfg(target_os = "macos")]
 pub fn install_sink(sink: Box<dyn Fn(MenuCommand) + Send + Sync>) {

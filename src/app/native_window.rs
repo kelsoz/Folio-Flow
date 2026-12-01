@@ -735,6 +735,7 @@ static CANVAS_BRUSHES: std::sync::LazyLock<
 /// Win32's built-in cursor table lacks a grabbing hand (winit maps Grabbing
 /// to IDC_SIZEALL), so we rasterise a crisp DPI-aware cursor matching the
 /// system cursor metric.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 const GRABBING_CURSOR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
   <path d="M10.0 14.8 V11.4 C10.0 9.9 11.0 9.0 12.0 9.0 C12.8 9.0 13.3 9.4 13.6 9.9 C13.9 8.9 14.7 8.3 15.5 8.3 C16.4 8.3 17.0 8.9 17.2 9.6 C17.6 8.9 18.2 8.6 19.0 8.6 C19.9 8.6 20.5 9.2 20.7 10.2 C21.1 9.8 21.6 9.6 22.1 9.6 C23.2 9.6 24.0 10.5 24.0 11.8 V18.2 C24.0 22.3 21.1 25.0 16.8 25.0 C13.2 25.0 10.6 23.2 8.9 20.4 L6.9 17.1 C6.2 15.9 6.6 14.4 7.7 13.8 C8.6 13.3 9.5 13.8 10.0 14.8 Z"
         fill="#000000" fill-opacity="0.22" transform="translate(0, 1.2)"/>
@@ -791,6 +792,7 @@ fn apply_grabbing_cursor(window: &dyn window::Window) {
     }
 }
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 fn rasterize_grabbing_cursor(pixels: u32) -> Option<resvg::tiny_skia::Pixmap> {
     let tree =
         resvg::usvg::Tree::from_data(GRABBING_CURSOR_SVG, &resvg::usvg::Options::default()).ok()?;
@@ -1220,7 +1222,7 @@ mod tests {
             let mut white = 0usize;
             let mut dark = 0usize;
             let mut transparent = 0usize;
-            for px in pixmap.data().chunks_exact(4) {
+            for px in pixmap.data().as_chunks::<4>().0 {
                 match px {
                     [_, _, _, 0] => transparent += 1,
                     [r, g, b, a] if *a > 240 && *r > 240 && *g > 240 && *b > 240 => white += 1,

@@ -1,10 +1,12 @@
+<img src="assets/icon/folio-macos.svg" width="88" height="88" alt="Folio Flow">
+
 # Folio Flow
 
 **简体中文** · [English](README.en.md)
 
 **让阅读沉浸，让整理流动。**
 
-Folio Flow 是一款基于 Rust 的 Windows PDF 阅读与页面编辑工具。在 [原版 Folio](https://github.com/Dethon/folio) 的基础上，**完整重构 UI 与交互体验**：从浮动工具栏、页面导航到页面编排，从亮暗主题到弹窗与拖放反馈，重新打磨每一处日常操作。
+Folio Flow 是一款基于 Rust 的 Windows / macOS PDF 阅读与页面编辑工具。在 [原版 Folio](https://github.com/Dethon/folio) 的基础上，**完整重构 UI 与交互体验**：从浮动工具栏、页面导航到页面编排，从亮暗主题到弹窗与拖放反馈，重新打磨每一处日常操作。
 
 轻盈的界面，直接的操作，恰到好处的动效。打开文档、沉浸阅读、拖动整理，再以你需要的格式导出——让 PDF 工作流更顺手，也更赏心悦目。
 
@@ -31,6 +33,10 @@ Folio Flow 是一款基于 Rust 的 Windows PDF 阅读与页面编辑工具。�
 ### 深色模式 · 深空灰中的清晰层次
 
 ![Folio Flow 深色阅读界面：深空灰背景、柔和投影与清晰的工具状态](docs/images/ui-dark-reader.png)
+
+### macOS 原生外观 · 全胶囊工具栏与悬浮侧栏
+
+![Folio Flow macOS 阅读界面：原生交通灯、悬浮侧栏卡片与全胶囊工具栏](docs/images/ui-macos-reader.png)
 
 ### 页面编排 · 让整份文档尽在掌握
 
@@ -61,9 +67,10 @@ Markdown 导出支持标题、段落、列表、粗斜体、代码与有线表�
 
 ## 下载与运行
 
-前往 [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest)，下载最新版本的 `Folio-Flow-…-Windows-x64.zip`。每次推送到 `master`，通过云端检查后都会自动发布一个新版本；Release 附件不受 Actions 构建产物 30 天保留期限影响。
+前往 [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest)，下载对应平台的最新版本（`Folio-Flow-…-Windows-x64.zip` 或 `Folio-Flow-…-macOS-Universal.zip`）。每次推送到 `master`，通过云端检查后都会自动发布新版本；Release 附件不受 Actions 构建产物 30 天保留期限影响。
 
-解压后运行 **`Folio Flow.exe`**，请保留同目录的 `pdfium.dll` 和许可证文件。云端流程发布 Windows x64 便携包和 SHA-256 校验文件，不生成安装器。
+- **Windows**：解压后运行 **`Folio Flow.exe`**，请保留同目录的 `pdfium.dll` 和许可证文件。云端流程发布 Windows x64 便携包和 SHA-256 校验文件，不生成安装器。
+- **macOS（Apple Silicon + Intel 通用版）**：解压后将 **`Folio Flow.app`** 拖入「应用程序」目录；因本地自签名未公证，如首次打开被系统拦截，在终端执行一次 `xattr -cr "/Applications/Folio Flow.app"` 即可。
 
 若自行生成安装器，运行 `Folio Flow-<version>-setup.exe`，无需管理员权限，支持 `/S` 静默安装。安装器添加开始菜单及 PDF 打开方式入口，不自动替换默认阅读器；可在 Windows 设置中卸载。程序未签名，Windows 可能显示 SmartScreen 提示。
 

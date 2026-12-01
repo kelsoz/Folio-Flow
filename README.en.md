@@ -1,10 +1,12 @@
+<img src="assets/icon/folio-macos.svg" width="88" height="88" alt="Folio Flow">
+
 # Folio Flow
 
 [简体中文](README.md) · **English**
 
 **Read with focus. Organize with flow.**
 
-Folio Flow is a Rust-powered PDF reader and page editor for Windows. Built on [the original Folio](https://github.com/Dethon/folio), it **completely redesigns the UI and interaction experience**: floating toolbars, page navigation, a page organizer, light and dark themes, dialogs, and drag-and-drop feedback.
+Folio Flow is a Rust-powered PDF reader and page editor for Windows and macOS. Built on [the original Folio](https://github.com/Dethon/folio), it **completely redesigns the UI and interaction experience**: floating toolbars, page navigation, a page organizer, light and dark themes, dialogs, and drag-and-drop feedback.
 
 A lightweight interface, direct controls, and carefully tuned motion. Open a document, settle into reading, arrange its pages, and export what you need—all in one considered workspace.
 
@@ -31,6 +33,10 @@ A lightweight interface, direct controls, and carefully tuned motion. Open a doc
 ### Dark theme · Clarity in deep space gray
 
 ![Folio Flow dark reader with layered gray surfaces, soft shadows, and clear control states](docs/images/ui-dark-reader.png)
+
+### macOS desktop · Pill toolbars and floating sidebar
+
+![Folio Flow on macOS with native window controls, floating inset sidebar, and pill toolbars](docs/images/ui-macos-reader.png)
 
 ### Page organizer · See the whole document
 
@@ -61,9 +67,10 @@ A dot before the filename indicates unsaved changes. Moving or deleting an impor
 
 ## Download and run
 
-Visit [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest) and download the latest `Folio-Flow-…-Windows-x64.zip`. Every push to `master` publishes a new release after cloud checks pass. Release assets are not subject to the 30-day Actions artifact retention period.
+Visit [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest) and download the latest package for your platform (`Folio-Flow-…-Windows-x64.zip` or `Folio-Flow-…-macOS-Universal.zip`). Every push to `master` publishes a new release after cloud checks pass. Release assets are not subject to the 30-day Actions artifact retention period.
 
-Extract the package and run **`Folio Flow.exe`**. Keep `pdfium.dll` and the license files beside it. The cloud workflow publishes a Windows x64 portable package and SHA-256 checksum; it does not generate an installer.
+- **Windows**: Extract the package and run **`Folio Flow.exe`**. Keep `pdfium.dll` and the license files beside it. The cloud workflow publishes a Windows x64 portable package and SHA-256 checksum; it does not generate an installer.
+- **macOS (Universal: Apple Silicon + Intel)**: Extract the archive and drag **`Folio Flow.app`** into `/Applications`. Because the build is ad-hoc signed (not notarized), run `xattr -cr "/Applications/Folio Flow.app"` once if Gatekeeper blocks the first launch.
 
 If you build an installer, run `Folio Flow-<version>-setup.exe`. It installs for the current user without administrator privileges and supports `/S` for silent installation. It adds Start menu and PDF “Open with” entries without changing the default reader. Uninstall through Windows Settings. The app is unsigned and may trigger a SmartScreen warning.
 

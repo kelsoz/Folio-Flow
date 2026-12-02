@@ -545,4 +545,3 @@ fn style_of(char: &PdfPageTextChar, name: &str) -> u8 {
 
     style
 }
-

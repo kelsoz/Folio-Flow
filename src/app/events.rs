@@ -448,7 +448,12 @@ impl App {
         Task::none()
     }
 
-    pub(super) fn pending_job_matches(&self, request: u64, kind: JobKind, path: Option<&PathBuf>) -> bool {
+    pub(super) fn pending_job_matches(
+        &self,
+        request: u64,
+        kind: JobKind,
+        path: Option<&PathBuf>,
+    ) -> bool {
         self.pending_job.as_ref().is_some_and(|job| {
             job.request == request
                 && self.document().map(|doc| doc.id) == Some(job.doc)
@@ -634,7 +639,11 @@ impl App {
     }
 
     #[cfg(test)]
-    pub(super) fn document_shortcut(&self, key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
+    pub(super) fn document_shortcut(
+        &self,
+        key: &Key,
+        modifiers: keyboard::Modifiers,
+    ) -> Option<Message> {
         use shortcuts::ShortcutAction;
         match shortcuts::resolve_document_shortcut(key, modifiers)? {
             ShortcutAction::OpenDialog => Some(Message::OpenDialog),
@@ -665,7 +674,11 @@ impl App {
         }
     }
 
-    pub(super) fn key_pressed(&mut self, key: Key, modifiers: keyboard::Modifiers) -> Task<Message> {
+    pub(super) fn key_pressed(
+        &mut self,
+        key: Key,
+        modifiers: keyboard::Modifiers,
+    ) -> Task<Message> {
         use shortcuts::ShortcutAction;
 
         let Some(action) = shortcuts::resolve(self.shortcut_context(), &key, modifiers) else {

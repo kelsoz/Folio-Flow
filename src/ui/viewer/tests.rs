@@ -4,13 +4,13 @@ use iced::mouse::{Button, ScrollDelta};
 
 use super::*;
 use crate::annotation::AnnotationState;
+use crate::engine::Target;
+use crate::engine::text::Glyph;
 use crate::engine::text::{self, Rect};
 use crate::engine::{Bitmap, Granularity, Link, PageSize, TILE, page_pixels};
 use crate::ui::order::{EditState, PageOrder};
 use crate::ui::theme::Palette;
 use iced::{Event, Point, Rectangle, keyboard, mouse, window};
-use crate::engine::Target;
-use crate::engine::text::Glyph;
 
 const LETTER: PageSize = PageSize {
     width: 612.0,
@@ -641,8 +641,7 @@ fn rect_center(rect: Rectangle) -> Point {
 
 fn assert_point_close(actual: Point, expected: Point, tolerance: f32) {
     assert!(
-        (actual.x - expected.x).abs() <= tolerance
-            && (actual.y - expected.y).abs() <= tolerance,
+        (actual.x - expected.x).abs() <= tolerance && (actual.y - expected.y).abs() <= tolerance,
         "{actual:?} != {expected:?} within {tolerance}"
     );
 }

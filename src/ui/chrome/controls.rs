@@ -43,7 +43,11 @@ pub(super) const WIN_LEFT_LEADING: f32 =
 pub(super) const WIN_LEFT_UNDO_REDO: f32 =
     TOOL_GAP + DIVIDER_WIDTH + TOOL_GAP + TOOL_SIZE + TOOL_GAP + TOOL_SIZE;
 
-pub(super) fn file_capsule_for(app: &App, capsule_width: f32, show_undo_redo: bool) -> Element<'_, Message> {
+pub(super) fn file_capsule_for(
+    app: &App,
+    capsule_width: f32,
+    show_undo_redo: bool,
+) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
     let doc = app.viewer.document();
@@ -136,7 +140,11 @@ pub(super) fn file_capsule_for(app: &App, capsule_width: f32, show_undo_redo: bo
     content.into()
 }
 
-pub(super) fn read_tools(app: &App, include_open: bool, include_sidebar: bool) -> Element<'_, Message> {
+pub(super) fn read_tools(
+    app: &App,
+    include_open: bool,
+    include_sidebar: bool,
+) -> Element<'_, Message> {
     read_tools_at(app, include_open, include_sidebar, CenterLevel::Full)
 }
 
@@ -519,7 +527,10 @@ pub(super) fn compact_readout<'a>(
     .into()
 }
 
-pub(super) fn hover_area<'a>(content: Element<'a, Message>, control: ToolbarControl) -> Element<'a, Message> {
+pub(super) fn hover_area<'a>(
+    content: Element<'a, Message>,
+    control: ToolbarControl,
+) -> Element<'a, Message> {
     mouse_area(content)
         .on_enter(Message::ToolbarHover {
             control,
@@ -671,9 +682,13 @@ pub(super) fn labeled_slider<'a>(
     .style(move |_, status| theme::ghost_button_motion(palette, status, false, hover));
 
     let group: Element<'a, Message> = row![
-        tooltip(value, crate::ui::hint(palette, hint), tooltip::Position::Bottom)
-            .gap(8)
-            .delay(Duration::from_millis(450)),
+        tooltip(
+            value,
+            crate::ui::hint(palette, hint),
+            tooltip::Position::Bottom
+        )
+        .gap(8)
+        .delay(Duration::from_millis(450)),
         slider,
     ]
     .spacing(4)
@@ -707,4 +722,3 @@ pub(super) fn slider_style(palette: Palette) -> slider::Style {
         },
     }
 }
-

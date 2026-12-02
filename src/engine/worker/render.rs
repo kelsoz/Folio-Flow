@@ -175,7 +175,6 @@ impl<'p> Session<'_, 'p> {
             });
         }
     }
-
 }
 
 pub(super) struct Region {

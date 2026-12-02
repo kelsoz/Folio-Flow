@@ -237,14 +237,11 @@ fn tool_rail<'a>(app: &'a App) -> Element<'a, Message> {
     items = items.push(rail_divider(palette));
     items = items.push(visibility_button(app));
 
-    let capsule = crate::ui::surface::glass(
-        crate::ui::surface::SurfaceKind::Capsule,
-        palette,
-        items,
-    )
-    .width(RAIL_WIDTH)
-    .padding([RAIL_PAD_Y, RAIL_PAD_X])
-    .align_x(Center);
+    let capsule =
+        crate::ui::surface::glass(crate::ui::surface::SurfaceKind::Capsule, palette, items)
+            .width(RAIL_WIDTH)
+            .padding([RAIL_PAD_Y, RAIL_PAD_X])
+            .align_x(Center);
 
     mouse_area(capsule)
         .on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured))
@@ -513,13 +510,9 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
         );
     }
 
-    let card = crate::ui::surface::glass(
-        crate::ui::surface::SurfaceKind::Card,
-        palette,
-        content,
-    )
-    .width(POPOVER_WIDTH)
-    .padding([12, 14]);
+    let card = crate::ui::surface::glass(crate::ui::surface::SurfaceKind::Card, palette, content)
+        .width(POPOVER_WIDTH)
+        .padding([12, 14]);
 
     mouse_area(card)
         .on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured))
@@ -552,9 +545,11 @@ fn property_slider<'a>(
 }
 
 fn rail_divider(palette: Palette) -> Element<'static, Message> {
-    container(container(space().width(22).height(1)).style(move |_| theme::toolbar_divider(palette)))
-        .padding([3, 0])
-        .into()
+    container(
+        container(space().width(22).height(1)).style(move |_| theme::toolbar_divider(palette)),
+    )
+    .padding([3, 0])
+    .into()
 }
 
 fn slider_style(palette: Palette) -> slider::Style {

@@ -828,4 +828,3 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
         });
     }
 }
-

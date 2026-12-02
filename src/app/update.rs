@@ -77,7 +77,10 @@ impl App {
             .discard()
     }
 
-    pub(super) fn handle_menu_command(&mut self, command: macos_menu::MenuCommand) -> Task<Message> {
+    pub(super) fn handle_menu_command(
+        &mut self,
+        command: macos_menu::MenuCommand,
+    ) -> Task<Message> {
         use macos_menu::MenuCommand;
 
         match command {
@@ -1723,5 +1726,4 @@ impl App {
 
         Task::none()
     }
-
 }

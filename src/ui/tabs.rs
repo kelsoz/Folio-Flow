@@ -769,7 +769,8 @@ fn detach_ghost_layer<'a>(
         (cursor.x - ghost_width / 2.0).clamp(8.0, (window_width - ghost_width - 8.0).max(8.0));
     let ghost_y = (cursor.y - header_height / 2.0).max(8.0);
     let ghost_full = entry.full_label();
-    let ghost_overflows = tab_title_overflows(&ghost_full, (ghost_width - 28.0).max(40.0), TAB_FONT_SIZE);
+    let ghost_overflows =
+        tab_title_overflows(&ghost_full, (ghost_width - 28.0).max(40.0), TAB_FONT_SIZE);
     let ghost_text = container(
         text(ghost_full)
             .size(TAB_FONT_SIZE)
@@ -795,25 +796,26 @@ fn detach_ghost_layer<'a>(
 
     let header: Element<'a, Message> = if ghost_overflows {
         let ghost_bg = palette.surface;
-        let fade_bar = container(space().width(Length::Fixed(28.0)).height(Fill)).style(move |_| {
-            let grad = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
-                .add_stop(0.0, Color { a: 0.0, ..ghost_bg })
-                .add_stop(0.72, ghost_bg)
-                .add_stop(1.0, ghost_bg);
-            container::Style {
-                background: Some(iced::Background::Gradient(grad.into())),
-                border: Border {
-                    radius: border::Radius {
-                        top_left: 0.0,
-                        top_right: outer_radius,
-                        bottom_right: 0.0,
-                        bottom_left: 0.0,
+        let fade_bar =
+            container(space().width(Length::Fixed(28.0)).height(Fill)).style(move |_| {
+                let grad = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
+                    .add_stop(0.0, Color { a: 0.0, ..ghost_bg })
+                    .add_stop(0.72, ghost_bg)
+                    .add_stop(1.0, ghost_bg);
+                container::Style {
+                    background: Some(iced::Background::Gradient(grad.into())),
+                    border: Border {
+                        radius: border::Radius {
+                            top_left: 0.0,
+                            top_right: outer_radius,
+                            bottom_right: 0.0,
+                            bottom_left: 0.0,
+                        },
+                        ..Border::default()
                     },
-                    ..Border::default()
-                },
-                ..container::Style::default()
-            }
-        });
+                    ..container::Style::default()
+                }
+            });
         let fade_overlay = container(fade_bar)
             .width(Fill)
             .height(Fill)

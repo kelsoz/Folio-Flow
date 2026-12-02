@@ -729,8 +729,8 @@ impl WindowsLaunchMutex {
         // SAFETY: `CreateMutexW` with a static null-terminated wide string and
         // `WaitForSingleObject` on the returned valid handle are FFI-safe.
         unsafe {
-            let handle = CreateMutexW(None, false, w!("Local\\FolioFlow-SingleInstance-Launch"))
-                .ok()?;
+            let handle =
+                CreateMutexW(None, false, w!("Local\\FolioFlow-SingleInstance-Launch")).ok()?;
             let wait = WaitForSingleObject(handle, 2_000);
             if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
                 Some(Self(handle))

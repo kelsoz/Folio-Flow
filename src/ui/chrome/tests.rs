@@ -349,13 +349,12 @@ fn immersive_top_edge_does_not_own_window_gestures() {
 
 #[test]
 fn zoom_slider_drag_emits_continuous_values() {
-    let zoom_slider: Element<'_, Message> =
-        slider(MIN_ZOOM..=MAX_ZOOM, 1.0_f32, Message::ZoomTo)
-            .step(0.01_f32)
-            .width(SLIDER_WIDTH)
-            .height(24)
-            .style(|_: &iced::Theme, _| slider_style(Palette::DARK))
-            .into();
+    let zoom_slider: Element<'_, Message> = slider(MIN_ZOOM..=MAX_ZOOM, 1.0_f32, Message::ZoomTo)
+        .step(0.01_f32)
+        .width(SLIDER_WIDTH)
+        .height(24)
+        .style(|_: &iced::Theme, _| slider_style(Palette::DARK))
+        .into();
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         Size::new(SLIDER_WIDTH, 24.0),

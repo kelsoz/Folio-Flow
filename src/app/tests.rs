@@ -1,8 +1,8 @@
 use super::*;
-use crate::ui::viewer::PageSnapshot;
-use iced::advanced::image as iced_image;
 use crate::engine::tests::fixture_path;
+use crate::ui::viewer::PageSnapshot;
 use crate::ui::viewer::tests::on_screen;
+use iced::advanced::image as iced_image;
 
 /// Runs updates until `done`, as the engine's wake-ups would.
 fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
@@ -94,8 +94,7 @@ fn user_reading_record_probe_when_requested() {
     }
     let dir = crate::preferences::directory().unwrap();
     let path = dir.join("reading.json");
-    let raw: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     for entry in raw["entries"].as_array().unwrap() {
         let file = PathBuf::from(entry["path"].as_str().unwrap());
         let saved = crate::reading::Store::load(&path)
@@ -1234,8 +1233,7 @@ fn failed_external_drop_preserves_document_and_history() {
         animating: false,
     });
     let original = app.document().unwrap().id;
-    let path =
-        std::env::temp_dir().join(format!("folio-broken-drop-{}.pdf", std::process::id()));
+    let path = std::env::temp_dir().join(format!("folio-broken-drop-{}.pdf", std::process::id()));
     std::fs::write(&path, b"not a pdf").unwrap();
     let _ = app.update(Message::DropAt {
         path: path.clone(),
@@ -1575,8 +1573,7 @@ fn raster_export_completion_clears_its_pending_job() {
     });
     settle(&mut app, |app| app.document().is_some());
     let doc = app.document().unwrap().id;
-    let path =
-        std::env::temp_dir().join(format!("folio-app-raster-{}.pdf", std::process::id()));
+    let path = std::env::temp_dir().join(format!("folio-app-raster-{}.pdf", std::process::id()));
     app.pending_job = Some(PendingJob {
         request: 91,
         doc,
@@ -1598,8 +1595,7 @@ fn raster_export_completion_clears_its_pending_job() {
 
 #[test]
 fn saves_are_blocked_while_another_document_is_opening() {
-    let root =
-        std::env::temp_dir().join(format!("folio-app-saving-open-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("folio-app-saving-open-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("document.pdf");
     std::fs::copy(fixture_path(), &path).unwrap();
@@ -1643,8 +1639,7 @@ fn saves_are_blocked_while_another_document_is_opening() {
 fn failed_save_keeps_edits_history_and_busy_recovery() {
     use std::os::windows::fs::OpenOptionsExt;
 
-    let root =
-        std::env::temp_dir().join(format!("folio-app-save-failure-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("folio-app-save-failure-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("document.pdf");
     std::fs::copy(fixture_path(), &path).unwrap();
@@ -2046,8 +2041,7 @@ fn edit_animation_maps_rotation_and_deleted_slots() {
             )
         })
         .collect();
-    let mut animation =
-        EditAnimation::new(kind, pages, 5, 0.0, Vec::new(), reader_rects.clone());
+    let mut animation = EditAnimation::new(kind, pages, 5, 0.0, Vec::new(), reader_rects.clone());
     assert_eq!(animation.previous_slot(0), Some(0));
     assert_eq!(animation.previous_slot(1), Some(2));
     assert_eq!(animation.previous_slot(2), Some(4));
@@ -2204,9 +2198,8 @@ fn native_frame_hit_testing_only_resizes_normal_windows() {
         right: 900,
         bottom: 700,
     };
-    let hit = |x, y, scale: f32| {
-        native_window::frame_hit_test(rect, POINT { x, y }, scale, false, false)
-    };
+    let hit =
+        |x, y, scale: f32| native_window::frame_hit_test(rect, POINT { x, y }, scale, false, false);
 
     assert_eq!(hit(500, 110, 1.0), HTCLIENT);
     assert_eq!(hit(500, 100, 1.0), HTTOP);
@@ -2348,8 +2341,7 @@ fn opens_another_document_over_the_first() {
     app.viewer.go_to_page(2);
     app.sidebar.show(sidebar::Tab::Outline);
 
-    let second =
-        std::env::temp_dir().join(format!("folio-open-second-{}.pdf", std::process::id()));
+    let second = std::env::temp_dir().join(format!("folio-open-second-{}.pdf", std::process::id()));
     std::fs::copy(fixture_path(), &second).unwrap();
     let _ = app.update(Message::Open(Some(second.clone())));
 
@@ -3350,8 +3342,7 @@ fn frame_mark_flushes_ready_opening_document_before_first_draw() {
     // Empty launch (not opening): never flushes engine on redraw.
     let (mut app, _) = App::boot(Options::default());
     {
-        let mut ui =
-            iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
         ui.simulate([redraw()]);
         let engine_msgs = ui
             .into_messages()
@@ -3367,8 +3358,7 @@ fn frame_mark_flushes_ready_opening_document_before_first_draw() {
     });
     app.pending.store(false, Ordering::SeqCst);
     {
-        let mut ui =
-            iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
         ui.simulate([redraw()]);
         let engine_msgs = ui
             .into_messages()
@@ -3380,8 +3370,7 @@ fn frame_mark_flushes_ready_opening_document_before_first_draw() {
     // Opening document already has queued engine events: flush once before Frame 1 draws.
     app.pending.store(true, Ordering::SeqCst);
     {
-        let mut ui =
-            iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
         ui.simulate([redraw(), redraw()]);
         let engine_msgs = ui
             .into_messages()
@@ -3410,8 +3399,7 @@ fn initial_window_show_runs_once_with_theme_canvas_color() {
 
 #[test]
 fn annotation_dirty_leave_prompt_save_reopen_and_raster_export_respect_eye_toggle() {
-    let root =
-        std::env::temp_dir().join(format!("folio-app-ann-stage3-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("folio-app-ann-stage3-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let pdf_path = root.join("annotated.pdf");
@@ -3849,8 +3837,7 @@ fn tab_drag_tear_off_and_drag_back_cancel_animate_remaining_tab_width() {
 
 #[test]
 fn multi_file_drop_opens_first_active_and_rest_in_background_without_flicker() {
-    let root =
-        std::env::temp_dir().join(format!("folio-multidrop-test-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("folio-multidrop-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let doc_a = root.join("one.pdf");
@@ -3897,8 +3884,7 @@ fn multi_file_drop_opens_first_active_and_rest_in_background_without_flicker() {
 
 #[test]
 fn open_in_tabs_toggle_controls_external_open_tab_vs_separate_window() {
-    let root =
-        std::env::temp_dir().join(format!("folio-open-tabs-pref-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("folio-open-tabs-pref-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let doc_a = root.join("a.pdf");
@@ -3969,8 +3955,7 @@ fn tab_drag_reorders_tabs_inside_bar_and_preserves_active_tab() {
     assert!(app.tab_entries()[1].slide_x > 1.0);
     let _ = app.update(Message::TabDragRelease);
 
-    let settled =
-        Instant::now() + crate::motion::duration::TAB_REORDER + Duration::from_millis(20);
+    let settled = Instant::now() + crate::motion::duration::TAB_REORDER + Duration::from_millis(20);
     let _ = app.update(Message::Animate(settled));
     assert!(app.tab_entries().iter().all(|e| e.slide_x.abs() < 0.01));
 

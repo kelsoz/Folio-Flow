@@ -1,6 +1,5 @@
 //! Application state and the message loop.
 
-
 mod document;
 mod events;
 mod file_dialog;
@@ -15,10 +14,10 @@ mod tests;
 mod types;
 mod update;
 
+pub(crate) use types::{EditAnimation, EditKind, Opening, PageEditAnimation};
 pub use types::{
     Find, LeaveChoice, Message, Once, Options, Toast, Tone, ToolbarControl, ViewMode, WindowAction,
 };
-pub(crate) use types::{EditAnimation, EditKind, Opening, PageEditAnimation};
 use types::{LeaveAction, PendingEdit, PendingJob, UndoEntry};
 
 use std::path::PathBuf;
@@ -889,7 +888,6 @@ impl App {
         trace::mark("first view");
         ui::view(self)
     }
-
 }
 
 fn resolve_palette(
@@ -1228,4 +1226,3 @@ pub fn run(options: Options) -> iced::Result {
         })
         .run()
 }
-

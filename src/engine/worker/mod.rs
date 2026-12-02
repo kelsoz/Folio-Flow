@@ -771,5 +771,4 @@ impl<'p> Session<'_, 'p> {
     fn size(&self, page: u32) -> Option<PageSize> {
         self.info.pages.get(page as usize).copied()
     }
-
 }

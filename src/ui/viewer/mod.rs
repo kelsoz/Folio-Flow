@@ -12,9 +12,9 @@ mod layout;
 pub(crate) mod tests;
 mod widget;
 
-pub use widget::{AnnotationOverlay, Interaction, view_with_annotations};
 #[cfg(test)]
 pub use widget::view;
+pub use widget::{AnnotationOverlay, Interaction, view_with_annotations};
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -381,5 +381,4 @@ impl Viewer {
         self.refit();
         self.go_to_page(page);
     }
-
 }

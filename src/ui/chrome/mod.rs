@@ -136,7 +136,6 @@ pub(crate) fn macos_title_left(app: &App, width: f32) -> f32 {
     macos::title_left(app, width)
 }
 
-
 fn capsule<'a>(
     content: impl Into<Element<'a, Message>>,
     width: impl Into<Length>,
@@ -160,5 +159,3 @@ fn capsule<'a>(
 fn drag_space(width: impl Into<Length>, height: f32) -> Element<'static, Message> {
     drag_area(space().width(width).height(height))
 }
-
-

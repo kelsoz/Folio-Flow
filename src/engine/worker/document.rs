@@ -216,7 +216,11 @@ impl<'p> Session<'_, 'p> {
         }
     }
 
-    pub(super) fn rebuild(&self, sources: &[u32], rotations: &[(u32, u8)]) -> Result<PdfDocument<'p>, String> {
+    pub(super) fn rebuild(
+        &self,
+        sources: &[u32],
+        rotations: &[(u32, u8)],
+    ) -> Result<PdfDocument<'p>, String> {
         let baseline = if let Some(source) = &self.source_baseline {
             self.pdfium
                 .load_pdf_from_byte_vec(source.save_to_bytes().map_err(|e| e.to_string())?, None)
@@ -461,7 +465,6 @@ impl<'p> Session<'_, 'p> {
             });
         }
     }
-
 }
 
 fn rotate(original: PdfPageRenderRotation, quarter_turns: u8) -> PdfPageRenderRotation {
@@ -605,4 +608,3 @@ pub(super) fn atomic_write(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     result
 }
-

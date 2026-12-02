@@ -17,12 +17,13 @@ pub(super) fn drag_area<'a>(content: impl Into<Element<'a, Message>>) -> Element
 /// Captures unhandled left-button clicks over a toolbar control (such as a disabled
 /// button or disabled page input) so rapid clicks or double-clicks never fall through
 /// to the enclosing [`WindowDragArea`] and trigger window maximize or drag.
-pub(super) fn block_window_drag<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+pub(super) fn block_window_drag<'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
     Element::new(ControlGuard {
         content: content.into(),
     })
 }
-
 
 struct WindowDragArea<'a> {
     content: Element<'a, Message>,
@@ -335,4 +336,3 @@ impl Widget<Message, iced::Theme, iced::Renderer> for ControlGuard<'_> {
         )
     }
 }
-

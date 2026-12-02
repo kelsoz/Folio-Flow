@@ -1,8 +1,8 @@
-use std::io::Write;
 use super::document::{atomic_write, create_temporary, same_file, temporary_path};
 use super::extract::ViewMap;
 use super::*;
 use crate::engine::text::Rect;
+use std::io::Write;
 
 #[test]
 fn temporary_creation_retries_without_deleting_a_collision() {

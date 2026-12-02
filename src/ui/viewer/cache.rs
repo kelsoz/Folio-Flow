@@ -20,7 +20,13 @@ use super::{
 };
 
 impl Viewer {
-    pub(super) fn tile_range(&self, page: u32, scale: f32, top: f64, bottom: f64) -> (Range<u16>, Range<u16>) {
+    pub(super) fn tile_range(
+        &self,
+        page: u32,
+        scale: f32,
+        top: f64,
+        bottom: f64,
+    ) -> (Range<u16>, Range<u16>) {
         // Intersect the viewport with the page in the page's own pixels at
         // `scale`, which may differ from the current scale for stale tiles.
         let ratio = (scale / self.device_scale()) as f64;

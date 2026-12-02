@@ -9,8 +9,11 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Renderer as _};
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, mouse};
-use iced::widget::container;
-use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
+use iced::widget::{container, space, stack, text};
+use iced::{
+    Border, Center, Color, Element, Event, Fill, Font, Length, Padding, Point, Rectangle, Size,
+    Vector, border,
+};
 
 use crate::app::Message;
 use crate::ui::theme::{self, Palette};
@@ -40,6 +43,127 @@ impl SurfaceKind {
             Self::MacOsSidebar => theme::macos_sidebar_panel(palette),
             Self::TabBar => theme::tab_bar(palette),
         }
+    }
+}
+
+/// Estimates whether a single-line title overflows `max_width` pixels.
+pub(crate) fn text_overflows(label: &str, max_width: f32, font_size: f32) -> bool {
+    if max_width <= 0.0 {
+        return !label.is_empty();
+    }
+    let mut width = 0.0_f32;
+    for ch in label.chars() {
+        width += if ch.is_ascii() {
+            if matches!(
+                ch,
+                'i' | 'l' | 'I' | '.' | ',' | ':' | ';' | '!' | '|' | ' '
+            ) {
+                font_size * 0.32
+            } else if matches!(ch, 'm' | 'w' | 'M' | 'W') {
+                font_size * 0.78
+            } else if ch.is_ascii_uppercase() {
+                font_size * 0.64
+            } else {
+                font_size * 0.56
+            }
+        } else {
+            font_size * 1.02
+        };
+        if width > max_width {
+            return true;
+        }
+    }
+    false
+}
+
+/// Renders a single-line title with a Chrome-style right-edge fade mask when
+/// it exceeds `available_width`, shared by both single-document titles and
+/// multi-tab pills so overflow behavior stays 100% consistent everywhere.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fade_text<'a>(
+    label_text: String,
+    font: Font,
+    font_size: f32,
+    text_color: Color,
+    fade_bg: Color,
+    available_width: f32,
+    pad_x: f32,
+    center_when_fits: bool,
+    right_radius: border::Radius,
+) -> Element<'a, Message> {
+    let max_text_px = (available_width - pad_x * 2.0).max(0.0);
+    let overflows = text_overflows(&label_text, max_text_px, font_size);
+
+    let label = text(label_text)
+        .font(font)
+        .size(font_size)
+        .color(text_color)
+        .wrapping(text::Wrapping::None);
+
+    if overflows {
+        let text_box = container(label)
+            .width(Fill)
+            .height(Fill)
+            .align_x(iced::Left)
+            .align_y(Center)
+            .padding(Padding {
+                top: 0.0,
+                right: (pad_x * 0.45).max(4.0),
+                bottom: 0.0,
+                left: pad_x,
+            })
+            .clip(true);
+
+        let fade_radius = border::Radius {
+            top_left: 0.0,
+            top_right: right_radius.top_right,
+            bottom_right: right_radius.bottom_right,
+            bottom_left: 0.0,
+        };
+        let fade_width = (max_text_px * 0.30).clamp(16.0, 24.0) + 6.0;
+        let fade_bar =
+            container(space().width(Length::Fixed(fade_width)).height(Fill)).style(move |_| {
+                let grad = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
+                    .add_stop(0.0, Color { a: 0.0, ..fade_bg })
+                    .add_stop(0.72, fade_bg)
+                    .add_stop(1.0, fade_bg);
+                container::Style {
+                    background: Some(iced::Background::Gradient(grad.into())),
+                    border: Border {
+                        radius: fade_radius,
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }
+            });
+        let fade_overlay = container(fade_bar)
+            .width(Fill)
+            .height(Fill)
+            .align_x(iced::Right)
+            .align_y(Center);
+
+        stack![text_box, fade_overlay]
+            .width(Fill)
+            .height(Fill)
+            .into()
+    } else {
+        container(label)
+            .width(Fill)
+            .height(Fill)
+            .align_x(if center_when_fits {
+                iced::alignment::Horizontal::Center
+            } else {
+                iced::alignment::Horizontal::Left
+            })
+            .align_y(Center)
+            .padding(Padding {
+                top: 0.0,
+                right: pad_x,
+                bottom: 0.0,
+                left: pad_x,
+            })
+            .clip(true)
+            .into()
     }
 }
 

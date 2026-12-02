@@ -53,51 +53,63 @@ pub(super) fn file_capsule_for(
     let doc = app.viewer.document();
     let editable = doc.is_some() && app.opening.is_none() && !app.document_busy();
 
+    let trailing = if show_undo_redo {
+        WIN_LEFT_UNDO_REDO
+    } else {
+        0.0
+    };
+    let zone_width = (capsule_width - WIN_LEFT_LEADING - trailing).max(48.0);
+
     let middle: Element<'_, Message> = if app.tab_entries().len() > 1 {
-        let trailing = if show_undo_redo {
-            WIN_LEFT_UNDO_REDO
-        } else {
-            0.0
-        };
-        let zone_width = (capsule_width - WIN_LEFT_LEADING - trailing).max(48.0);
         block_window_drag(crate::ui::tabs::windows_inline_strip(
             app,
             zone_width,
             theme::CONTROL,
         ))
     } else {
-        let title: Element<'_, Message> = match (doc, app.opening_path()) {
-            (_, Some(path)) => {
-                text(lang.opening_file(&path.file_name().unwrap_or_default().to_string_lossy()))
-                    .size(theme::TEXT)
-                    .color(palette.muted)
-                    .wrapping(text::Wrapping::None)
-                    .into()
-            }
-            (Some(doc), None) => text(format!(
-                "{}{}",
-                if app.is_dirty() { "● " } else { "" },
-                doc.path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| doc.title.clone()),
-            ))
-            .size(theme::TEXT)
-            .font(crate::ui::strong())
-            .color(palette.text)
-            .wrapping(text::Wrapping::None)
-            .into(),
-            (None, None) => text(lang.pick("打开 PDF 或图片", "Open PDF or image"))
-                .size(theme::TEXT)
-                .font(crate::ui::strong())
-                .color(palette.muted)
-                .into(),
+        let (title_text, title_font, title_color) = match (doc, app.opening_path()) {
+            (_, Some(path)) => (
+                lang.opening_file(&path.file_name().unwrap_or_default().to_string_lossy()),
+                crate::ui::font(),
+                palette.muted,
+            ),
+            (Some(doc), None) => (
+                format!(
+                    "{}{}",
+                    if app.is_dirty() { "● " } else { "" },
+                    doc.path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| doc.title.clone()),
+                ),
+                crate::ui::strong(),
+                palette.text,
+            ),
+            (None, None) => (
+                lang.pick("打开 PDF 或图片", "Open PDF or image")
+                    .to_string(),
+                crate::ui::strong(),
+                palette.muted,
+            ),
         };
-        container(title)
-            .width(Fill)
-            .padding([0.0, 4.0])
-            .clip(true)
-            .into()
+        let fade_bg = Color {
+            a: 1.0,
+            ..palette.toolbar
+        };
+        container(crate::ui::surface::fade_text(
+            title_text,
+            title_font,
+            theme::TEXT,
+            title_color,
+            fade_bg,
+            zone_width,
+            4.0,
+            false,
+            iced::border::Radius::default(),
+        ))
+        .width(Fill)
+        .height(theme::CONTROL)
+        .into()
     };
 
     let mut content = row![

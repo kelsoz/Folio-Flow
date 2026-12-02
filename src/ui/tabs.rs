@@ -953,40 +953,6 @@ fn detach_ghost_layer<'a>(
     )
 }
 
-/// Estimates the logical advance width of a single Unicode scalar value at
-/// `font_size`, tuned for PingFang / Segoe UI mixed CJK & Latin filenames.
-fn char_advance_px(ch: char, font_size: f32) -> f32 {
-    if is_wide_cjk(ch) {
-        font_size * 1.02
-    } else if ch.is_ascii_whitespace()
-        || matches!(
-            ch,
-            '.' | ',' | ':' | ';' | '!' | '|' | 'i' | 'l' | 'I' | '1'
-        )
-    {
-        font_size * 0.36
-    } else if ch.is_ascii_uppercase() || matches!(ch, 'm' | 'w' | 'M' | 'W' | '@' | '%') {
-        font_size * 0.72
-    } else {
-        font_size * 0.56
-    }
-}
-
-fn is_wide_cjk(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x1100..=0x115F
-            | 0x2E80..=0x303E
-            | 0x3040..=0xA4CF
-            | 0xAC00..=0xD7A3
-            | 0xF900..=0xFAFF
-            | 0xFE10..=0xFE6F
-            | 0xFF00..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x20000..=0x2FFFD
-    )
-}
-
 /// Renders a tab pill surface with Chrome-style right-edge fade-out (~1–2 chars
 /// wide) when the title overflows, avoiding `"..."` ellipsis overhead.
 fn tab_label_surface<'a>(
@@ -998,76 +964,18 @@ fn tab_label_surface<'a>(
     fade_bg: Color,
 ) -> Element<'a, Message> {
     let visible = slot_width >= min_visible_width;
-    let max_text_px = (slot_width - pad_x * 2.0).max(0.0);
-    let overflows = visible && tab_title_overflows(&full_label, max_text_px, TAB_FONT_SIZE);
     let display_label = if visible { full_label } else { String::new() };
-
-    let label = text(display_label)
-        .size(TAB_FONT_SIZE)
-        .color(item_style.text_color)
-        .wrapping(text::Wrapping::None);
-
-    let inner: Element<'a, Message> = if overflows {
-        let text_box = container(label)
-            .width(Fill)
-            .height(Fill)
-            .align_x(iced::Left)
-            .align_y(Center)
-            .padding(Padding {
-                top: 0.0,
-                right: (pad_x * 0.45).max(4.0),
-                bottom: 0.0,
-                left: pad_x,
-            })
-            .clip(true);
-
-        let fade_radius = border::Radius {
-            top_left: 0.0,
-            top_right: item_style.border.radius.top_right,
-            bottom_right: item_style.border.radius.bottom_right,
-            bottom_left: 0.0,
-        };
-        let fade_width = (max_text_px * 0.30).clamp(16.0, 22.0) + 6.0;
-        let fade_bar =
-            container(space().width(Length::Fixed(fade_width)).height(Fill)).style(move |_| {
-                let grad = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
-                    .add_stop(0.0, Color { a: 0.0, ..fade_bg })
-                    .add_stop(0.72, fade_bg)
-                    .add_stop(1.0, fade_bg);
-                container::Style {
-                    background: Some(iced::Background::Gradient(grad.into())),
-                    border: Border {
-                        radius: fade_radius,
-                        ..Border::default()
-                    },
-                    ..container::Style::default()
-                }
-            });
-        let fade_overlay = container(fade_bar)
-            .width(Fill)
-            .height(Fill)
-            .align_x(iced::Right)
-            .align_y(Center);
-
-        stack![text_box, fade_overlay]
-            .width(Fill)
-            .height(Fill)
-            .into()
-    } else {
-        container(label)
-            .width(Fill)
-            .height(Fill)
-            .align_x(Center)
-            .align_y(Center)
-            .padding(Padding {
-                top: 0.0,
-                right: pad_x,
-                bottom: 0.0,
-                left: pad_x,
-            })
-            .clip(true)
-            .into()
-    };
+    let inner = crate::ui::surface::fade_text(
+        display_label,
+        crate::ui::font(),
+        TAB_FONT_SIZE,
+        item_style.text_color,
+        fade_bg,
+        slot_width,
+        pad_x,
+        true,
+        item_style.border.radius,
+    );
 
     container(inner)
         .width(Fill)
@@ -1086,8 +994,7 @@ fn tab_label_surface<'a>(
 /// Returns `true` when `title`'s estimated logical width at `font_size`
 /// exceeds `max_px` (triggering the Chrome-style right-edge fade-out).
 pub fn tab_title_overflows(title: &str, max_px: f32, font_size: f32) -> bool {
-    let total: f32 = title.chars().map(|ch| char_advance_px(ch, font_size)).sum();
-    total > max_px
+    crate::ui::surface::text_overflows(title, max_px, font_size)
 }
 
 #[cfg(test)]

@@ -82,18 +82,6 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
     } else {
         theme::MAC_SIDEBAR_GAP
     };
-    let title_block = container(document_header(app))
-        .width(Fill)
-        .height(capsule_height)
-        .padding(Padding {
-            top: 0.0,
-            right: 12.0,
-            bottom: 0.0,
-            left: title_left_pad,
-        })
-        .align_y(Center)
-        .clip(true);
-
     let ideal_read_width = read_tools_content_width(app, false, false) + MAC_CAPSULE_PADDING * 2.0;
     let max_read_width = (width
         - edge
@@ -104,6 +92,30 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
         - edge
         - 24.0)
         .max(120.0);
+    let actual_read_width = ideal_read_width.min(max_read_width);
+    let title_available_width = (width
+        - edge
+        - left_width
+        - title_left_pad
+        - 12.0
+        - 8.0
+        - actual_read_width
+        - CAPSULE_GAP
+        - MAC_ACTION_WIDTH
+        - edge)
+        .max(80.0);
+
+    let title_block = container(document_header(app, title_available_width))
+        .width(Fill)
+        .height(capsule_height)
+        .padding(Padding {
+            top: 0.0,
+            right: 12.0,
+            bottom: 0.0,
+            left: title_left_pad,
+        })
+        .align_y(Center)
+        .clip(true);
 
     let read_capsule: Element<'_, Message> = if ideal_read_width <= max_read_width {
         capsule(
@@ -196,7 +208,7 @@ fn header_icon_button<'a>(
     .into()
 }
 
-fn document_header(app: &App) -> Element<'_, Message> {
+fn document_header(app: &App, available_width: f32) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
     let doc = app.viewer.document();
@@ -241,16 +253,27 @@ fn document_header(app: &App) -> Element<'_, Message> {
         }
     };
 
+    let title_color = if doc.is_some() {
+        palette.text
+    } else {
+        palette.muted
+    };
+    let title_line = container(crate::ui::surface::fade_text(
+        title_text,
+        crate::ui::strong(),
+        theme::TEXT,
+        title_color,
+        palette.canvas,
+        available_width,
+        0.0,
+        false,
+        iced::border::Radius::default(),
+    ))
+    .width(Fill)
+    .height(18.0);
+
     let labels = column![
-        text(title_text)
-            .size(theme::TEXT)
-            .font(crate::ui::strong())
-            .color(if doc.is_some() {
-                palette.text
-            } else {
-                palette.muted
-            })
-            .wrapping(text::Wrapping::None),
+        title_line,
         text(subtitle_text)
             .size(11)
             .color(palette.muted)

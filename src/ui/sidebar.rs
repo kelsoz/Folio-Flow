@@ -1228,6 +1228,9 @@ impl canvas::Program<Message> for Canvas<'_> {
                         animating: moving,
                     }));
                 }
+                if moving {
+                    return Some(Action::request_redraw());
+                }
             }
             iced::Event::Mouse(mouse::Event::ButtonPressed(button)) => {
                 if *button != mouse::Button::Left {

@@ -72,6 +72,34 @@ pub mod spring {
     pub const PANEL: Spec = DEFAULT;
     /// Thumbnail/organizer 2D slide reorder springs.
     pub const SLIDE: Spec = DEFAULT;
+
+    /// Crisp tactile button press-down spring (immediate resistance, zero mush).
+    pub const TACTILE_PRESS: Spec = Spec {
+        stiffness: 720.0,
+        damping: 42.0,
+        epsilon: 0.001,
+    };
+
+    /// Snappy Q-bounce button release spring (~4% overshoot then crisp settle).
+    pub const TACTILE_RELEASE: Spec = Spec {
+        stiffness: 480.0,
+        damping: 22.0,
+        epsilon: 0.001,
+    };
+
+    /// Fluid sliding pill indicator spring (subtle ~5% organic overshoot).
+    pub const SLIDING_PILL: Spec = Spec {
+        stiffness: 440.0,
+        damping: 26.0,
+        epsilon: 0.001,
+    };
+
+    /// Bouncy spring entrance for floating menus, popovers, annotation rail & toasts.
+    pub const POPOVER: Spec = Spec {
+        stiffness: 400.0,
+        damping: 25.0,
+        epsilon: 0.001,
+    };
 }
 
 #[derive(Debug)]
@@ -147,6 +175,12 @@ impl Spring {
 
     pub fn retarget(&mut self, target: f32) {
         self.target = target;
+    }
+
+    pub fn set_spec(&mut self, spec: spring::Spec) {
+        self.stiffness = spec.stiffness;
+        self.damping = spec.damping;
+        self.epsilon = spec.epsilon;
     }
 
     fn epsilon(&self) -> f32 {

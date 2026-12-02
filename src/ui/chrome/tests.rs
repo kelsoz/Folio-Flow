@@ -353,7 +353,7 @@ fn zoom_slider_drag_emits_continuous_values() {
         .step(0.01_f32)
         .width(SLIDER_WIDTH)
         .height(24)
-        .style(|_: &iced::Theme, _| slider_style(Palette::DARK))
+        .style(|_: &iced::Theme, status| slider_style(Palette::DARK, status))
         .into();
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),

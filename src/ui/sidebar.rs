@@ -492,7 +492,7 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
             palette.muted
         };
 
-        button(
+        let btn = button(
             container(text(label).size(theme::TEXT_SMALL).color(color))
                 .width(Fill)
                 .height(Fill)
@@ -504,28 +504,38 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
         .height(tab_height)
         .on_press(Message::ShowTab(tab))
         .style(move |_, status| {
-            let mut style = theme::ghost_button(palette, status, active);
+            let mut style = theme::ghost_button(palette, status, false);
+            if active {
+                style.background = None;
+            }
             style.border = border::rounded(palette.radii().tab);
             style
-        })
+        });
+        crate::ui::tactile::press_bounce(btn)
     };
 
-    let tabs = container(
-        row![
-            tab(Tab::Pages, lang.pick("页面", "Pages")),
-            tab(Tab::Outline, lang.pick("书签", "Bookmarks"))
-        ]
-        .width(Fill)
-        .height(Fill),
-    )
-    .width(group_width)
-    .height(TAB_GROUP_HEIGHT)
-    .padding(TAB_INSET)
-    .style(move |_| container::Style {
-        background: Some(palette.raised.into()),
-        border: border::rounded(palette.radii().tab_group),
-        ..container::Style::default()
+    let active_tab = Some(match state.tab {
+        Tab::Pages => 0,
+        Tab::Outline => 1,
     });
+    let tabs = container(crate::ui::tactile::sliding_segment(
+        active_tab,
+        crate::ui::tactile::PillStyle {
+            track_background: Some(palette.raised.into()),
+            track_border: border::rounded(palette.radii().tab_group),
+            pill_background: palette.accent.into(),
+            pill_border: border::rounded(palette.radii().tab),
+            pill_shadow: iced::Shadow::default(),
+            padding: Padding::from(TAB_INSET),
+            spacing: 0.0,
+        },
+        vec![
+            tab(Tab::Pages, lang.pick("页面", "Pages")),
+            tab(Tab::Outline, lang.pick("书签", "Bookmarks")),
+        ],
+    ))
+    .width(group_width)
+    .height(TAB_GROUP_HEIGHT);
 
     let footer = footer_bar(app);
 
@@ -588,12 +598,14 @@ fn footer_bar(app: &App) -> Element<'_, Message> {
             } else {
                 palette.faint
             };
-            let btn = button(container(icon.view(size, color)).center(28.0))
-                .width(28.0)
-                .height(28.0)
-                .padding(0)
-                .on_press_maybe(msg)
-                .style(move |_, status| theme::ghost_button(palette, status, false));
+            let btn = crate::ui::tactile::press_bounce(
+                button(container(icon.view(size, color)).center(28.0))
+                    .width(28.0)
+                    .height(28.0)
+                    .padding(0)
+                    .on_press_maybe(msg)
+                    .style(move |_, status| theme::ghost_button(palette, status, false)),
+            );
             tooltip(btn, crate::ui::hint(palette, tip), tooltip::Position::Top)
                 .gap(6)
                 .delay(Duration::from_millis(400))

@@ -10,6 +10,7 @@ pub mod organizer;
 pub mod sidebar;
 pub mod surface;
 pub mod tabs;
+pub mod tactile;
 pub mod theme;
 pub mod transition;
 pub mod viewer;
@@ -376,15 +377,18 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         layers =
             layers.push(mouse_area(space().width(Fill).height(Fill)).on_press(Message::Escape));
         layers = layers.push(
-            container(more_menu(app, (size.width - menu_left - edge).max(220.0)))
-                .width(Fill)
-                .height(Fill)
-                .align_x(iced::Left)
-                .padding(Padding {
-                    left: menu_left,
-                    top: top_layout.primary_bottom + 8.0,
-                    ..Padding::ZERO
-                }),
+            container(tactile::pop_in(
+                Vector::new(0.0, -8.0),
+                more_menu(app, (size.width - menu_left - edge).max(220.0)),
+            ))
+            .width(Fill)
+            .height(Fill)
+            .align_x(iced::Left)
+            .padding(Padding {
+                left: menu_left,
+                top: top_layout.primary_bottom + 8.0,
+                ..Padding::ZERO
+            }),
         );
     }
 
@@ -409,12 +413,15 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         && let Some(toast) = &app.toast
     {
         layers = layers.push(
-            container(toast_view(palette, toast))
-                .width(Fill)
-                .height(Fill)
-                .align_x(Center)
-                .align_bottom(Fill)
-                .padding(theme::edge(size.width)),
+            container(tactile::pop_in(
+                Vector::new(0.0, 14.0),
+                toast_view(palette, toast),
+            ))
+            .width(Fill)
+            .height(Fill)
+            .align_x(Center)
+            .align_bottom(Fill)
+            .padding(theme::edge(size.width)),
         );
     }
 
@@ -691,12 +698,12 @@ fn navigation_tool<'a>(
         }
     };
 
-    let btn: Element<'a, Message> =
+    let btn: Element<'a, Message> = tactile::press_bounce(
         button(container(icon.view(16.0, color)).center(theme::CONTROL))
             .padding(0)
             .on_press_maybe(message)
-            .style(move |_, status| theme::ghost_button_motion(palette, status, false, hover))
-            .into();
+            .style(move |_, status| theme::ghost_button_motion(palette, status, false, hover)),
+    );
 
     let content: Element<'a, Message> = if enabled {
         mouse_area(btn)

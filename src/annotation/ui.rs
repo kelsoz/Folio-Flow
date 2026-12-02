@@ -243,9 +243,10 @@ fn tool_rail<'a>(app: &'a App) -> Element<'a, Message> {
             .padding([RAIL_PAD_Y, RAIL_PAD_X])
             .align_x(Center);
 
-    mouse_area(capsule)
-        .on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured))
-        .into()
+    let rail =
+        mouse_area(capsule).on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured));
+
+    crate::ui::tactile::pop_in(iced::Vector::new(16.0, 0.0), rail)
 }
 
 fn rail_tool_button<'a>(
@@ -280,10 +281,12 @@ fn rail_tool_button<'a>(
         )
     };
 
-    let btn = button(container(descriptor.icon.view(16.0, icon_color)).center(TOOL_BUTTON_SIZE))
-        .padding(0)
-        .on_press_maybe(message)
-        .style(move |_, status| theme::ghost_button(palette, status, active));
+    let btn = crate::ui::tactile::press_bounce(
+        button(container(descriptor.icon.view(16.0, icon_color)).center(TOOL_BUTTON_SIZE))
+            .padding(0)
+            .on_press_maybe(message)
+            .style(move |_, status| theme::ghost_button(palette, status, active)),
+    );
 
     tooltip(
         btn,
@@ -317,10 +320,12 @@ fn visibility_button<'a>(app: &'a App) -> Element<'a, Message> {
         )
     };
 
-    let btn = button(container(icon.view(16.0, icon_color)).center(TOOL_BUTTON_SIZE))
-        .padding(0)
-        .on_press(Message::Annotation(AnnotationMessage::ToggleVisible))
-        .style(move |_, status| theme::ghost_button(palette, status, false));
+    let btn = crate::ui::tactile::press_bounce(
+        button(container(icon.view(16.0, icon_color)).center(TOOL_BUTTON_SIZE))
+            .padding(0)
+            .on_press(Message::Annotation(AnnotationMessage::ToggleVisible))
+            .style(move |_, status| theme::ghost_button(palette, status, false)),
+    );
 
     tooltip(
         btn,
@@ -514,9 +519,10 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
         .width(POPOVER_WIDTH)
         .padding([12, 14]);
 
-    mouse_area(card)
-        .on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured))
-        .into()
+    let popover =
+        mouse_area(card).on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured));
+
+    crate::ui::tactile::pop_in(iced::Vector::new(10.0, 0.0), popover)
 }
 
 fn property_slider<'a>(

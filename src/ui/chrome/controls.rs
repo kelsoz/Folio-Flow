@@ -198,32 +198,50 @@ pub(super) fn read_tools_at(
         return tools.width(Length::Shrink).into();
     }
 
-    tools = tools
-        .push(tool(
-            app,
-            ToolbarControl::Reader,
-            Icon::Document,
-            lang.pick("单页", "Single page"),
-            Some(Message::SetReadingLayout(false)),
-            mode == ViewMode::Reader && !app.viewer.is_double_page(),
-        ))
-        .push(tool(
-            app,
-            ToolbarControl::DoublePage,
-            Icon::DoublePage,
-            lang.pick("双页", "Two-page"),
-            Some(Message::SetReadingLayout(true)),
-            mode == ViewMode::Reader && app.viewer.is_double_page(),
-        ))
-        .push(tool(
-            app,
-            ToolbarControl::Organizer,
-            Icon::Organizer,
-            lang.pick("页面编排", "Page organizer"),
-            Some(Message::SetView(ViewMode::Organizer)),
-            mode == ViewMode::Organizer,
-        ))
-        .push(divider(palette));
+    let view_index = Some(match mode {
+        ViewMode::Reader if !app.viewer.is_double_page() => 0,
+        ViewMode::Reader => 1,
+        ViewMode::Organizer => 2,
+    });
+    let view_segment = crate::ui::tactile::sliding_segment(
+        view_index,
+        crate::ui::tactile::PillStyle {
+            track_background: None,
+            track_border: iced::Border::default(),
+            pill_background: palette.accent.into(),
+            pill_border: iced::border::rounded(palette.radii().control),
+            pill_shadow: iced::Shadow::default(),
+            padding: iced::Padding::ZERO,
+            spacing: TOOL_GAP,
+        },
+        vec![
+            segment_tool(
+                app,
+                ToolbarControl::Reader,
+                Icon::Document,
+                lang.pick("单页", "Single page"),
+                Some(Message::SetReadingLayout(false)),
+                mode == ViewMode::Reader && !app.viewer.is_double_page(),
+            ),
+            segment_tool(
+                app,
+                ToolbarControl::DoublePage,
+                Icon::DoublePage,
+                lang.pick("双页", "Two-page"),
+                Some(Message::SetReadingLayout(true)),
+                mode == ViewMode::Reader && app.viewer.is_double_page(),
+            ),
+            segment_tool(
+                app,
+                ToolbarControl::Organizer,
+                Icon::Organizer,
+                lang.pick("页面编排", "Page organizer"),
+                Some(Message::SetView(ViewMode::Organizer)),
+                mode == ViewMode::Organizer,
+            ),
+        ],
+    );
+    tools = tools.push(view_segment).push(divider(palette));
 
     let show_slider = matches!(level, CenterLevel::Full | CenterLevel::NoFit);
     match mode {
@@ -236,7 +254,7 @@ pub(super) fn read_tools_at(
                     .default(1.0_f32)
                     .width(SLIDER_WIDTH)
                     .height(24)
-                    .style(move |_, _| slider_style(palette));
+                    .style(move |_, status| slider_style(palette, status));
 
                 tools = tools.push(labeled_slider(
                     app,
@@ -289,7 +307,7 @@ pub(super) fn read_tools_at(
                 .step(10.0_f32)
                 .width(SLIDER_WIDTH)
                 .height(24)
-                .style(move |_, _| slider_style(palette));
+                .style(move |_, status| slider_style(palette, status));
 
                 tools = tools.push(labeled_slider(
                     app,
@@ -555,12 +573,12 @@ pub(super) fn icon_tool<'a>(
     let palette = app.palette;
     let hover = app.toolbar_hover(control);
 
-    let button: Element<'a, Message> = block_window_drag(
+    let button: Element<'a, Message> = block_window_drag(crate::ui::tactile::press_bounce(
         button(container(icon.view(16.0, color)).center(theme::CONTROL))
             .padding(0)
             .on_press_maybe(message)
             .style(move |_, status| theme::ghost_button_motion(palette, status, active, hover)),
-    );
+    ));
 
     tooltip(
         hover_area(button, control),
@@ -586,6 +604,24 @@ pub(super) fn tool<'a>(
         _ => app.palette.muted,
     };
     icon_tool(app, control, icon, label, color, message, active)
+}
+
+/// Variant of [`tool`] rendered inside a [`crate::ui::tactile::sliding_segment`]
+/// where the sliding pill behind the row draws the active fill.
+fn segment_tool<'a>(
+    app: &'a App,
+    control: ToolbarControl,
+    icon: Icon,
+    label: &'a str,
+    message: Option<Message>,
+    active: bool,
+) -> Element<'a, Message> {
+    let color = match (&message, active) {
+        (None, _) => app.palette.faint,
+        (_, true) => app.palette.on_accent,
+        _ => app.palette.muted,
+    };
+    icon_tool(app, control, icon, label, color, message, false)
 }
 
 pub(super) fn window_controls(app: &App) -> Element<'_, Message> {
@@ -698,7 +734,12 @@ pub(super) fn labeled_slider<'a>(
     hover_area(group, control)
 }
 
-pub(super) fn slider_style(palette: Palette) -> slider::Style {
+pub(super) fn slider_style(palette: Palette, status: slider::Status) -> slider::Style {
+    let radius = match status {
+        slider::Status::Active => theme::SLIDER_HANDLE_RADIUS,
+        slider::Status::Hovered => theme::SLIDER_HANDLE_RADIUS * 1.14,
+        slider::Status::Dragged => theme::SLIDER_HANDLE_RADIUS * 1.26,
+    };
     slider::Style {
         rail: slider::Rail {
             backgrounds: (
@@ -713,12 +754,21 @@ pub(super) fn slider_style(palette: Palette) -> slider::Style {
             border: iced::border::rounded(1.5),
         },
         handle: slider::Handle {
-            shape: slider::HandleShape::Circle {
-                radius: theme::SLIDER_HANDLE_RADIUS,
-            },
+            shape: slider::HandleShape::Circle { radius },
             background: palette.accent.into(),
-            border_width: 0.0,
-            border_color: Color::TRANSPARENT,
+            border_width: if status == slider::Status::Dragged {
+                1.5
+            } else {
+                0.0
+            },
+            border_color: if status == slider::Status::Dragged {
+                Color {
+                    a: 0.35,
+                    ..palette.on_accent
+                }
+            } else {
+                Color::TRANSPARENT
+            },
         },
     }
 }

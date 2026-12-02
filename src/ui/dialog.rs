@@ -127,8 +127,8 @@ fn choice<'a>(
     enabled: bool,
     message: Message,
     palette: theme::Palette,
-) -> Element<'a, Message> {
-    button(
+) -> (bool, Element<'a, Message>) {
+    let btn = button(
         text(name)
             .size(12)
             .line_height(1.6)
@@ -141,32 +141,41 @@ fn choice<'a>(
     .style(move |_, status| {
         let mut style = theme::ghost_button(palette, status, false);
         if active {
-            style.background = Some(palette.surface.into());
-            style.shadow = iced::Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.12),
-                offset: iced::Vector::new(0.0, 1.0),
-                blur_radius: 4.0,
-            };
+            style.background = None;
+            style.text_color = palette.text;
         }
         style
-    })
-    .into()
+    });
+    (active, super::tactile::press_bounce(btn))
 }
 
-fn segment<'a>(items: Vec<Element<'a, Message>>, palette: theme::Palette) -> Element<'a, Message> {
-    container(iced::widget::Row::with_children(items).spacing(3))
-        .padding(3)
-        .width(Fill)
-        .style(move |_| container::Style {
-            background: Some(palette.raised.into()),
-            border: iced::Border {
+fn segment<'a>(
+    items: Vec<(bool, Element<'a, Message>)>,
+    palette: theme::Palette,
+) -> Element<'a, Message> {
+    let active_index = items.iter().position(|(active, _)| *active);
+    let elements = items.into_iter().map(|(_, el)| el).collect();
+    super::tactile::sliding_segment_fill(
+        active_index,
+        super::tactile::PillStyle {
+            track_background: Some(palette.raised.into()),
+            track_border: iced::Border {
                 color: palette.border,
                 width: 1.0,
                 radius: palette.radii().segment.into(),
             },
-            ..Default::default()
-        })
-        .into()
+            pill_background: palette.surface.into(),
+            pill_border: iced::border::rounded(palette.radii().control),
+            pill_shadow: iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.12),
+                offset: iced::Vector::new(0.0, 1.0),
+                blur_radius: 4.0,
+            },
+            padding: iced::Padding::from(3.0),
+            spacing: 3.0,
+        },
+        elements,
+    )
 }
 
 fn title<'a>(value: &'a str, palette: theme::Palette) -> Element<'a, Message> {

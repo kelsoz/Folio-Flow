@@ -1,0 +1,385 @@
+//! The page view: continuous scrolling over a virtualised stack of pages.
+//!
+//! [`Viewer`] holds the state — layout, scroll position, zoom, the tile cache
+//! and the selection — and [`view`] returns a widget that paints it and
+//! reports raw [`Interaction`]s. Only pages intersecting the viewport are
+//! ever laid out, painted or rendered, so cost is independent of document
+//! length.
+
+mod cache;
+mod layout;
+#[cfg(test)]
+pub(crate) mod tests;
+mod widget;
+
+pub use widget::{AnnotationOverlay, Interaction, view_with_annotations};
+#[cfg(test)]
+pub use widget::view;
+
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+use iced::advanced::image;
+use iced::{Rectangle, Size};
+use lru::LruCache;
+
+use crate::engine::{Anchor, DocInfo, Granularity, Match, PageSize, PageText, TileKey};
+use crate::ui::frosted::BlurredThumbnail;
+use crate::ui::order::PageOrder;
+
+/// Space around the page stack, in logical pixels.
+const MARGIN: f32 = 20.0;
+/// Space between pages.
+const GAP: f32 = 14.0;
+/// Logical pixels per point at 100 %.
+const POINT: f32 = 96.0 / 72.0;
+
+pub const MIN_ZOOM: f32 = 0.1;
+pub const MAX_ZOOM: f32 = 8.0;
+
+pub const ZOOM_STEPS: [f32; 17] = [
+    0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0, 6.0, 8.0,
+];
+
+/// Rendered tiles are kept beyond the ones the view and its prefetch need,
+/// for scrolling back to without rendering them again: half as much again,
+/// within these bounds.
+const TILE_SPARE: std::ops::RangeInclusive<usize> = 8 * 1024 * 1024..=64 * 1024 * 1024;
+const TEXT_CACHE: usize = 48;
+/// Thumbnails kept beyond those the sidebar is showing: the ones standing in
+/// for pages in view, and a few the sidebar has just scrolled past.
+const THUMBNAIL_SPARE: usize = 12;
+const MAX_STALE_SCALES: usize = 4;
+
+const SCROLLBAR_WIDTH: f32 = 8.0;
+const SCROLLBAR_INSET: f32 = 3.0;
+const SCROLLBAR_MIN: f32 = 36.0;
+/// Distance from the viewer viewport's right edge to the right edge of a
+/// `Fit::Width` page (`MARGIN + SCROLLBAR_WIDTH / 2.0`), clearing the scrollbar.
+pub const FIT_WIDTH_RIGHT_INSET: f32 = MARGIN + SCROLLBAR_WIDTH * 0.5;
+/// Distance a mouse wheel notch scrolls.
+const WHEEL_LINE: f32 = 56.0;
+/// How far the cursor may stray between press and release for the two to
+/// count as a click.
+const CLICK_SLACK: f32 = 4.0;
+
+/// How close to the viewport's edges a search match may sit before the view
+/// moves to show it. The top allows for the find bar floating there.
+const REVEAL_TOP: f64 = 72.0;
+const REVEAL_EDGE: f64 = 32.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fit {
+    /// Zoom follows the window so the widest page fills it.
+    #[default]
+    Width,
+    /// Zoom follows the window so a whole page is visible.
+    Page,
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Selection {
+    anchor: Anchor,
+    focus: Anchor,
+    granularity: Granularity,
+}
+
+struct Tile {
+    handle: image::Handle,
+    bytes: usize,
+}
+
+#[derive(Clone)]
+pub(crate) struct PageSnapshot {
+    pub rect: Rectangle,
+    pub size: PageSize,
+    pub thumbnail: Option<image::Handle>,
+    pub tiles: Vec<(Rectangle, image::Handle)>,
+}
+
+// Critically damped response (Apple WWDC18 session 803); values tuned for wheel input.
+struct WheelMotion {
+    target: (f64, f64),
+    velocity: (f64, f64),
+    last: std::time::Instant,
+}
+
+/// Page navigation has a fixed wall-clock duration, independent of document distance.
+struct PageScroll {
+    from: (f64, f64),
+    to: (f64, f64),
+    page: u32,
+    progress: crate::motion::Tween,
+}
+
+pub struct Viewer {
+    doc: Option<Arc<DocInfo>>,
+    /// `offsets[i]` is the summed height in points of the pages before `i`.
+    offsets: Vec<f64>,
+    widest: f32,
+    double_page: bool,
+    presenting: bool,
+    cursor_hidden: bool,
+    reading_page: Option<u32>,
+    zoom: f32,
+    fit: Fit,
+    /// Content position at the viewport's top-left, in logical pixels.
+    scroll_x: f64,
+    scroll_y: f64,
+    wheel: Option<WheelMotion>,
+    page_scroll: Option<PageScroll>,
+    viewport: Size,
+    scale_factor: f32,
+    tiles: LruCache<TileKey, Tile>,
+    tile_bytes: usize,
+    /// Rendered scales kept stretched until tiles at the current scale arrive.
+    stale_scales: Vec<u32>,
+    /// Visible tiles at those scales that the cache budget must retain.
+    fallback_bytes: usize,
+    thumbnails: LruCache<u32, image::Handle>,
+    blurred_thumbnails: LruCache<u32, BlurredThumbnail>,
+    frosted_backdrop: bool,
+    texts: LruCache<u32, Arc<PageText>>,
+    selection: Option<Selection>,
+    /// Search matches, in document order.
+    matches: Vec<Match>,
+    /// The match the reader is on.
+    current: Option<usize>,
+    /// Where the search counts from: the first match at or after it becomes
+    /// the current one.
+    origin: Anchor,
+    /// Sign of the last vertical scroll, to prefetch in that direction.
+    heading: f64,
+    /// Tiles in view that had not been rendered when last asked.
+    missing: usize,
+    /// Bytes of the tiles the view and its prefetch called for when last
+    /// asked, rendered or not.
+    needed: usize,
+    /// Tiles of this document taken in so far: see [`Wanted::received`].
+    received: u64,
+    /// When `true`, plain wheel zooms at cursor and `Ctrl/Cmd + wheel` scrolls.
+    wheel_zoom_default: bool,
+}
+
+impl Default for Viewer {
+    fn default() -> Self {
+        Self {
+            doc: None,
+            offsets: vec![0.0],
+            widest: 1.0,
+            double_page: false,
+            presenting: false,
+            cursor_hidden: false,
+            reading_page: None,
+            zoom: 1.0,
+            fit: Fit::Width,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            wheel: None,
+            page_scroll: None,
+            viewport: Size::ZERO,
+            scale_factor: 1.0,
+            tiles: LruCache::unbounded(),
+            tile_bytes: 0,
+            stale_scales: Vec::new(),
+            fallback_bytes: 0,
+            thumbnails: LruCache::new(NonZeroUsize::new(THUMBNAIL_SPARE).unwrap()),
+            blurred_thumbnails: LruCache::new(NonZeroUsize::new(THUMBNAIL_SPARE * 2).unwrap()),
+            frosted_backdrop: false,
+            texts: LruCache::new(NonZeroUsize::new(TEXT_CACHE).unwrap()),
+            selection: None,
+            matches: Vec::new(),
+            current: None,
+            origin: Anchor::start_of(0),
+            heading: 1.0,
+            missing: 0,
+            needed: 0,
+            received: 0,
+            wheel_zoom_default: false,
+        }
+    }
+}
+
+impl Viewer {
+    pub fn document(&self) -> Option<&Arc<DocInfo>> {
+        self.doc.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn wheel_zoom_default(&self) -> bool {
+        self.wheel_zoom_default
+    }
+
+    pub fn set_wheel_zoom_default(&mut self, zoom_default: bool) {
+        self.wheel_zoom_default = zoom_default;
+    }
+
+    /// Drops rendered page tiles so the next sync re-renders them (e.g. after
+    /// switching LCD subpixel font rendering preference).
+    pub fn invalidate_tiles(&mut self) {
+        self.tiles.clear();
+        self.tile_bytes = 0;
+        self.stale_scales.clear();
+        self.fallback_bytes = 0;
+        self.missing = 0;
+        self.needed = 0;
+    }
+
+    /// Clears the active document and its caches while preserving window-level
+    /// viewer preferences (viewport, scale factor, and double-page mode).
+    pub fn clear_document(&mut self) {
+        self.page_scroll = None;
+        self.wheel = None;
+        self.doc = None;
+        self.presenting = false;
+        self.rebuild_layout();
+        self.reading_page = None;
+        self.tiles.clear();
+        self.tile_bytes = 0;
+        self.received = 0;
+        self.missing = 0;
+        self.needed = 0;
+        self.stale_scales.clear();
+        self.fallback_bytes = 0;
+        self.thumbnails.clear();
+        self.blurred_thumbnails.clear();
+        self.texts.clear();
+        self.selection = None;
+        self.clear_matches();
+        self.scroll_x = 0.0;
+        self.scroll_y = 0.0;
+        self.fit = Fit::Width;
+        self.zoom = 1.0;
+    }
+
+    pub fn set_document(&mut self, doc: Arc<DocInfo>) {
+        self.page_scroll = None;
+        self.wheel = None;
+        self.doc = Some(doc);
+        self.rebuild_layout();
+        self.reading_page = None;
+        self.tiles.clear();
+        self.tile_bytes = 0;
+        self.received = 0;
+        self.missing = 0;
+        self.needed = 0;
+        self.stale_scales.clear();
+        self.fallback_bytes = 0;
+        self.thumbnails.clear();
+        self.blurred_thumbnails.clear();
+        self.texts.clear();
+        self.selection = None;
+        self.clear_matches();
+        self.scroll_x = 0.0;
+        self.scroll_y = 0.0;
+        if self.single_page_canvas() {
+            self.set_fit(Fit::Page);
+            return;
+        }
+        self.fit = Fit::Width;
+        self.refit();
+
+        // Fitting the width of a small page to a large window would open the
+        // document absurdly magnified.
+        if self.zoom > 1.5 {
+            self.fit = Fit::Manual;
+            self.zoom = 1.25;
+        }
+    }
+
+    pub fn set_document_after_edit(
+        &mut self,
+        doc: Arc<DocInfo>,
+        previous: &PageOrder,
+        next: &PageOrder,
+        invalidated: &[u32],
+    ) {
+        let thumbnails = previous
+            .as_sources()
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, source)| !invalidated.contains(source))
+            .filter_map(|(slot, source)| {
+                let target = next.slot_of(source)?;
+                Some((target, self.thumbnail(slot as u32)?.clone()))
+            })
+            .collect::<Vec<_>>();
+
+        let blurred = previous
+            .as_sources()
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, source)| !invalidated.contains(source))
+            .filter_map(|(slot, source)| {
+                let target = next.slot_of(source)?;
+                Some((
+                    target,
+                    self.blurred_thumbnails.peek(&(slot as u32))?.clone(),
+                ))
+            })
+            .collect::<Vec<_>>();
+
+        let retained = if self.single_page_canvas() && doc.pages.len() > 1 {
+            next.slot_of(previous.as_sources()[0]).map(|slot| {
+                (
+                    slot,
+                    self.zoom,
+                    self.page_left(0) - self.scroll_x,
+                    self.page_top(0) - self.scroll_y,
+                )
+            })
+        } else {
+            None
+        };
+        self.set_document(doc);
+        if let Some((slot, zoom, x, y)) = retained {
+            self.zoom = zoom;
+            self.fit = Fit::Manual;
+            self.scroll_x = self.page_left(slot) - x;
+            self.scroll_y = self.page_top(slot) - y;
+            self.clamp();
+        }
+        for (slot, thumbnail) in thumbnails {
+            self.thumbnails.put(slot, thumbnail);
+        }
+        for (slot, blurred_thumbnail) in blurred {
+            self.blurred_thumbnails.put(slot, blurred_thumbnail);
+        }
+    }
+
+    pub fn is_double_page(&self) -> bool {
+        self.double_page
+    }
+
+    pub fn set_presenting(&mut self, presenting: bool) {
+        self.presenting = presenting;
+    }
+
+    pub fn set_cursor_hidden(&mut self, hidden: bool) {
+        self.cursor_hidden = hidden;
+    }
+
+    #[cfg(test)]
+    pub fn is_presenting(&self) -> bool {
+        self.presenting
+    }
+
+    pub fn set_double_page(&mut self, double_page: bool) {
+        if self.double_page == double_page {
+            return;
+        }
+        let page = self.current_page();
+        self.remember_stale_scale();
+        self.double_page = double_page;
+        if self.fit == Fit::Manual {
+            self.fit = Fit::Width;
+        }
+        self.rebuild_layout();
+        self.refit();
+        self.go_to_page(page);
+    }
+
+}

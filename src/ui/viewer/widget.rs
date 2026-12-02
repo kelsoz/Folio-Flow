@@ -1,0 +1,831 @@
+//! Iced `Widget` implementation for `Viewer`: input translation and two-layer draw.
+
+use iced::advanced::graphics::geometry::Renderer as _;
+use iced::advanced::image::{self, Renderer as _};
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::mouse::click;
+use iced::advanced::renderer::{self, Quad, Renderer as _};
+use iced::advanced::widget::{self, Tree, Widget};
+use iced::advanced::{Clipboard, Shell};
+use iced::keyboard;
+use iced::mouse;
+use iced::widget::canvas;
+use iced::window;
+use iced::{Border, Color, Element, Event, Length, Point, Rectangle, Shadow, Size, Vector, border};
+
+use crate::annotation::AnnotationState;
+use crate::app::{EditAnimation, EditKind};
+use crate::engine::{Granularity, TILE, TileKey, page_pixels};
+use crate::trace;
+use crate::ui::order::{EditState, PageOrder};
+use crate::ui::theme::Palette;
+
+use super::{CLICK_SLACK, SCROLLBAR_INSET, SCROLLBAR_WIDTH, Viewer, WHEEL_LINE};
+
+/// Raw input from the page view, in viewport coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Interaction {
+    Resized(Size),
+    PresentationStep(i32),
+    Scrolled {
+        dx: f32,
+        dy: f32,
+    },
+    Panned {
+        dx: f32,
+        dy: f32,
+    },
+    Zoomed {
+        factor: f32,
+        at: Point,
+    },
+    Pressed {
+        at: Point,
+        granularity: Granularity,
+        extend: bool,
+    },
+    Dragged {
+        at: Point,
+    },
+    Released,
+    /// Pressed and released in one place, once: after the [`Released`] of
+    /// the same press.
+    ///
+    /// [`Released`]: Self::Released
+    Clicked {
+        at: Point,
+    },
+    ScrolledTo {
+        fraction: f32,
+    },
+}
+
+/// Read-only view of annotation state passed into the virtualized page widget.
+#[derive(Clone, Copy)]
+pub struct AnnotationOverlay<'a> {
+    pub state: &'a AnnotationState,
+    pub order: &'a PageOrder,
+    pub edits: &'a EditState,
+}
+
+#[cfg(test)]
+pub fn view<'a, Message: 'a>(
+    viewer: &'a Viewer,
+    palette: Palette,
+    animation: Option<&'a EditAnimation>,
+    on_interaction: impl Fn(Interaction) -> Message + 'a,
+) -> Element<'a, Message> {
+    view_with_annotations(viewer, palette, animation, None, on_interaction)
+}
+
+pub fn view_with_annotations<'a, Message: 'a>(
+    viewer: &'a Viewer,
+    palette: Palette,
+    animation: Option<&'a EditAnimation>,
+    annotations: Option<AnnotationOverlay<'a>>,
+    on_interaction: impl Fn(Interaction) -> Message + 'a,
+) -> Element<'a, Message> {
+    Element::new(View {
+        viewer,
+        palette,
+        animation,
+        annotations,
+        on_interaction: Box::new(on_interaction),
+    })
+}
+
+struct View<'a, Message> {
+    viewer: &'a Viewer,
+    palette: Palette,
+    animation: Option<&'a EditAnimation>,
+    annotations: Option<AnnotationOverlay<'a>>,
+    on_interaction: Box<dyn Fn(Interaction) -> Message + 'a>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Drag {
+    #[default]
+    None,
+    Select {
+        /// Where the press fell, while a release would still make a click
+        /// of it.
+        click: Option<Point>,
+    },
+    /// Dragging the scrollbar thumb, grabbed this far below its top.
+    Scrollbar {
+        grab: f32,
+    },
+    Pan {
+        last: Point,
+    },
+}
+
+#[derive(Default)]
+struct State {
+    size: Size,
+    modifiers: keyboard::Modifiers,
+    drag: Drag,
+    last_click: Option<click::Click>,
+}
+
+impl<Message> View<'_, Message> {
+    fn scroll_fraction(&self, thumb: Rectangle, y: f32, grab: f32) -> f32 {
+        let track = self.viewer.viewport.height - 2.0 * SCROLLBAR_INSET - thumb.height;
+
+        if track <= 0.0 {
+            0.0
+        } else {
+            (y - grab - SCROLLBAR_INSET) / track
+        }
+    }
+}
+
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message> {
+    fn tag(&self) -> widget::tree::Tag {
+        widget::tree::Tag::of::<State>()
+    }
+
+    fn state(&self) -> widget::tree::State {
+        widget::tree::State::new(State::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<State>();
+        let bounds = layout.bounds();
+        let local = |point: Point| Point::new(point.x - bounds.x, point.y - bounds.y);
+        let mut publish = |interaction| shell.publish((self.on_interaction)(interaction));
+
+        match event {
+            Event::Window(window::Event::RedrawRequested(_)) => {
+                trace::mark("first redraw of the page view");
+
+                if state.size != bounds.size() {
+                    state.size = bounds.size();
+                    publish(Interaction::Resized(bounds.size()));
+                }
+            }
+            Event::Window(window::Event::Unfocused) => {
+                if matches!(state.drag, Drag::Pan { .. }) {
+                    crate::app::native_window::set_grabbing_cursor(false);
+                }
+                if state.drag != Drag::None {
+                    shell.request_redraw();
+                }
+                state.drag = Drag::None;
+                state.last_click = None;
+                state.modifiers = keyboard::Modifiers::default();
+            }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                if state.modifiers != *modifiers {
+                    state.modifiers = *modifiers;
+                    if self.annotations.is_some_and(|o| o.state.mode_open) {
+                        shell.request_redraw();
+                    }
+                }
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if self.viewer.presenting => {
+                state.drag = Drag::None;
+                let dy = match *delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y * WHEEL_LINE,
+                    mouse::ScrollDelta::Pixels { y, .. } => y,
+                };
+                if dy != 0.0 {
+                    publish(Interaction::PresentationStep(if dy < 0.0 { 1 } else { -1 }));
+                }
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                if matches!(state.drag, Drag::Pan { .. }) {
+                    shell.capture_event();
+                    return;
+                }
+                let Some(position) = cursor.position_in(bounds) else {
+                    return;
+                };
+
+                let single_page_wheel = self.viewer.page_count() == 1
+                    && state.modifiers.is_empty()
+                    && matches!(delta, mouse::ScrollDelta::Lines { y, .. } if *y != 0.0);
+                let should_zoom = if self.viewer.wheel_zoom_default {
+                    !state.modifiers.command()
+                } else {
+                    state.modifiers.command() || single_page_wheel
+                };
+                if should_zoom {
+                    let dy = match *delta {
+                        mouse::ScrollDelta::Lines { y, .. } => y * WHEEL_LINE,
+                        mouse::ScrollDelta::Pixels { y, .. } => y,
+                    };
+                    publish(Interaction::Zoomed {
+                        factor: (dy / WHEEL_LINE * 0.12).exp(),
+                        at: position,
+                    });
+                } else {
+                    let (dx, dy) = match *delta {
+                        mouse::ScrollDelta::Lines { x, y } => (
+                            x * crate::ui::content_wheel_step(bounds.width),
+                            y * crate::ui::content_wheel_step(bounds.height),
+                        ),
+                        mouse::ScrollDelta::Pixels { x, y } => (x, y),
+                    };
+                    if state.modifiers.shift() {
+                        publish(Interaction::Scrolled { dx: -dy, dy: 0.0 });
+                    } else {
+                        publish(Interaction::Scrolled { dx: -dx, dy: -dy });
+                    }
+                }
+
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle))
+                if self.viewer.presenting =>
+            {
+                state.drag = Drag::None;
+                state.last_click = None;
+                if self.viewer.page_count() > 0 {
+                    publish(Interaction::PresentationStep(1));
+                }
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
+                if state.drag != Drag::None || self.viewer.page_count() == 0 {
+                    return;
+                }
+                let Some(position) = cursor.position_over(bounds) else {
+                    return;
+                };
+                state.drag = Drag::Pan { last: position };
+                state.last_click = None;
+                crate::app::native_window::set_grabbing_cursor(true);
+                publish(Interaction::Panned { dx: 0.0, dy: 0.0 });
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle))
+                if self.viewer.presenting =>
+            {
+                state.drag = Drag::None;
+                crate::app::native_window::set_grabbing_cursor(false);
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle))
+                if matches!(state.drag, Drag::Pan { .. }) =>
+            {
+                state.drag = Drag::None;
+                crate::app::native_window::set_grabbing_cursor(false);
+                shell.request_redraw();
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if matches!(state.drag, Drag::Pan { .. }) {
+                    shell.capture_event();
+                    return;
+                }
+                let Some(position) = cursor.position_in(bounds) else {
+                    return;
+                };
+
+                let thumb = self.viewer.scrollbar();
+                let in_gutter =
+                    position.x >= bounds.width - SCROLLBAR_WIDTH - 2.0 * SCROLLBAR_INSET;
+
+                match thumb {
+                    Some(thumb) if in_gutter => {
+                        let grab = if position.y >= thumb.y && position.y <= thumb.y + thumb.height
+                        {
+                            position.y - thumb.y
+                        } else {
+                            // Clicking the track jumps the thumb under the cursor.
+                            let grab = thumb.height / 2.0;
+                            publish(Interaction::ScrolledTo {
+                                fraction: self.scroll_fraction(thumb, position.y, grab),
+                            });
+                            grab
+                        };
+
+                        state.drag = Drag::Scrollbar { grab };
+                    }
+                    _ => {
+                        let click =
+                            click::Click::new(position, mouse::Button::Left, state.last_click);
+
+                        state.last_click = Some(click);
+                        state.drag = Drag::Select {
+                            click: (click.kind() == click::Kind::Single
+                                && !state.modifiers.shift())
+                            .then_some(position),
+                        };
+
+                        publish(Interaction::Pressed {
+                            at: position,
+                            granularity: match click.kind() {
+                                click::Kind::Single => Granularity::Char,
+                                click::Kind::Double => Granularity::Word,
+                                click::Kind::Triple => Granularity::Line,
+                            },
+                            extend: state.modifiers.shift(),
+                        });
+                    }
+                }
+
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => match &mut state.drag {
+                Drag::Pan { last } => {
+                    publish(Interaction::Panned {
+                        dx: last.x - position.x,
+                        dy: last.y - position.y,
+                    });
+                    *last = *position;
+                    shell.capture_event();
+                }
+                Drag::Select { click } => {
+                    let at = local(*position);
+
+                    if click.is_some_and(|from| from.distance(at) > CLICK_SLACK) {
+                        *click = None;
+                    }
+
+                    publish(Interaction::Dragged { at });
+                }
+                Drag::Scrollbar { grab } => {
+                    if let Some(thumb) = self.viewer.scrollbar() {
+                        publish(Interaction::ScrolledTo {
+                            fraction: self.scroll_fraction(thumb, local(*position).y, *grab),
+                        });
+                    }
+                }
+                Drag::None => {}
+            },
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                if matches!(state.drag, Drag::Select { .. } | Drag::Scrollbar { .. }) =>
+            {
+                let drag = std::mem::take(&mut state.drag);
+
+                publish(Interaction::Released);
+
+                if let Drag::Select { click: Some(at) } = drag {
+                    publish(Interaction::Clicked { at });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        if self.viewer.cursor_hidden {
+            return mouse::Interaction::Hidden;
+        }
+        let state = tree.state.downcast_ref::<State>();
+        let bounds = layout.bounds();
+
+        match state.drag {
+            Drag::Pan { .. } => return mouse::Interaction::Grabbing,
+            Drag::Select { click: None } => {
+                if let Some(overlay) = self.annotations
+                    && !self.viewer.presenting
+                    && overlay.state.is_dragging()
+                    && let Some(resolved) =
+                        overlay.state.hover_cursor_with_mods(None, state.modifiers)
+                {
+                    crate::app::native_window::request_tool_cursor(resolved.custom);
+                    return resolved.interaction;
+                }
+                return mouse::Interaction::Text;
+            }
+            Drag::Scrollbar { .. } => return mouse::Interaction::Idle,
+            // A press that may yet be a click shows what is under it.
+            Drag::Select { click: Some(_) } | Drag::None => {}
+        }
+
+        let Some(position) = cursor.position_in(bounds) else {
+            return mouse::Interaction::None;
+        };
+
+        let in_gutter = self.viewer.scrollbar().is_some()
+            && position.x >= bounds.width - SCROLLBAR_WIDTH - 2.0 * SCROLLBAR_INSET;
+
+        if in_gutter {
+            return mouse::Interaction::Idle;
+        }
+
+        if let Some(overlay) = self.annotations
+            && !self.viewer.presenting
+            && overlay.state.mode_open
+        {
+            let hit = self
+                .viewer
+                .page_at_screen(position)
+                .map(|(page, rect, page_size)| {
+                    let source = overlay.order.source_at(page);
+                    let rotation = overlay.edits.rotation_of(source);
+                    crate::annotation::state::make_page_hit(
+                        source,
+                        rect,
+                        rotation,
+                        Size::new(page_size.width, page_size.height),
+                        position,
+                    )
+                });
+            if let Some(resolved) = overlay.state.hover_cursor_with_mods(hit, state.modifiers) {
+                crate::app::native_window::request_tool_cursor(resolved.custom);
+                return resolved.interaction;
+            }
+        }
+
+        if self.viewer.link_at(position).is_some() {
+            mouse::Interaction::Pointer
+        } else if self.viewer.is_over_text(position) {
+            mouse::Interaction::Text
+        } else {
+            // In annotation mode, empty canvas/paper uses our dedicated VectorCraft
+            // `SelectionArrow` so it matches `SelectionMove`/`SelectionCopy` size
+            // identically and gives a clear visual cue that annotation mode is active.
+            if let Some(overlay) = self.annotations
+                && !self.viewer.presenting
+                && overlay.state.mode_open
+            {
+                crate::app::native_window::request_tool_cursor(
+                    crate::app::native_window::CustomCursor::SelectionArrow,
+                );
+            }
+            mouse::Interaction::Idle
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let viewer = self.viewer;
+        let state = tree.state.downcast_ref::<State>();
+        let bounds = layout.bounds();
+
+        if viewer.doc.is_none() || viewer.viewport.height <= 0.0 {
+            return;
+        }
+
+        let origin = Vector::new(bounds.x, bounds.y);
+        let scale = viewer.device_scale();
+        let device = viewer.scale_factor;
+        let top = viewer.scroll_y;
+        let bottom = top + viewer.viewport.height as f64;
+        let pages = viewer.visible_pages();
+
+        let snapped_bounds = {
+            let left = (bounds.x * device).ceil();
+            let top = (bounds.y * device).ceil();
+            let right = ((bounds.x + bounds.width) * device).floor().max(left);
+            let bottom = ((bounds.y + bounds.height) * device).floor().max(top);
+            Rectangle {
+                x: left / device,
+                y: top / device,
+                width: (right - left) / device,
+                height: (bottom - top) / device,
+            }
+        };
+
+        renderer.with_layer(bounds, |renderer| {
+            for page in pages.clone() {
+                let rotating = self
+                    .animation
+                    .and_then(|animation| animation.rotation(page))
+                    .filter(|page| page.has_image());
+                if rotating.is_some() {
+                    continue;
+                }
+                let target = viewer.page_rect(page);
+                let raw_rect = self
+                    .animation
+                    .map_or(target, |animation| animation.reader_rect(page, target))
+                    + origin;
+                let rect_x_px = (raw_rect.x * device).round();
+                let rect_y_px = (raw_rect.y * device).round();
+                let rect = Rectangle {
+                    x: rect_x_px / device,
+                    y: rect_y_px / device,
+                    width: raw_rect.width,
+                    height: raw_rect.height,
+                };
+                let (cols, rows) = viewer.tile_range(page, scale, top, bottom);
+                let tile_at = |col, row, scale: f32| {
+                    viewer.tiles.peek(&TileKey {
+                        page,
+                        scale: scale.to_bits(),
+                        col,
+                        row,
+                    })
+                };
+
+                let complete = rows
+                    .clone()
+                    .all(|row| cols.clone().all(|col| tile_at(col, row, scale).is_some()));
+
+                renderer.fill_quad(
+                    Quad {
+                        bounds: rect,
+                        border: Border::default(),
+                        shadow: Shadow {
+                            color: self.palette.shadow,
+                            offset: Vector::new(0.0, 1.0),
+                            blur_radius: 10.0,
+                        },
+                        snap: true,
+                    },
+                    Color::WHITE,
+                );
+
+                let fallback = if complete {
+                    None
+                } else {
+                    viewer.fallback_scale(page)
+                };
+
+                if complete {
+                    let (page_width, page_height) = page_pixels(viewer.size(page), scale);
+                    let exact_pixel_fit = (rect.width * device - page_width as f32).abs() < 0.5
+                        && (rect.height * device - page_height as f32).abs() < 0.5;
+                    let filter = if exact_pixel_fit {
+                        image::FilterMethod::Nearest
+                    } else {
+                        image::FilterMethod::Linear
+                    };
+                    let clip = if exact_pixel_fit {
+                        snapped_bounds
+                    } else {
+                        bounds
+                    };
+
+                    for row in rows {
+                        for col in cols.clone() {
+                            if let Some(tile) = tile_at(col, row, scale) {
+                                let x = col as u32 * TILE;
+                                let y = row as u32 * TILE;
+
+                                renderer.draw_image(
+                                    image::Image::new(tile.handle.clone())
+                                        .filter_method(filter)
+                                        .snap(true),
+                                    Rectangle {
+                                        x: (rect_x_px + x as f32) / device,
+                                        y: (rect_y_px + y as f32) / device,
+                                        width: (page_width - x).min(TILE) as f32 / device,
+                                        height: (page_height - y).min(TILE) as f32 / device,
+                                    },
+                                    clip,
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    // Until every visible tile arrives, paint one old page
+                    // rather than interleaving old and new tile resolutions.
+                    if let Some(thumbnail) = viewer.thumbnails.peek(&page) {
+                        renderer.draw_image(image::Image::new(thumbnail.clone()), rect, bounds);
+                    }
+
+                    if let Some(stale) = fallback {
+                        let (stale_cols, stale_rows) = viewer.tile_range(page, stale, top, bottom);
+                        let (stale_width, stale_height) = page_pixels(viewer.size(page), stale);
+                        let step_x = rect.width / stale_width as f32;
+                        let step_y = rect.height / stale_height as f32;
+
+                        for row in stale_rows {
+                            for col in stale_cols.clone() {
+                                if let Some(tile) = tile_at(col, row, stale) {
+                                    let x = (col as u32 * TILE) as f32;
+                                    let y = (row as u32 * TILE) as f32;
+                                    let width = (stale_width as f32 - x).min(TILE as f32);
+                                    let height = (stale_height as f32 - y).min(TILE as f32);
+
+                                    renderer.draw_image(
+                                        image::Image::new(tile.handle.clone()),
+                                        Rectangle {
+                                            x: rect.x + x * step_x,
+                                            y: rect.y + y * step_y,
+                                            width: width * step_x,
+                                            height: height * step_y,
+                                        },
+                                        bounds,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        if let Some(animation) = self.animation {
+            renderer.with_translation(origin, |renderer| {
+                let mut frame = canvas::Frame::new(renderer, bounds.size());
+                for page in &animation.pages {
+                    if !page.has_image() {
+                        continue;
+                    }
+                    let target = match animation.kind {
+                        EditKind::Rotate => {
+                            let Some(slot) = page.to_slot.filter(|slot| pages.contains(slot))
+                            else {
+                                continue;
+                            };
+                            viewer.page_rect(slot)
+                        }
+                        EditKind::Delete => page.snapshot.rect,
+                    };
+                    let transform = animation.transform(page, target);
+                    let old = page.snapshot.rect;
+
+                    frame.with_save(|frame| {
+                        frame.translate(Vector::new(transform.center.x, transform.center.y));
+                        frame.rotate(iced::Radians(transform.angle));
+                        frame.scale(transform.scale);
+                        frame.translate(Vector::new(-old.center_x(), -old.center_y()));
+
+                        if let Some(thumbnail) = &page.snapshot.thumbnail {
+                            frame.draw_image(
+                                old,
+                                image::Image::new(thumbnail.clone()).opacity(transform.opacity),
+                            );
+                        }
+                        for (bounds, handle) in &page.snapshot.tiles {
+                            frame.draw_image(
+                                *bounds,
+                                image::Image::new(handle.clone())
+                                    .opacity(transform.opacity)
+                                    .snap(true),
+                            );
+                        }
+                    });
+                }
+                renderer.draw_geometry(frame.into_geometry());
+            });
+        }
+
+        // A second layer, so these paint above the page images.
+        renderer.with_layer(bounds, |renderer| {
+            for page in pages.clone() {
+                let target = viewer.page_rect(page);
+                let rect = self
+                    .animation
+                    .map_or(target, |animation| animation.reader_rect(page, target))
+                    + origin;
+                let size = viewer.size(page);
+                let (sx, sy) = (rect.width / size.width, rect.height / size.height);
+
+                let (first, matches) = viewer.matches_on(page);
+
+                for (index, found) in matches.iter().enumerate() {
+                    let current = viewer.current == Some(first + index);
+
+                    for highlight in &found.rects {
+                        renderer.fill_quad(
+                            Quad {
+                                bounds: Rectangle {
+                                    x: rect.x + highlight.x0 * sx,
+                                    y: rect.y + highlight.y0 * sy,
+                                    width: highlight.width() * sx,
+                                    height: highlight.height() * sy,
+                                },
+                                border: border::rounded(2.0),
+                                ..Quad::default()
+                            },
+                            if current {
+                                self.palette.found_current
+                            } else {
+                                self.palette.found
+                            },
+                        );
+                    }
+                }
+
+                for highlight in viewer.selection_rects(page) {
+                    renderer.fill_quad(
+                        Quad {
+                            bounds: Rectangle {
+                                x: rect.x + highlight.x0 * sx,
+                                y: rect.y + highlight.y0 * sy,
+                                width: highlight.width() * sx,
+                                height: highlight.height() * sy,
+                            },
+                            ..Quad::default()
+                        },
+                        self.palette.selection,
+                    );
+                }
+            }
+
+            if let Some(overlay) = self.annotations
+                && overlay.state.visible
+            {
+                let mut selected_to_draw = None;
+                let show_selection = overlay.state.mode_open && !viewer.presenting;
+                let viewport_local = Rectangle::with_size(bounds.size());
+
+                renderer.with_translation(origin, |renderer| {
+                    for page in pages.clone() {
+                        let target = viewer.page_rect(page);
+                        let rect = self
+                            .animation
+                            .map_or(target, |animation| animation.reader_rect(page, target));
+                        // Skip pages outside the viewport (e.g. the previous page sitting
+                        // flush at `y + height == 0` after `go_to_page`, or an off-screen
+                        // column when zoomed horizontally). Submitting each visible page
+                        // and the selection overlay in its own `canvas::Frame` also isolates
+                        // their `triangle::Item::Group`s so a sub-pixel clipped mesh can
+                        // never hit `iced_wgpu 0.14.0`'s `index_offset` desync bug.
+                        if rect.intersection(&viewport_local).is_none() {
+                            continue;
+                        }
+                        let source = overlay.order.source_at(page);
+                        if !crate::annotation::render::page_has_content(overlay.state, source) {
+                            continue;
+                        }
+                        let rotation = overlay.edits.rotation_of(source);
+                        let size = viewer.size(page);
+                        let page_points = Size::new(size.width, size.height);
+                        let tf = crate::annotation::geometry::PageTransform::new(rect, rotation);
+                        let mut page_frame = canvas::Frame::new(renderer, bounds.size());
+                        if let Some(selected) = crate::annotation::render::draw_page_annotations(
+                            &mut page_frame,
+                            overlay.state,
+                            source,
+                            tf,
+                            page_points,
+                            show_selection,
+                        ) {
+                            selected_to_draw = Some((selected, tf, page_points));
+                        }
+                        renderer.draw_geometry(page_frame.into_geometry());
+                    }
+
+                    if let Some((selected, tf, page_points)) = selected_to_draw {
+                        let mut selection_frame = canvas::Frame::new(renderer, bounds.size());
+                        crate::annotation::render::draw_selection_overlay(
+                            &mut selection_frame,
+                            selected,
+                            tf,
+                            page_points,
+                        );
+                        renderer.draw_geometry(selection_frame.into_geometry());
+                    }
+                });
+            }
+
+            if let Some(thumb) = viewer.scrollbar() {
+                let engaged = matches!(state.drag, Drag::Scrollbar { .. })
+                    || cursor.position_in(bounds).is_some_and(|position| {
+                        position.x >= bounds.width - SCROLLBAR_WIDTH - 2.0 * SCROLLBAR_INSET
+                    });
+
+                renderer.fill_quad(
+                    Quad {
+                        bounds: thumb + origin,
+                        border: border::rounded(SCROLLBAR_WIDTH / 2.0),
+                        ..Quad::default()
+                    },
+                    Color {
+                        a: self.palette.scrollbar.a * if engaged { 1.7 } else { 1.0 },
+                        ..self.palette.scrollbar
+                    },
+                );
+            }
+        });
+    }
+}
+

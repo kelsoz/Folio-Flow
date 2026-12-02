@@ -10,6 +10,7 @@ mod tests;
 pub use pointer::make_page_hit;
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use iced::Point;
 use iced::widget::text_editor;
@@ -31,6 +32,10 @@ use super::tool::{ToolDescriptor, ToolId};
 pub enum AnnotationMessage {
     ToggleMode,
     SelectTool(ToolId),
+    /// Click coming from a vertical rail tool button: selects the tool, or
+    /// toggles the shared properties popover on a rapid double-click of an
+    /// active tool that has properties.
+    RailToolClicked(ToolId),
     ToggleVisible,
     SetColorFor {
         target: ColorTarget,
@@ -103,6 +108,11 @@ pub struct AnnotationState {
     next_id: u64,
     /// Remembers whether annotation mode was open before switching to Organizer.
     reader_mode_open: bool,
+    /// Session-only collapsed state of the floating properties popover, shared
+    /// across all tools while annotation mode stays open and reset when exiting.
+    pub properties_collapsed: bool,
+    /// Last rail tool button click timestamp for double-click detection.
+    last_tool_click: Option<(ToolId, Instant)>,
 }
 
 impl Default for AnnotationState {
@@ -121,6 +131,8 @@ impl Default for AnnotationState {
             saved_visible: true,
             next_id: 1,
             reader_mode_open: false,
+            properties_collapsed: false,
+            last_tool_click: None,
         }
     }
 }
@@ -145,6 +157,8 @@ impl AnnotationState {
         self.text_edit = None;
         self.mode_open = false;
         self.reader_mode_open = false;
+        self.properties_collapsed = false;
+        self.last_tool_click = None;
         self.active_tool = ToolId::Select;
         self.next_id = 1;
     }
@@ -383,7 +397,7 @@ impl AnnotationState {
     /// Context-aware popover rule (3C).
     #[allow(dead_code)]
     pub fn should_show_properties(&self) -> bool {
-        self.mode_open && self.active_tool_has_properties()
+        self.mode_open && !self.properties_collapsed && self.active_tool_has_properties()
     }
 
     /// Returns `true` when `mode_open` changed and the toolbar spring should retarget.
@@ -392,7 +406,11 @@ impl AnnotationState {
         let mut focus_document = false;
         self.history.break_coalesce();
         self.mode_open = !self.mode_open;
-        if !self.mode_open {
+        self.last_tool_click = None;
+        if self.mode_open {
+            // Reset session-only collapsed state whenever re-entering annotation mode.
+            self.properties_collapsed = false;
+        } else {
             if self.text_edit.is_some() {
                 recorded_edit = self.commit_text_edit();
                 focus_document = true;
@@ -631,6 +649,33 @@ impl AnnotationState {
                     }
                     self.cancel_drag();
                     self.active_tool = tool;
+                    self.last_tool_click = None;
+                }
+            }
+            AnnotationMessage::RailToolClicked(tool) => {
+                const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(450);
+                if tool.descriptor().is_ready() {
+                    let now = Instant::now();
+                    let was_active = self.active_tool == tool;
+                    let is_double_click = was_active
+                        && self.last_tool_click.is_some_and(|(prev_tool, prev_at)| {
+                            prev_tool == tool && now.duration_since(prev_at) <= DOUBLE_CLICK_WINDOW
+                        });
+
+                    self.history.break_coalesce();
+                    if self.text_edit.is_some() {
+                        effect.recorded_edit = self.commit_text_edit();
+                        effect.focus_document = true;
+                    }
+                    self.cancel_drag();
+                    self.active_tool = tool;
+
+                    if is_double_click && self.active_tool_has_properties() {
+                        self.properties_collapsed = !self.properties_collapsed;
+                        self.last_tool_click = None;
+                    } else {
+                        self.last_tool_click = Some((tool, now));
+                    }
                 }
             }
             AnnotationMessage::ToggleVisible => {

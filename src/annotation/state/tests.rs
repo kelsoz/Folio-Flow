@@ -734,3 +734,41 @@ fn moving_and_alt_cloning_annotations_across_pages_preserves_geometry_undo_and_c
         "clamped bounds must remain visible on page: {clamped_bounds:?}"
     );
 }
+
+#[test]
+fn double_click_active_tool_toggles_properties_across_tools_and_resets_on_exit() {
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+
+    // Select Freehand -> properties popover is open by default.
+    state.update(AnnotationMessage::RailToolClicked(ToolId::Freehand));
+    assert!(state.should_show_properties());
+    assert!(!state.properties_collapsed);
+
+    // Second rapid click on active Freehand collapses properties popover.
+    state.update(AnnotationMessage::RailToolClicked(ToolId::Freehand));
+    assert!(state.properties_collapsed);
+    assert!(!state.should_show_properties());
+
+    // Switching to Rect keeps properties collapsed across tools.
+    state.update(AnnotationMessage::RailToolClicked(ToolId::Rect));
+    assert_eq!(state.active_tool, ToolId::Rect);
+    assert!(state.properties_collapsed);
+    assert!(!state.should_show_properties());
+
+    // Double-clicking Rect expands Rect's properties popover (and syncs to other tools).
+    state.update(AnnotationMessage::RailToolClicked(ToolId::Rect));
+    assert!(!state.properties_collapsed);
+    assert!(state.should_show_properties());
+
+    // Collapse again on Rect, then exit and re-enter annotation mode -> resets to default expanded.
+    state.update(AnnotationMessage::RailToolClicked(ToolId::Rect));
+    state.update(AnnotationMessage::RailToolClicked(ToolId::Rect));
+    assert!(state.properties_collapsed);
+    state.update(AnnotationMessage::ToggleMode); // exit
+    assert!(!state.mode_open);
+    state.update(AnnotationMessage::ToggleMode); // re-enter
+    assert!(state.mode_open);
+    assert!(!state.properties_collapsed);
+    assert!(state.should_show_properties());
+}

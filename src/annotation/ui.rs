@@ -187,7 +187,8 @@ pub fn view<'a>(
     let edge = theme::edge_for(app.chrome_style, size.width);
     let right_inset =
         app.reader_insets_at(size.width).right + crate::ui::viewer::FIT_WIDTH_RIGHT_INSET;
-    let show_popover = app.annotation.active_tool_has_properties();
+    let show_popover =
+        !app.annotation.properties_collapsed && app.annotation.active_tool_has_properties();
     let cluster_width = if show_popover {
         POPOVER_WIDTH + POPOVER_GAP + RAIL_WIDTH
     } else {
@@ -278,7 +279,7 @@ fn rail_tool_button<'a>(
         palette.muted
     };
 
-    let message = ready.then_some(Message::Annotation(AnnotationMessage::SelectTool(
+    let message = ready.then_some(Message::Annotation(AnnotationMessage::RailToolClicked(
         descriptor.id,
     )));
 

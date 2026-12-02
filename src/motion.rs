@@ -117,6 +117,14 @@ impl WheelScroll {
             last: Instant::now(),
         }
     }
+    pub fn target(&self) -> f32 {
+        self.target as f32
+    }
+
+    pub fn scroll_to(&mut self, target: f32, maximum: f32) {
+        self.target = (target as f64).clamp(0.0, maximum.max(0.0) as f64);
+    }
+
     pub fn push(&mut self, delta: f32, maximum: f32) {
         let requested = self.target + delta as f64;
         self.target = requested.clamp(0.0, maximum.max(0.0) as f64);

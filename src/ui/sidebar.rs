@@ -356,13 +356,24 @@ impl State {
         let layout = self.page_layout(order, document_order);
         let top = layout.slot_top(slot);
         let row = layout.row_height(slot);
+        let maximum = (layout.height - self.pages_size.height).max(0.0);
 
-        if top >= self.offset && top + row <= self.offset + self.pages_size.height {
+        let reference_offset = self
+            .wheel
+            .as_ref()
+            .map_or(self.offset, crate::motion::WheelScroll::target);
+        if top >= reference_offset && top + row <= reference_offset + self.pages_size.height {
             return;
         }
 
-        self.offset = (top - (self.pages_size.height - row) / 2.0).max(0.0);
-        self.clamp_pages(order, document_order);
+        let target = (top - (self.pages_size.height - row) / 2.0).clamp(0.0, maximum);
+        if (target - self.offset).abs() < 0.5 && self.wheel.is_none() {
+            self.offset = target;
+            return;
+        }
+        self.wheel
+            .get_or_insert_with(|| crate::motion::WheelScroll::new(self.offset))
+            .scroll_to(target, maximum);
     }
 
     pub fn set_pages_size(
@@ -2300,6 +2311,11 @@ mod tests {
             ..State::default()
         };
         state.reveal_source(10, &order, &order);
+        assert!(state.scrolling());
+        let start = Instant::now();
+        for step in 1..=40 {
+            state.advance_scroll(start + Duration::from_millis(step * 16));
+        }
         let layout = PageLayout::new(&state.page_sizes, state.pages_size.width, &order, &order);
 
         assert!(state.offset > 0.0);

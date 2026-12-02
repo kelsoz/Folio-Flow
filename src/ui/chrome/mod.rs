@@ -1111,7 +1111,7 @@ fn window_tool<'a>(
 
 fn divider(palette: Palette) -> Element<'static, Message> {
     container(space().width(1).height(18))
-        .style(move |_| theme::rule(palette))
+        .style(move |_| theme::toolbar_divider(palette))
         .into()
 }
 

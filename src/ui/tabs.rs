@@ -234,14 +234,8 @@ pub fn view<'a>(
         let hovered = hovered_idx == Some(index) && !entry.closing && !dragging_moved;
         let pressed = dragged_index == Some(index) && !dragging_moved;
         let slot_width = stack_available * (entry.width_weight / total_weight);
-        let max_text_px = (slot_width - TAB_HORIZONTAL_PAD * 2.0).max(0.0);
+        let pad_x = TAB_HORIZONTAL_PAD.min(slot_width * 0.25);
         let full_label = entry.full_label();
-        let display_label = if slot_width >= 36.0 {
-            truncate_tab_title(&full_label, max_text_px, TAB_FONT_SIZE)
-        } else {
-            String::new()
-        };
-
         let status = if pressed {
             button::Status::Pressed
         } else if hovered {
@@ -250,31 +244,15 @@ pub fn view<'a>(
             button::Status::Active
         };
         let item_style = theme::tab_item(palette, status, active);
-
-        let label = text(display_label)
-            .size(TAB_FONT_SIZE)
-            .color(item_style.text_color)
-            .wrapping(text::Wrapping::None);
-
-        let tab_surface = container(label)
-            .width(Fill)
-            .height(Fill)
-            .align_x(Center)
-            .align_y(Center)
-            .padding(Padding {
-                top: 0.0,
-                right: TAB_HORIZONTAL_PAD.min(slot_width * 0.25),
-                bottom: 0.0,
-                left: TAB_HORIZONTAL_PAD.min(slot_width * 0.25),
-            })
-            .clip(true)
-            .style(move |_| container::Style {
-                background: item_style.background,
-                border: item_style.border,
-                shadow: item_style.shadow,
-                text_color: Some(item_style.text_color),
-                ..container::Style::default()
-            });
+        let fade_bg = theme::tab_fade_color(palette, status, active);
+        let tab_surface = tab_label_surface(
+            full_label.clone(),
+            slot_width,
+            36.0,
+            pad_x,
+            item_style,
+            fade_bg,
+        );
 
         let tab_pressable = if entry.closing {
             Element::from(tab_surface)
@@ -412,10 +390,7 @@ pub fn view<'a>(
                 && !visible[pos + 1].1.closing
                 && show_divider(visible_count, pos, active_pos, hovered_pos);
             let divider_color = if visible_div {
-                Color {
-                    a: if palette.is_dark { 0.34 } else { 0.45 },
-                    ..palette.border
-                }
+                theme::toolbar_divider_color(palette)
             } else {
                 Color::TRANSPARENT
             };
@@ -543,14 +518,7 @@ pub fn windows_inline_strip<'a>(
             stack_available * (entry.width_weight / total_weight)
         };
         let pad_x = (TAB_HORIZONTAL_PAD * 0.8).min(slot_width * 0.22);
-        let max_text_px = (slot_width - pad_x * 2.0).max(0.0);
         let full_label = entry.full_label();
-        let display_label = if slot_width >= 32.0 {
-            truncate_tab_title(&full_label, max_text_px, TAB_FONT_SIZE)
-        } else {
-            String::new()
-        };
-
         let status = if pressed {
             button::Status::Pressed
         } else if hovered {
@@ -559,34 +527,18 @@ pub fn windows_inline_strip<'a>(
             button::Status::Active
         };
         let item_style = theme::tab_item(palette, status, active);
-
-        let label = text(display_label)
-            .size(TAB_FONT_SIZE)
-            .color(item_style.text_color)
-            .wrapping(text::Wrapping::None);
-
-        let tab_surface = container(label)
-            .width(Fill)
-            .height(Fill)
-            .align_x(Center)
-            .align_y(Center)
-            .padding(Padding {
-                top: 0.0,
-                right: pad_x,
-                bottom: 0.0,
-                left: pad_x,
-            })
-            .clip(true)
-            .style(move |_| container::Style {
-                background: item_style.background,
-                border: item_style.border,
-                shadow: item_style.shadow,
-                text_color: Some(item_style.text_color),
-                ..container::Style::default()
-            });
+        let fade_bg = theme::tab_fade_color(palette, status, active);
+        let tab_surface = tab_label_surface(
+            full_label.clone(),
+            slot_width,
+            32.0,
+            pad_x,
+            item_style,
+            fade_bg,
+        );
 
         let tab_pressable: Element<'a, Message> = if entry.closing {
-            tab_surface.into()
+            tab_surface
         } else {
             mouse_area(tab_surface)
                 .on_press(Message::TabPress(index))
@@ -728,10 +680,7 @@ pub fn windows_inline_strip<'a>(
                 && !visible[pos + 1].1.closing
                 && show_divider(visible_count, pos, active_pos, hovered_pos);
             let divider_color = if visible_div {
-                Color {
-                    a: if palette.is_dark { 0.34 } else { 0.45 },
-                    ..palette.border
-                }
+                theme::toolbar_divider_color(palette)
             } else {
                 Color::TRANSPARENT
             };
@@ -816,24 +765,64 @@ fn detach_ghost_layer<'a>(
     let ghost_x =
         (cursor.x - ghost_width / 2.0).clamp(8.0, (window_width - ghost_width - 8.0).max(8.0));
     let ghost_y = (cursor.y - header_height / 2.0).max(8.0);
-    let ghost_label = truncate_tab_title(
-        &entry.full_label(),
-        (ghost_width - 32.0).max(40.0),
-        TAB_FONT_SIZE,
-    );
-
-    let header = container(
-        text(ghost_label)
+    let ghost_full = entry.full_label();
+    let ghost_overflows = tab_title_overflows(&ghost_full, (ghost_width - 28.0).max(40.0), TAB_FONT_SIZE);
+    let ghost_text = container(
+        text(ghost_full)
             .size(TAB_FONT_SIZE)
             .font(crate::ui::strong())
             .color(palette.text)
             .wrapping(text::Wrapping::None),
     )
     .width(Fill)
-    .height(header_height)
-    .align_x(Center)
+    .height(Fill)
+    .align_x(if ghost_overflows {
+        iced::alignment::Horizontal::Left
+    } else {
+        iced::alignment::Horizontal::Center
+    })
     .align_y(Center)
-    .padding([0.0, 14.0]);
+    .padding(Padding {
+        top: 0.0,
+        right: if ghost_overflows { 6.0 } else { 14.0 },
+        bottom: 0.0,
+        left: 14.0,
+    })
+    .clip(true);
+
+    let header: Element<'a, Message> = if ghost_overflows {
+        let ghost_bg = palette.surface;
+        let fade_bar = container(space().width(Length::Fixed(20.0)).height(Fill)).style(move |_| {
+            let grad = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
+                .add_stop(0.0, Color { a: 0.0, ..ghost_bg })
+                .add_stop(0.76, Color { a: 0.90, ..ghost_bg })
+                .add_stop(1.0, ghost_bg);
+            container::Style {
+                background: Some(iced::Background::Gradient(grad.into())),
+                ..container::Style::default()
+            }
+        });
+        let fade_overlay = container(fade_bar)
+            .width(Fill)
+            .height(Fill)
+            .align_x(iced::Right)
+            .align_y(Center)
+            .padding(Padding {
+                top: 0.0,
+                right: 4.0,
+                bottom: 0.0,
+                left: 0.0,
+            });
+        container(stack![ghost_text, fade_overlay].width(Fill).height(Fill))
+            .width(Fill)
+            .height(header_height)
+            .into()
+    } else {
+        container(ghost_text)
+            .width(Fill)
+            .height(header_height)
+            .into()
+    };
 
     let mut card_content = Column::new().width(Fill).height(Fill).push(header);
 
@@ -990,34 +979,103 @@ fn is_wide_cjk(ch: char) -> bool {
     )
 }
 
-/// Truncates `title` from the end with `"..."` whenever its estimated width
-/// exceeds `max_px`, preserving valid UTF-8 character boundaries.
-pub fn truncate_tab_title(title: &str, max_px: f32, font_size: f32) -> String {
+/// Renders a tab pill surface with Chrome-style right-edge fade-out (~1–2 chars
+/// wide) when the title overflows, avoiding `"..."` ellipsis overhead.
+fn tab_label_surface<'a>(
+    full_label: String,
+    slot_width: f32,
+    min_visible_width: f32,
+    pad_x: f32,
+    item_style: button::Style,
+    fade_bg: Color,
+) -> Element<'a, Message> {
+    let visible = slot_width >= min_visible_width;
+    let max_text_px = (slot_width - pad_x * 2.0).max(0.0);
+    let overflows = visible && tab_title_overflows(&full_label, max_text_px, TAB_FONT_SIZE);
+    let display_label = if visible { full_label } else { String::new() };
+
+    let label = text(display_label)
+        .size(TAB_FONT_SIZE)
+        .color(item_style.text_color)
+        .wrapping(text::Wrapping::None);
+
+    let inner: Element<'a, Message> = if overflows {
+        let text_box = container(label)
+            .width(Fill)
+            .height(Fill)
+            .align_x(iced::Left)
+            .align_y(Center)
+            .padding(Padding {
+                top: 0.0,
+                right: (pad_x * 0.45).max(4.0),
+                bottom: 0.0,
+                left: pad_x,
+            })
+            .clip(true);
+
+        let fade_width = (max_text_px * 0.30).clamp(14.0, 22.0);
+        let fade_bar =
+            container(space().width(Length::Fixed(fade_width)).height(Fill)).style(move |_| {
+                let grad = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
+                    .add_stop(0.0, Color { a: 0.0, ..fade_bg })
+                    .add_stop(0.76, Color { a: 0.90, ..fade_bg })
+                    .add_stop(1.0, fade_bg);
+                container::Style {
+                    background: Some(iced::Background::Gradient(grad.into())),
+                    ..container::Style::default()
+                }
+            });
+        let fade_overlay = container(fade_bar)
+            .width(Fill)
+            .height(Fill)
+            .align_x(iced::Right)
+            .align_y(Center)
+            .padding(Padding {
+                top: 0.0,
+                right: (pad_x * 0.30).max(2.0),
+                bottom: 0.0,
+                left: 0.0,
+            });
+
+        stack![text_box, fade_overlay]
+            .width(Fill)
+            .height(Fill)
+            .into()
+    } else {
+        container(label)
+            .width(Fill)
+            .height(Fill)
+            .align_x(Center)
+            .align_y(Center)
+            .padding(Padding {
+                top: 0.0,
+                right: pad_x,
+                bottom: 0.0,
+                left: pad_x,
+            })
+            .clip(true)
+            .into()
+    };
+
+    container(inner)
+        .width(Fill)
+        .height(Fill)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: item_style.background,
+            border: item_style.border,
+            shadow: item_style.shadow,
+            text_color: Some(item_style.text_color),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Returns `true` when `title`'s estimated logical width at `font_size`
+/// exceeds `max_px` (triggering the Chrome-style right-edge fade-out).
+pub fn tab_title_overflows(title: &str, max_px: f32, font_size: f32) -> bool {
     let total: f32 = title.chars().map(|ch| char_advance_px(ch, font_size)).sum();
-    if total <= max_px {
-        return title.to_string();
-    }
-
-    let ellipsis = "...";
-    let ellipsis_w: f32 = ellipsis
-        .chars()
-        .map(|ch| char_advance_px(ch, font_size))
-        .sum();
-    let budget = (max_px - ellipsis_w).max(0.0);
-
-    let mut used = 0.0;
-    let mut end_byte = 0;
-    for (idx, ch) in title.char_indices() {
-        let w = char_advance_px(ch, font_size);
-        if used + w > budget {
-            break;
-        }
-        used += w;
-        end_byte = idx + ch.len_utf8();
-    }
-
-    let prefix = title[..end_byte].trim_end();
-    format!("{prefix}{ellipsis}")
+    total > max_px
 }
 
 #[cfg(test)]
@@ -1027,14 +1085,12 @@ mod tests {
     use iced::Size;
 
     #[test]
-    fn truncate_tab_title_keeps_short_names_and_ellipsizes_long_cjk_names() {
-        assert_eq!(truncate_tab_title("未命名.pdf", 200.0, 12.0), "未命名.pdf");
+    fn tab_title_overflow_detects_short_vs_long_cjk_names() {
+        assert!(!tab_title_overflows("未命名.pdf", 200.0, 12.0));
 
         let long = "王宠《游包山集》(A4 打印) 2.pdf";
-        let shortened = truncate_tab_title(long, 96.0, 12.0);
-        assert!(shortened.ends_with("..."), "got: {shortened}");
-        assert!(shortened.len() < long.len());
-        assert!(shortened.starts_with("王宠"));
+        assert!(tab_title_overflows(long, 96.0, 12.0));
+        assert!(!tab_title_overflows(long, 320.0, 12.0));
     }
 
     #[test]

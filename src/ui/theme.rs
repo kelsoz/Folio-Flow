@@ -755,6 +755,38 @@ pub fn tab_item(palette: Palette, status: button::Status, active: bool) -> butto
     }
 }
 
+fn composite_over(fg: Color, bg: Color) -> Color {
+    let a = fg.a.clamp(0.0, 1.0);
+    Color {
+        r: fg.r * a + bg.r * (1.0 - a),
+        g: fg.g * a + bg.g * (1.0 - a),
+        b: fg.b * a + bg.b * (1.0 - a),
+        a: 1.0,
+    }
+}
+
+/// Returns the opaque surface color matching [`tab_item`] over its tab track,
+/// used as the right-edge fade-out color for overflowing tab titles.
+pub fn tab_fade_color(palette: Palette, status: button::Status, active: bool) -> Color {
+    if active {
+        return match palette.chrome {
+            ChromeStyle::Windows => palette.accent,
+            ChromeStyle::MacOs => composite_over(palette.accent_soft, palette.toolbar),
+        };
+    }
+    match status {
+        button::Status::Pressed => composite_over(palette.pressed, palette.toolbar),
+        button::Status::Hovered => composite_over(
+            Color {
+                a: if palette.is_dark { 0.52 } else { 0.58 },
+                ..palette.hover
+            },
+            palette.toolbar,
+        ),
+        _ => palette.toolbar,
+    }
+}
+
 /// Floating tool popover card (such as the annotation property inspector) that sits
 /// directly beside a [`capsule`] toolbar: shares the exact capsule corner radius
 /// (including macOS's larger capsule radius), [`SurfaceAlpha`] translucency/solidity,
@@ -823,6 +855,24 @@ pub fn macos_sidebar_button(
 pub fn rule(palette: Palette) -> container::Style {
     container::Style {
         background: Some(palette.border.into()),
+        ..container::Style::default()
+    }
+}
+
+/// Crisp, clearly legible divider color for floating toolbars, tab strips, and
+/// annotation rails on both Windows and macOS (light and dark).
+pub fn toolbar_divider_color(palette: Palette) -> Color {
+    if palette.is_dark {
+        rgba(0xffffff, 0.22)
+    } else {
+        rgba(0x202123, 0.22)
+    }
+}
+
+/// A 1 px divider styled specifically for floating toolbars and capsules.
+pub fn toolbar_divider(palette: Palette) -> container::Style {
+    container::Style {
+        background: Some(toolbar_divider_color(palette).into()),
         ..container::Style::default()
     }
 }

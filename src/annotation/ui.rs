@@ -706,7 +706,7 @@ fn property_slider<'a>(
 }
 
 fn rail_divider(palette: Palette) -> Element<'static, Message> {
-    container(container(space().width(22).height(1)).style(move |_| theme::rule(palette)))
+    container(container(space().width(22).height(1)).style(move |_| theme::toolbar_divider(palette)))
         .padding([3, 0])
         .into()
 }

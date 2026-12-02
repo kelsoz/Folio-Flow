@@ -2119,4 +2119,33 @@ fn fit_width_and_fit_page_use_current_page_dimensions_on_mixed_size_pdf() {
         (zoom_p0_page - zoom_p1_page).abs() > 0.01,
         "expected distinct Fit::Page zooms for 1200x600 ({zoom_p0_page}) vs 600x800 ({zoom_p1_page})"
     );
+
+    // Double-page mode on a 3-page PDF: lone odd last page keeps normal spread scale
+    // (does not jump to 2x width), and switching to double-page refits using the saved page.
+    let mut odd = Viewer::default();
+    odd.set_viewport(Size::new(1200.0, 800.0));
+    odd.set_document(Arc::new(DocInfo {
+        id: 2,
+        path: PathBuf::from("odd.pdf"),
+        title: "Odd".into(),
+        pages: vec![
+            PageSize {
+                width: 600.0,
+                height: 800.0,
+            };
+            3
+        ],
+        outline: Vec::new(),
+    }));
+    odd.set_double_page(true);
+    odd.go_to_page(0);
+    odd.set_fit(Fit::Width);
+    let spread_zoom = odd.zoom();
+    odd.go_to_page(2);
+    odd.set_fit(Fit::Width);
+    assert!(
+        (odd.zoom() - spread_zoom).abs() < 0.001,
+        "odd last page in double-page mode should match normal spread zoom ({spread_zoom}), got {}",
+        odd.zoom()
+    );
 }

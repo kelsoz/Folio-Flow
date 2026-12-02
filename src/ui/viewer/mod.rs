@@ -378,7 +378,7 @@ impl Viewer {
             self.fit = Fit::Width;
         }
         self.rebuild_layout();
-        self.refit();
+        self.refit_for(page);
         self.go_to_page(page);
     }
 }

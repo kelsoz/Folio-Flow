@@ -133,7 +133,6 @@ impl App {
                 | Message::ZoomTo(_)
                 | Message::ZoomStep(_)
                 | Message::ZoomReset
-                | Message::Fit(_)
                 | Message::Rotate(_)
                 | Message::DeletePages
         ) {
@@ -703,13 +702,24 @@ impl App {
                 // Single-page fit buttons also reset an overscrolled canvas; on mixed-size
                 // documents, clicking the active fit button on a differently sized page
                 // refits to that page rather than toggling off to Manual.
-                let fit =
+                let next_fit =
                     if self.viewer.is_fitted_to_current(fit) && !self.viewer.single_page_canvas() {
                         Fit::Manual
                     } else {
                         fit
                     };
-                self.viewer.set_fit(fit);
+                let old_zoom = self.viewer.zoom();
+                let old_page = self.viewer.current_page();
+                let old_rect = self.viewer.page_rect(old_page);
+                let transition = (next_fit != Fit::Manual)
+                    .then(|| ui::transition::Transition::capture(self))
+                    .flatten();
+                self.viewer.set_fit(next_fit);
+                let new_rect = self.viewer.page_rect(old_page);
+                let moved = (self.viewer.zoom() - old_zoom).abs() > 0.001
+                    || (new_rect.x - old_rect.x).abs() > 0.5
+                    || (new_rect.y - old_rect.y).abs() > 0.5;
+                self.view_transition = if moved { transition } else { None };
             }
             Message::Undo => self.perform_undo(),
             Message::Redo => self.perform_redo(),

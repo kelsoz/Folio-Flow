@@ -41,14 +41,21 @@ impl Viewer {
             .fold(0.0, f64::max)
     }
 
-    pub(super) fn row_width(&self, page: u32) -> (f32, u32) {
-        let first = page / self.columns() * self.columns();
-        let end = (first + self.columns()).min(self.page_count());
-        let sum = (first..end)
-            .map(|p| self.size(p).width)
-            .sum::<f32>()
-            .max(1.0);
-        (sum, end.saturating_sub(first))
+    /// Returns `(spread_width_pt, has_gap)` for the row containing `page`.
+    /// In double-page mode, a lone odd last page reserves a full two-page
+    /// spread width (`2 * page.width + GAP`) so it stays at the same scale
+    /// as normal spreads instead of jumping to 2× width.
+    pub(super) fn row_width(&self, page: u32) -> (f32, bool) {
+        if !self.double_page || self.page_count() <= 1 {
+            return (self.size(page).width.max(1.0), false);
+        }
+        let first = page / 2 * 2;
+        if first + 1 < self.page_count() {
+            let sum = (self.size(first).width + self.size(first + 1).width).max(1.0);
+            (sum, true)
+        } else {
+            ((self.size(first).width * 2.0).max(1.0), true)
+        }
     }
 
     pub(super) fn page_left(&self, page: u32) -> f64 {
@@ -707,7 +714,7 @@ impl Viewer {
             self.go_to_page(page);
         } else {
             if self.fit != Fit::Manual {
-                self.refit();
+                self.refit_for(page);
             }
             self.clamp();
         }
@@ -800,8 +807,8 @@ impl Viewer {
             return None;
         }
 
-        let (row_w, row_pages) = self.row_width(page);
-        let gap = if row_pages > 1 { GAP } else { 0.0 };
+        let (row_w, has_gap) = self.row_width(page);
+        let gap = if has_gap { GAP } else { 0.0 };
         let scrollbar = if self.presenting {
             0.0
         } else {
@@ -836,8 +843,13 @@ impl Viewer {
     }
 
     pub(super) fn refit(&mut self) {
+        let page = self.current_page();
+        self.refit_for(page);
+    }
+
+    pub(super) fn refit_for(&mut self, page: u32) {
         // Anchor at the top edge so the reader's place is kept.
-        if let Some(zoom) = self.fit_zoom(self.fit, self.current_page()) {
+        if let Some(zoom) = self.fit_zoom(self.fit, page) {
             self.apply_zoom(zoom, Some(Point::ORIGIN));
             if matches!(self.fit, Fit::Width | Fit::Page) && !self.single_page_canvas() {
                 self.scroll_x = self.max_scroll().0 / 2.0;
@@ -850,7 +862,7 @@ impl Viewer {
         self.fit = fit;
 
         let page = self.current_page();
-        self.refit();
+        self.refit_for(page);
 
         if matches!(fit, Fit::Page | Fit::Width) && self.single_page_canvas() {
             let (width, height) = self.max_scroll();

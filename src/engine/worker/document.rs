@@ -1,0 +1,608 @@
+//! Document editing, page rebuilding, importing, and atomic PDF persistence.
+
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use pdfium_render::prelude::*;
+
+use crate::engine::text::PageText;
+use crate::engine::{
+    DocInfo, EditRequest, Event, ImportRequest, ImportSource, OutlineItem, Wanted, raster,
+};
+
+use super::extract::{extract, links};
+use super::{Session, TEMP_SEQUENCE, describe, describe_open_error, next_document_id};
+
+impl<'p> Session<'_, 'p> {
+    pub(super) fn text(&mut self, index: u32) {
+        let info = self.info.clone();
+        // The links come with the text of a page on show, and with no other:
+        // nothing that reads the whole document has a use for them.
+        let text = self.page(index).and_then(|page| {
+            let mut text = extract(page, false)?;
+
+            let width = info
+                .pages
+                .get(index as usize)
+                .map_or(0.0, |size| size.width);
+
+            text.set_links(links(page, &info.pages), width);
+            Some(text)
+        });
+
+        // A page that could not be read is not remembered as blank: that
+        // would rule it out of every search to come.
+        if let Some(text) = &text {
+            self.remember(index, text);
+        }
+
+        let text = text.unwrap_or_default();
+
+        (self.emit)(Event::Text {
+            doc: self.info.id,
+            page: index,
+            text: Arc::new(text),
+        });
+    }
+
+    /// Keeps what a search needs of a page's text, for the searches to come.
+    pub(super) fn remember(&mut self, index: u32, text: &PageText) {
+        if let Some(haystack @ None) = self.haystacks.get_mut(index as usize) {
+            *haystack = Some(text.haystack());
+        }
+    }
+
+    pub(super) fn saved_info(&self, path: &Path) -> DocInfo {
+        let mut info = describe(&self.document, self.info.id, path);
+        info.title = self.info.title.clone();
+        info.outline = self.info.outline.clone();
+        info
+    }
+
+    fn reset_document_state(&mut self, page_count: usize) {
+        self.pages.clear();
+        self.scratch = None;
+        self.parsed = 0;
+        self.sent.clear();
+        self.haystacks = (0..page_count).map(|_| None).collect();
+    }
+
+    pub(super) fn replace_document(&mut self, temp: &Path, dest: &Path) -> Result<(), String> {
+        let recovery = self.document.save_to_bytes().map_err(|e| e.to_string())?;
+        self.pages.clear();
+        self.scratch = None;
+
+        let placeholder = match self.pdfium.create_new_pdf() {
+            Ok(document) => document,
+            Err(error) => {
+                let _ = fs::remove_file(temp);
+                return Err(match crate::i18n::current() {
+                    crate::i18n::Language::Zh => format!("无法关闭先前的 PDF：{error}"),
+                    crate::i18n::Language::En => format!("Could not close previous PDF: {error}"),
+                });
+            }
+        };
+        let previous = std::mem::replace(&mut self.document, placeholder);
+        drop(previous);
+
+        if let Err(error) = publish_save(temp, dest) {
+            self.document = self
+                .pdfium
+                .load_pdf_from_byte_vec(recovery, None)
+                .map_err(|e| match crate::i18n::current() {
+                    crate::i18n::Language::Zh => format!(
+                        "保存失败，无法恢复编辑内容：{e}；临时副本位于 {}",
+                        temp.display()
+                    ),
+                    crate::i18n::Language::En => format!(
+                        "Save failed and edits could not be restored: {e}; temporary copy at {}",
+                        temp.display()
+                    ),
+                })?;
+            self.reset_document_state(self.info.pages.len());
+            let _ = fs::remove_file(temp);
+            return Err(error);
+        }
+
+        let mut reopened = self
+            .pdfium
+            .load_pdf_from_file(dest, None)
+            .or_else(|_| self.pdfium.load_pdf_from_byte_vec(recovery, None))
+            .map_err(|error| match crate::i18n::current() {
+                crate::i18n::Language::Zh => format!("无法重新打开保存后的 PDF：{error}"),
+                crate::i18n::Language::En => format!("Could not reopen saved PDF: {error}"),
+            })?;
+        let _ = crate::annotation::pdf_sync::extract_and_strip_annotations(&mut reopened);
+        self.document = reopened;
+        self.reset_document_state(self.info.pages.len());
+        Ok(())
+    }
+
+    pub(super) fn document_with_annotations(
+        &self,
+        annotations: Option<&crate::annotation::rasterize::AnnotationExportSnapshot>,
+    ) -> Result<Option<PdfDocument<'p>>, String> {
+        let Some(snapshot) = annotations.filter(|s| s.has_any_annotations()) else {
+            return Ok(None);
+        };
+        let bytes = self.document.save_to_bytes().map_err(|e| e.to_string())?;
+        let mut copy = self
+            .pdfium
+            .load_pdf_from_byte_vec(bytes, None)
+            .map_err(|e| e.to_string())?;
+        crate::annotation::pdf_sync::apply_annotations_to_document(
+            &mut copy,
+            snapshot,
+            crate::annotation::rasterize::STAMP_DPI,
+        )?;
+        Ok(Some(copy))
+    }
+
+    pub(super) fn save_current(
+        &mut self,
+        dest: PathBuf,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+    ) -> Result<Arc<DocInfo>, String> {
+        if crate::formats::is_image(&self.info.path)
+            && (!crate::formats::is_pdf(&dest) || same_file(&dest, &self.info.path))
+        {
+            return Err(crate::i18n::pick(
+                "请选择新的 PDF 文件，原图不能被覆盖",
+                "Choose a new PDF file to preserve the source image",
+            )
+            .into());
+        }
+        let stamped = self.document_with_annotations(annotations.as_ref())?;
+        let doc_to_save = stamped.as_ref().unwrap_or(&self.document);
+        if same_file(&dest, &self.info.path) {
+            let temp = stage_save(doc_to_save, &dest)?;
+            drop(stamped);
+            self.replace_document(&temp, &dest)?;
+        } else {
+            atomic_save(doc_to_save, &dest)?;
+        }
+
+        let info = Arc::new(self.saved_info(&dest));
+        self.source_outline = info.outline.clone();
+        self.source_title = info.title.clone();
+        self.info = info.clone();
+        self.source_baseline = None;
+        self.modified = false;
+        Ok(info)
+    }
+
+    pub(super) fn apply_edit(&mut self, (request, edit): (u64, EditRequest)) {
+        if edit.doc != self.info.id {
+            return;
+        }
+
+        match self.rebuild(&edit.sources, &edit.rotations) {
+            Ok(document) => {
+                let mut info = describe(&document, next_document_id(), &self.info.path);
+                info.title = self.source_title.clone();
+                info.outline = remap_outline(&self.source_outline, &edit.sources);
+
+                self.pages.clear();
+                self.document = document;
+                self.modified = true;
+                self.scratch = None;
+                self.parsed = 0;
+                self.sent.clear();
+                self.tiles_sent = 0;
+                self.copy = None;
+                self.search = None;
+                self.haystacks = (0..info.pages.len()).map(|_| None).collect();
+                self.info = Arc::new(info);
+
+                if let Ok(mut queue) = self.shared.queue.lock() {
+                    queue.doc = self.info.id;
+                    queue.wanted = Wanted::default();
+                }
+
+                (self.emit)(Event::Edited {
+                    request,
+                    info: self.info.clone(),
+                });
+            }
+            Err(error) => (self.emit)(Event::EditFailed {
+                request,
+                doc: edit.doc,
+                error,
+            }),
+        }
+    }
+
+    pub(super) fn rebuild(&self, sources: &[u32], rotations: &[(u32, u8)]) -> Result<PdfDocument<'p>, String> {
+        let baseline = if let Some(source) = &self.source_baseline {
+            self.pdfium
+                .load_pdf_from_byte_vec(source.save_to_bytes().map_err(|e| e.to_string())?, None)
+        } else {
+            self.pdfium.load_pdf_from_file(&self.info.path, None)
+        }
+        .map_err(|error| match crate::i18n::current() {
+            crate::i18n::Language::Zh => format!("无法重新加载源 PDF：{error}"),
+            crate::i18n::Language::En => format!("Could not reload source PDF: {error}"),
+        })?;
+        self.rebuild_from(baseline, sources, rotations)
+    }
+
+    fn rebuild_from(
+        &self,
+        baseline: PdfDocument<'p>,
+        sources: &[u32],
+        rotations: &[(u32, u8)],
+    ) -> Result<PdfDocument<'p>, String> {
+        let page_count = baseline.pages().len() as u32;
+
+        if sources.is_empty() || sources.len() > page_count as usize {
+            return Err(crate::i18n::pick(
+                "PDF 必须至少保留一页。",
+                "A PDF must keep at least one page.",
+            )
+            .into());
+        }
+
+        let unique: HashSet<_> = sources.iter().copied().collect();
+        if unique.len() != sources.len() || sources.iter().any(|source| *source >= page_count) {
+            return Err(crate::i18n::pick(
+                "所选页面已失效。",
+                "Selected pages are no longer valid.",
+            )
+            .into());
+        }
+        if rotations
+            .iter()
+            .any(|(source, turns)| *source >= page_count || *turns >= 4)
+        {
+            return Err(crate::i18n::pick(
+                "页面旋转参数已失效。",
+                "Page rotation parameters are invalid.",
+            )
+            .into());
+        }
+
+        if sources.len() == page_count as usize && sources.iter().copied().eq(0..page_count) {
+            let mut output = baseline;
+            for (source, turns) in rotations {
+                let mut page =
+                    output
+                        .pages_mut()
+                        .get(*source as PdfPageIndex)
+                        .map_err(|error| match crate::i18n::current() {
+                            crate::i18n::Language::Zh => {
+                                format!("无法旋转第 {} 页：{error}", source + 1)
+                            }
+                            crate::i18n::Language::En => {
+                                format!("Could not rotate page {}: {error}", source + 1)
+                            }
+                        })?;
+                let original = page.rotation().unwrap_or(PdfPageRenderRotation::None);
+                page.set_rotation(rotate(original, *turns));
+            }
+            let _ = crate::annotation::pdf_sync::extract_and_strip_annotations(&mut output);
+            return Ok(output);
+        }
+
+        let mut output =
+            self.pdfium
+                .create_new_pdf()
+                .map_err(|error| match crate::i18n::current() {
+                    crate::i18n::Language::Zh => format!("无法创建编辑后的 PDF：{error}"),
+                    crate::i18n::Language::En => format!("Could not create edited PDF: {error}"),
+                })?;
+
+        let range = sources
+            .iter()
+            .map(|source| (source + 1).to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        output
+            .pages_mut()
+            .copy_pages_from_document(&baseline, &range, 0)
+            .map_err(|error| match crate::i18n::current() {
+                crate::i18n::Language::Zh => format!("无法复制所选页面：{error}"),
+                crate::i18n::Language::En => format!("Could not copy selected pages: {error}"),
+            })?;
+
+        for (slot, source) in sources.iter().copied().enumerate() {
+            if let Some((_, turns)) = rotations.iter().find(|(page, _)| *page == source) {
+                let mut page = output
+                    .pages_mut()
+                    .get(slot as PdfPageIndex)
+                    .map_err(|error| match crate::i18n::current() {
+                        crate::i18n::Language::Zh => {
+                            format!("无法旋转第 {} 页：{error}", slot + 1)
+                        }
+                        crate::i18n::Language::En => {
+                            format!("Could not rotate page {}: {error}", slot + 1)
+                        }
+                    })?;
+                let original = page.rotation().unwrap_or(PdfPageRenderRotation::None);
+                page.set_rotation(rotate(original, *turns));
+            }
+        }
+
+        let _ = crate::annotation::pdf_sync::extract_and_strip_annotations(&mut output);
+        Ok(output)
+    }
+
+    pub(super) fn import_pages(&mut self, (id, request): (u64, ImportRequest)) {
+        if request.edit.doc != self.info.id {
+            return;
+        }
+        let result = (|| {
+            let baseline = if let Some(source) = &self.source_baseline {
+                self.pdfium.load_pdf_from_byte_vec(
+                    source.save_to_bytes().map_err(|e| e.to_string())?,
+                    None,
+                )
+            } else {
+                self.pdfium.load_pdf_from_file(&self.info.path, None)
+            }
+            .map_err(|e| e.to_string())?;
+            let mut combined = self.pdfium.create_new_pdf().map_err(|e| e.to_string())?;
+            let first_source = baseline.pages().len() as u32;
+            combined
+                .pages_mut()
+                .append(&baseline)
+                .map_err(|e| e.to_string())?;
+            match &request.source {
+                ImportSource::File(path) => {
+                    let extension = path
+                        .extension()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_ascii_lowercase();
+                    if extension == "pdf" {
+                        let incoming = self
+                            .pdfium
+                            .load_pdf_from_file(path, None)
+                            .map_err(|e| describe_open_error(&e))?;
+                        if first_source + incoming.pages().len() as u32 > u16::MAX as u32 {
+                            return Err(crate::i18n::pick(
+                                "合并后的 PDF 页数超出支持范围",
+                                "Combined PDF exceeds the maximum supported page count",
+                            )
+                            .into());
+                        }
+                        combined
+                            .pages_mut()
+                            .append(&incoming)
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        if first_source == u16::MAX as u32 {
+                            return Err(crate::i18n::pick(
+                                "PDF 页数超出支持范围",
+                                "PDF exceeds the maximum supported page count",
+                            )
+                            .into());
+                        }
+                        raster::append_image_file(&mut combined, path)?;
+                    }
+                }
+                ImportSource::Blank {
+                    width_pt,
+                    height_pt,
+                } => {
+                    if first_source == u16::MAX as u32 {
+                        return Err(crate::i18n::pick(
+                            "PDF 页数超出支持范围",
+                            "PDF exceeds the maximum supported page count",
+                        )
+                        .into());
+                    }
+                    combined
+                        .pages_mut()
+                        .create_page_at_end(PdfPagePaperSize::Custom(
+                            PdfPoints::new(width_pt.max(72.0)),
+                            PdfPoints::new(height_pt.max(72.0)),
+                        ))
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            let count = combined.pages().len() as u32 - first_source;
+            if count == 0 {
+                return Err(crate::i18n::pick(
+                    "拖入的文件没有可插入页面",
+                    "Dropped file contains no insertable pages",
+                )
+                .into());
+            }
+            if request.slot as usize > request.edit.sources.len() {
+                return Err(crate::i18n::pick(
+                    "插入位置已失效",
+                    "Insertion position is no longer valid",
+                )
+                .into());
+            }
+            let mut sources = request.edit.sources.clone();
+            sources.splice(
+                request.slot as usize..request.slot as usize,
+                first_source..first_source + count,
+            );
+            let copy = self
+                .pdfium
+                .load_pdf_from_byte_vec(combined.save_to_bytes().map_err(|e| e.to_string())?, None)
+                .map_err(|e| e.to_string())?;
+            let document = self.rebuild_from(copy, &sources, &request.edit.rotations)?;
+            let mut info = describe(&document, next_document_id(), &self.info.path);
+            info.title = self.source_title.clone();
+            info.outline = remap_outline(&self.source_outline, &sources);
+            self.reset_document_state(info.pages.len());
+            self.tiles_sent = 0;
+            self.document = document;
+            self.source_baseline = Some(combined);
+            self.modified = true;
+            self.copy = None;
+            self.search = None;
+            self.info = Arc::new(info);
+            if let Ok(mut queue) = self.shared.queue.lock() {
+                queue.doc = self.info.id;
+                queue.wanted = Wanted::default();
+            }
+            (self.emit)(Event::Imported {
+                request: id,
+                info: self.info.clone(),
+                first_source,
+                count,
+                slot: request.slot,
+            });
+            Ok(())
+        })();
+        if let Err(error) = result {
+            (self.emit)(Event::EditFailed {
+                request: id,
+                doc: request.edit.doc,
+                error,
+            });
+        }
+    }
+
+}
+
+fn rotate(original: PdfPageRenderRotation, quarter_turns: u8) -> PdfPageRenderRotation {
+    let turns = match original {
+        PdfPageRenderRotation::None => 0,
+        PdfPageRenderRotation::Degrees90 => 1,
+        PdfPageRenderRotation::Degrees180 => 2,
+        PdfPageRenderRotation::Degrees270 => 3,
+    };
+
+    match (turns + quarter_turns) % 4 {
+        0 => PdfPageRenderRotation::None,
+        1 => PdfPageRenderRotation::Degrees90,
+        2 => PdfPageRenderRotation::Degrees180,
+        _ => PdfPageRenderRotation::Degrees270,
+    }
+}
+
+pub(super) fn remap_outline(outline: &[OutlineItem], sources: &[u32]) -> Vec<OutlineItem> {
+    outline
+        .iter()
+        .filter_map(|item| {
+            let page = item.page.and_then(|source| {
+                sources
+                    .iter()
+                    .position(|candidate| *candidate == source)
+                    .map(|slot| slot as u32)
+            });
+            (item.page.is_none() || page.is_some()).then(|| OutlineItem {
+                title: item.title.clone(),
+                depth: item.depth,
+                page,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn temporary_path(dest: &Path, sequence: &AtomicU64) -> PathBuf {
+    let parent = dest
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = dest
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "document".into());
+    parent.join(format!(
+        ".{name}.folio-flow-{}-{}.tmp",
+        std::process::id(),
+        sequence.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+pub(super) fn create_temporary(
+    dest: &Path,
+    sequence: &AtomicU64,
+) -> std::io::Result<(std::fs::File, PathBuf)> {
+    for _ in 0..32 {
+        let path = temporary_path(dest, sequence);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((file, path)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        crate::i18n::pick(
+            "临时文件路径持续被占用",
+            "Temporary file path remained in use",
+        ),
+    ))
+}
+
+pub(super) fn same_file(left: &Path, right: &Path) -> bool {
+    left == right
+        || fs::canonicalize(left)
+            .ok()
+            .zip(fs::canonicalize(right).ok())
+            .is_some_and(|(left, right)| left == right)
+}
+
+pub(super) fn stage_save(document: &PdfDocument, dest: &Path) -> Result<PathBuf, String> {
+    let (mut file, temp) =
+        create_temporary(dest, &TEMP_SEQUENCE).map_err(|error| match crate::i18n::current() {
+            crate::i18n::Language::Zh => format!("无法创建临时 PDF：{error}"),
+            crate::i18n::Language::En => format!("Could not create temporary PDF: {error}"),
+        })?;
+
+    let saved = (|| {
+        document
+            .save_to_writer(&mut file)
+            .map_err(|error| match crate::i18n::current() {
+                crate::i18n::Language::Zh => format!("无法写入 PDF：{error}"),
+                crate::i18n::Language::En => format!("Could not write PDF: {error}"),
+            })?;
+        file.flush().map_err(|error| match crate::i18n::current() {
+            crate::i18n::Language::Zh => format!("无法刷新 PDF 文件：{error}"),
+            crate::i18n::Language::En => format!("Could not flush PDF file: {error}"),
+        })?;
+        file.sync_all()
+            .map_err(|error| match crate::i18n::current() {
+                crate::i18n::Language::Zh => format!("无法同步 PDF 文件：{error}"),
+                crate::i18n::Language::En => format!("Could not sync PDF file: {error}"),
+            })
+    })();
+
+    if saved.is_err() {
+        drop(file);
+        let _ = fs::remove_file(&temp);
+    }
+
+    saved.map(|()| temp)
+}
+
+pub(super) fn publish_save(temp: &Path, dest: &Path) -> Result<(), String> {
+    fs::rename(temp, dest).map_err(|error| match crate::i18n::current() {
+        crate::i18n::Language::Zh => format!("无法替换 {}：{error}", dest.display()),
+        crate::i18n::Language::En => format!("Could not replace {}: {error}", dest.display()),
+    })
+}
+
+pub(super) fn atomic_save(document: &PdfDocument, dest: &Path) -> Result<(), String> {
+    let temp = stage_save(document, dest)?;
+    publish_save(&temp, dest).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
+}
+
+pub(super) fn atomic_write(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let (mut file, temp) = create_temporary(dest, &TEMP_SEQUENCE)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, dest)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+

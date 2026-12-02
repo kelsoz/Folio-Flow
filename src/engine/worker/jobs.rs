@@ -1,0 +1,736 @@
+//! Background document jobs: copy, search, export, compact, save, and print.
+
+use std::collections::HashSet;
+use std::fs;
+use std::sync::Arc;
+
+use crate::engine::text;
+use crate::engine::{
+    CopyRequest, Event, Job, JobKind, MATCH_LIMIT, Match, PageSize, markdown, print, raster,
+};
+
+use super::document::{
+    atomic_save, atomic_write, publish_save, remap_outline, same_file, stage_save,
+};
+use super::extract::{extract, rules};
+use super::{Active, SEARCH_STRIDE, Session};
+
+impl<'p> Session<'_, 'p> {
+    pub(super) fn start(&mut self, job: Job) {
+        let page_count = self.info.pages.len() as u32;
+
+        self.job = Some(match job {
+            Job::Raster {
+                request,
+                dest,
+                settings,
+                pages,
+                annotations,
+            } => {
+                let same_path = same_file(&dest, &self.info.path);
+                if same_path {
+                    (self.emit)(Event::JobFailed {
+                        request,
+                        kind: JobKind::Raster,
+                        error: crate::i18n::pick(
+                            "请选择新路径，纯图 PDF 不覆盖源文档",
+                            "Please choose a new path; image-only PDF does not overwrite the source document",
+                        )
+                        .into(),
+                    });
+                    return;
+                }
+                let pages = match resolve_export_pages(pages, page_count) {
+                    Ok(pages) => pages,
+                    Err(error) => {
+                        (self.emit)(Event::JobFailed {
+                            request,
+                            kind: JobKind::Raster,
+                            error,
+                        });
+                        return;
+                    }
+                };
+                match raster::Output::new(self.pdfium, &dest, settings.format) {
+                    Ok(output) => Active::Raster {
+                        request,
+                        dest,
+                        settings,
+                        pages,
+                        done: 0,
+                        output,
+                        annotations,
+                    },
+                    Err(error) => {
+                        (self.emit)(Event::JobFailed {
+                            request,
+                            kind: JobKind::Raster,
+                            error,
+                        });
+                        return;
+                    }
+                }
+            }
+            Job::Estimate { request, settings } => {
+                let mut samples = vec![0, page_count / 2, page_count.saturating_sub(1)];
+                samples.sort_unstable();
+                samples.dedup();
+                Active::Estimate {
+                    request,
+                    settings,
+                    samples,
+                    done: 0,
+                    bytes: 0,
+                    area: 0.0,
+                }
+            }
+            Job::Export {
+                request,
+                dest,
+                pages,
+            } => {
+                if same_file(&dest, &self.info.path) {
+                    (self.emit)(Event::JobFailed {
+                        request,
+                        kind: JobKind::Export,
+                        error: crate::i18n::pick(
+                            "请选择其他路径，Markdown 导出不覆盖源文档。",
+                            "Please choose a different path; Markdown export does not overwrite the source document.",
+                        )
+                        .into(),
+                    });
+                    return;
+                }
+                let targets = match resolve_export_pages(pages, page_count) {
+                    Ok(targets) => targets,
+                    Err(error) => {
+                        (self.emit)(Event::JobFailed {
+                            request,
+                            kind: JobKind::Export,
+                            error,
+                        });
+                        return;
+                    }
+                };
+                Active::Export {
+                    request,
+                    dest,
+                    done: 0,
+                    pages: Vec::with_capacity(targets.len()),
+                    targets,
+                }
+            }
+            Job::Print {
+                request,
+                target,
+                annotations,
+            } => match if annotations
+                .as_ref()
+                .is_some_and(|s| s.has_visible_annotations())
+            {
+                self.document_with_annotations(annotations.as_ref())
+                    .and_then(|stamped| {
+                        let doc = stamped.as_ref().unwrap_or(&self.document);
+                        doc.save_to_bytes().map_err(|e| e.to_string())
+                    })
+                    .and_then(|bytes| print::Session::begin_current(target, &self.info, bytes))
+            } else if self.modified || annotations.is_some() {
+                self.document
+                    .save_to_bytes()
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| print::Session::begin_current(target, &self.info, bytes))
+            } else {
+                print::Session::begin(target, &self.info)
+            } {
+                Ok(session) => Active::Print { request, session },
+                Err(error) => {
+                    (self.emit)(Event::JobFailed {
+                        request,
+                        kind: JobKind::Print,
+                        error,
+                    });
+                    return;
+                }
+            },
+            Job::Save {
+                request,
+                dest,
+                annotations,
+            } => Active::Save {
+                request,
+                dest,
+                annotations,
+            },
+            Job::Compact {
+                request,
+                dest,
+                annotations,
+            } => Active::Compact {
+                request,
+                dest,
+                annotations,
+            },
+            Job::Extract {
+                request,
+                dest,
+                pages,
+                annotations,
+            } => {
+                if same_file(&dest, &self.info.path) {
+                    (self.emit)(Event::JobFailed {
+                        request,
+                        kind: JobKind::Extract,
+                        error: crate::i18n::pick(
+                            "请选择其他路径，以免替换当前 PDF。",
+                            "Please choose a different path to avoid replacing the current PDF.",
+                        )
+                        .into(),
+                    });
+                    return;
+                }
+                let valid = !pages.is_empty()
+                    && pages.iter().all(|page| *page < page_count)
+                    && pages.iter().copied().collect::<HashSet<_>>().len() == pages.len();
+                let mut output = if valid {
+                    self.pdfium
+                        .create_new_pdf()
+                        .map_err(|error| match crate::i18n::current() {
+                            crate::i18n::Language::Zh => format!("无法创建提取的 PDF：{error}"),
+                            crate::i18n::Language::En => {
+                                format!("Could not create extracted PDF: {error}")
+                            }
+                        })
+                } else {
+                    Err(crate::i18n::pick(
+                        "所选页面已失效。",
+                        "Selected pages are no longer valid.",
+                    )
+                    .into())
+                };
+
+                if let Ok(document) = &mut output {
+                    let range = pages
+                        .iter()
+                        .map(|page| (page + 1).to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    if let Err(error) =
+                        document
+                            .pages_mut()
+                            .copy_pages_from_document(&self.document, &range, 0)
+                    {
+                        (self.emit)(Event::JobFailed {
+                            request,
+                            kind: JobKind::Extract,
+                            error: match crate::i18n::current() {
+                                crate::i18n::Language::Zh => format!("无法复制所选页面：{error}"),
+                                crate::i18n::Language::En => {
+                                    format!("Could not copy selected pages: {error}")
+                                }
+                            },
+                        });
+                        return;
+                    }
+                    if let Some(snapshot) = annotations.filter(|s| s.has_any_annotations()) {
+                        let mut extracted_pages = std::collections::HashMap::new();
+                        for (new_slot, &old_slot) in pages.iter().enumerate() {
+                            if let Some(list) = snapshot.pages.get(&old_slot)
+                                && !list.is_empty()
+                            {
+                                extracted_pages.insert(new_slot as u32, list.clone());
+                            }
+                        }
+                        if !extracted_pages.is_empty() {
+                            let extracted_snapshot =
+                                crate::annotation::rasterize::AnnotationExportSnapshot {
+                                    visible: snapshot.visible,
+                                    pages: extracted_pages,
+                                };
+                            if let Err(error) =
+                                crate::annotation::pdf_sync::apply_annotations_to_document(
+                                    document,
+                                    &extracted_snapshot,
+                                    crate::annotation::rasterize::STAMP_DPI,
+                                )
+                            {
+                                (self.emit)(Event::JobFailed {
+                                    request,
+                                    kind: JobKind::Extract,
+                                    error,
+                                });
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                match output {
+                    Ok(output) => {
+                        let total = pages.len() as u32;
+                        (self.emit)(Event::Progress {
+                            request,
+                            kind: JobKind::Extract,
+                            done: total,
+                            total,
+                        });
+                        Active::Extract {
+                            request,
+                            dest,
+                            total,
+                            output,
+                        }
+                    }
+                    Err(error) => {
+                        (self.emit)(Event::JobFailed {
+                            request,
+                            kind: JobKind::Extract,
+                            error,
+                        });
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Appends one page's worth of selected text.
+    pub(super) fn copy_step(&mut self) {
+        let Some(mut copy) = self.copy.take() else {
+            return;
+        };
+
+        let CopyRequest {
+            from,
+            to,
+            granularity,
+        } = copy.request;
+        let last = (self.info.pages.len() as u32).saturating_sub(1);
+
+        if copy.page > to.page.min(last) || self.info.pages.is_empty() {
+            (self.emit)(Event::Copied(
+                copy.out.trim_end_matches(['\n', ' ']).to_owned(),
+            ));
+            return;
+        }
+
+        let page = copy.page;
+
+        if let Some(text) = self
+            .with_passing_page(page, |page| extract(page, false))
+            .flatten()
+        {
+            let range = text::selected_range(&text, page, &from, &to, granularity);
+            let piece = text.text(range);
+
+            if !copy.out.is_empty() && !copy.out.ends_with('\n') && !piece.is_empty() {
+                copy.out.push('\n');
+            }
+            copy.out.push_str(&piece);
+        }
+
+        copy.page += 1;
+        self.copy = Some(copy);
+    }
+
+    /// Searches on: past the pages known not to hold the query, which cost
+    /// next to nothing, and through one that might.
+    pub(super) fn search_step(&mut self) {
+        let Some(mut search) = self.search.take() else {
+            return;
+        };
+
+        let pages = self.info.pages.len() as u32;
+
+        // Bounded, so that a long run of misses cannot hold up a tile.
+        for _ in 0..SEARCH_STRIDE {
+            let ruled_out = search.done < pages
+                && self.haystacks[((search.from + search.done) % pages) as usize]
+                    .as_ref()
+                    .is_some_and(|haystack| !haystack.contains(&search.needle));
+
+            if !ruled_out {
+                break;
+            }
+
+            search.done += 1;
+        }
+
+        if search.done >= pages || search.found >= MATCH_LIMIT {
+            (self.emit)(Event::SearchDone {
+                doc: self.info.id,
+                search: search.id,
+                capped: search.found >= MATCH_LIMIT,
+            });
+            return;
+        }
+
+        let index = (search.from + search.done) % pages;
+
+        // Still to be ruled out; the next step takes it from there.
+        if self.haystacks[index as usize]
+            .as_ref()
+            .is_some_and(|haystack| !haystack.contains(&search.needle))
+        {
+            self.search = Some(search);
+            return;
+        }
+
+        let text = self
+            .with_passing_page(index, |page| extract(page, false))
+            .flatten();
+
+        if let Some(text) = text {
+            self.remember(index, &text);
+
+            let matches: Vec<Match> = text
+                .find(&search.needle)
+                .into_iter()
+                .map(|range| Match {
+                    page: index,
+                    start: range.start,
+                    rects: text.rects(range),
+                })
+                .filter(|found| !found.rects.is_empty())
+                .take(MATCH_LIMIT - search.found)
+                .collect();
+
+            if !matches.is_empty() {
+                search.found += matches.len();
+
+                (self.emit)(Event::Matches {
+                    doc: self.info.id,
+                    search: search.id,
+                    matches,
+                });
+            }
+        }
+
+        search.done += 1;
+        self.search = Some(search);
+    }
+
+    /// Advances the active job by one page.
+    pub(super) fn step(&mut self) {
+        let Some(job) = self.job.take() else {
+            return;
+        };
+
+        let kind = job.kind();
+        let request = match &job {
+            Active::Raster { request, .. }
+            | Active::Estimate { request, .. }
+            | Active::Export { request, .. }
+            | Active::Print { request, .. }
+            | Active::Save { request, .. }
+            | Active::Extract { request, .. }
+            | Active::Compact { request, .. } => *request,
+        };
+        let page_count = self.info.pages.len() as u32;
+
+        let outcome: Result<Option<Active>, String> = match job {
+            Active::Raster {
+                request,
+                dest,
+                settings,
+                pages,
+                done,
+                mut output,
+                annotations,
+            } => (|| {
+                if let Some(&page) = pages.get(done) {
+                    let size = self.info.pages[page as usize];
+                    let stem = self
+                        .info
+                        .path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy();
+                    let mut image = raster::render(&self.document, page, size, settings)?;
+                    if let Some(anns) = annotations.as_ref().and_then(|s| s.page_visible(page)) {
+                        crate::annotation::rasterize::composite_annotations_onto_rgb(
+                            &mut image,
+                            anns,
+                            iced::Size::new(size.width, size.height),
+                        );
+                    }
+                    output.add(&stem, page, page_count, size, &image, settings)?;
+                    let total = pages.len() as u32;
+                    (self.emit)(Event::Progress {
+                        request,
+                        kind,
+                        done: (done + 1) as u32,
+                        total,
+                    });
+                    Ok(Some(Active::Raster {
+                        request,
+                        dest,
+                        settings,
+                        pages,
+                        done: done + 1,
+                        output,
+                        annotations,
+                    }))
+                } else {
+                    match &mut output {
+                        raster::Output::Pdf(document) => atomic_save(document, &dest)?,
+                        raster::Output::Images(_) => output.publish_images(&dest)?,
+                    }
+                    (self.emit)(Event::Exported {
+                        request,
+                        path: dest,
+                    });
+                    Ok(None)
+                }
+            })(),
+            Active::Estimate {
+                request,
+                settings,
+                samples,
+                done,
+                bytes,
+                area,
+            } => {
+                let estimate = (|| {
+                    if done < samples.len() {
+                        let page = samples[done];
+                        let size = self.info.pages[page as usize];
+                        let image = raster::render(&self.document, page, size, settings)?;
+                        let length = raster::jpeg(&image, settings.quality)?.len() as u64;
+                        Ok(Some(Active::Estimate {
+                            request,
+                            settings,
+                            samples,
+                            done: done + 1,
+                            bytes: bytes + length,
+                            area: area + f64::from(size.width) * f64::from(size.height),
+                        }))
+                    } else {
+                        let total_area: f64 = self
+                            .info
+                            .pages
+                            .iter()
+                            .map(|p| f64::from(p.width) * f64::from(p.height))
+                            .sum();
+                        let estimated = (bytes as f64 * total_area / area.max(1.0)) as u64
+                            + u64::from(page_count) * 1024
+                            + 4096;
+                        (self.emit)(Event::RasterEstimated {
+                            doc: self.info.id,
+                            request,
+                            bytes: Ok(estimated),
+                        });
+                        Ok(None)
+                    }
+                })();
+                match estimate {
+                    Ok(next) => Ok(next),
+                    Err(error) => {
+                        (self.emit)(Event::RasterEstimated {
+                            doc: self.info.id,
+                            request,
+                            bytes: Err(error),
+                        });
+                        Ok(None)
+                    }
+                }
+            }
+            Active::Export {
+                request,
+                dest,
+                targets,
+                done,
+                mut pages,
+            } => {
+                if let Some(&page) = targets.get(done) {
+                    let size = self.size(page).unwrap_or(PageSize {
+                        width: 612.0,
+                        height: 792.0,
+                    });
+                    let (text, rules) = self
+                        .with_passing_page(page, |page| {
+                            (extract(page, true).unwrap_or_default(), rules(page))
+                        })
+                        .unwrap_or_default();
+
+                    pages.push(markdown::Page::new(&text, size, rules));
+
+                    let total = targets.len() as u32;
+                    (self.emit)(Event::Progress {
+                        request,
+                        kind,
+                        done: (done + 1) as u32,
+                        total,
+                    });
+
+                    Ok(Some(Active::Export {
+                        request,
+                        dest,
+                        targets,
+                        done: done + 1,
+                        pages,
+                    }))
+                } else {
+                    let is_full_order = targets.len() == page_count as usize
+                        && targets
+                            .iter()
+                            .enumerate()
+                            .all(|(index, &page)| page == index as u32);
+                    let output = if is_full_order {
+                        markdown::render(&pages, &self.info.outline)
+                    } else {
+                        let remapped = remap_outline(&self.info.outline, &targets);
+                        markdown::render(&pages, &remapped)
+                    };
+
+                    match atomic_write(&dest, output.as_bytes()) {
+                        Ok(()) => {
+                            (self.emit)(Event::Exported {
+                                request,
+                                path: dest,
+                            });
+                            Ok(None)
+                        }
+                        Err(error) => Err(error.to_string()),
+                    }
+                }
+            }
+            Active::Print {
+                request,
+                mut session,
+            } => match session.step() {
+                Ok(Some((done, total))) => {
+                    (self.emit)(Event::Progress {
+                        request,
+                        kind,
+                        done,
+                        total,
+                    });
+                    Ok(Some(Active::Print { request, session }))
+                }
+                Ok(None) => {
+                    (self.emit)(Event::Printed { request });
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            },
+            Active::Save {
+                request,
+                dest,
+                annotations,
+            } => match self.save_current(dest.clone(), annotations) {
+                Ok(info) => {
+                    (self.emit)(Event::Saved {
+                        request,
+                        info,
+                        path: dest,
+                    });
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            },
+            Active::Compact {
+                request,
+                dest,
+                annotations,
+            } => (|| {
+                if crate::formats::is_image(&self.info.path)
+                    && (!crate::formats::is_pdf(&dest) || same_file(&dest, &self.info.path))
+                {
+                    return Err(
+                        crate::i18n::pick("请选择新的 PDF 文件", "Choose a new PDF file").into(),
+                    );
+                }
+                let before = fs::metadata(&self.info.path)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0);
+                let stamped = self.document_with_annotations(annotations.as_ref())?;
+                let doc_to_save = stamped.as_ref().unwrap_or(&self.document);
+                let temp = stage_save(doc_to_save, &dest)?;
+                drop(stamped);
+                let after = fs::metadata(&temp).map(|meta| meta.len()).unwrap_or(0);
+                let same_path = same_file(&dest, &self.info.path);
+                let replaced = !same_path || after < before;
+
+                if same_path && after >= before {
+                    let _ = fs::remove_file(&temp);
+                } else if same_path {
+                    self.replace_document(&temp, &dest)?;
+                    let info = Arc::new(self.saved_info(&dest));
+                    self.source_outline = info.outline.clone();
+                    self.source_title = info.title.clone();
+                    self.info = info.clone();
+                    self.source_baseline = None;
+                    self.modified = false;
+                    (self.emit)(Event::Saved {
+                        request,
+                        info,
+                        path: dest.clone(),
+                    });
+                } else {
+                    publish_save(&temp, &dest).inspect_err(|_| {
+                        let _ = fs::remove_file(&temp);
+                    })?;
+                }
+
+                (self.emit)(Event::Compacted {
+                    request,
+                    path: dest,
+                    before,
+                    after,
+                    replaced,
+                });
+                Ok(None)
+            })(),
+            Active::Extract {
+                request,
+                dest,
+                total,
+                output,
+            } => match atomic_save(&output, &dest) {
+                Ok(()) => {
+                    (self.emit)(Event::Extracted {
+                        request,
+                        path: dest,
+                        pages: total,
+                    });
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            },
+        };
+
+        match outcome {
+            Ok(next) => self.job = next,
+            Err(error) => (self.emit)(Event::JobFailed {
+                request,
+                kind,
+                error,
+            }),
+        }
+    }
+}
+
+fn resolve_export_pages(pages: Option<Vec<u32>>, page_count: u32) -> Result<Vec<u32>, String> {
+    if page_count == 0 {
+        return Err(
+            crate::i18n::pick("文档没有可导出的页面", "Document has no pages to export").into(),
+        );
+    }
+    match pages {
+        None => Ok((0..page_count).collect()),
+        Some(list) => {
+            let valid = !list.is_empty()
+                && list.iter().all(|page| *page < page_count)
+                && list.iter().copied().collect::<HashSet<_>>().len() == list.len();
+            if valid {
+                Ok(list)
+            } else {
+                Err(
+                    crate::i18n::pick("选中的导出页面无效", "Invalid pages selected for export")
+                        .into(),
+                )
+            }
+        }
+    }
+}
+

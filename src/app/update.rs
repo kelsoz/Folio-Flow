@@ -700,12 +700,15 @@ impl App {
             }
             Message::ZoomReset => self.viewer.zoom_to(1.0, None),
             Message::Fit(fit) => {
-                // Single-page fit buttons also reset an overscrolled canvas.
-                let fit = if self.viewer.fit() == fit && !self.viewer.single_page_canvas() {
-                    Fit::Manual
-                } else {
-                    fit
-                };
+                // Single-page fit buttons also reset an overscrolled canvas; on mixed-size
+                // documents, clicking the active fit button on a differently sized page
+                // refits to that page rather than toggling off to Manual.
+                let fit =
+                    if self.viewer.is_fitted_to_current(fit) && !self.viewer.single_page_canvas() {
+                        Fit::Manual
+                    } else {
+                        fit
+                    };
                 self.viewer.set_fit(fit);
             }
             Message::Undo => self.perform_undo(),

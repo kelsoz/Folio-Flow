@@ -41,6 +41,16 @@ impl Viewer {
             .fold(0.0, f64::max)
     }
 
+    pub(super) fn row_width(&self, page: u32) -> (f32, u32) {
+        let first = page / self.columns() * self.columns();
+        let end = (first + self.columns()).min(self.page_count());
+        let sum = (first..end)
+            .map(|p| self.size(p).width)
+            .sum::<f32>()
+            .max(1.0);
+        (sum, end.saturating_sub(first))
+    }
+
     pub(super) fn page_left(&self, page: u32) -> f64 {
         if !self.double_page {
             return (self.content_width() - self.size(page).width as f64 * self.ppp()) / 2.0;
@@ -790,11 +800,8 @@ impl Viewer {
             return None;
         }
 
-        let gap = if self.double_page && self.page_count() > 1 {
-            GAP
-        } else {
-            0.0
-        };
+        let (row_w, row_pages) = self.row_width(page);
+        let gap = if row_pages > 1 { GAP } else { 0.0 };
         let scrollbar = if self.presenting {
             0.0
         } else {
@@ -803,7 +810,7 @@ impl Viewer {
         let width = if self.presenting && fit == Fit::Page {
             self.viewport.width / (self.size(page).width * POINT)
         } else {
-            (self.viewport.width - 2.0 * MARGIN - scrollbar - gap) / (self.widest * POINT)
+            (self.viewport.width - 2.0 * MARGIN - scrollbar - gap) / (row_w * POINT)
         };
 
         match fit {
@@ -821,10 +828,20 @@ impl Viewer {
         }
     }
 
+    pub fn is_fitted_to_current(&self, fit: Fit) -> bool {
+        self.fit == fit
+            && self
+                .fit_zoom(fit, self.current_page())
+                .is_some_and(|target| (target.clamp(MIN_ZOOM, MAX_ZOOM) - self.zoom).abs() < 0.005)
+    }
+
     pub(super) fn refit(&mut self) {
         // Anchor at the top edge so the reader's place is kept.
         if let Some(zoom) = self.fit_zoom(self.fit, self.current_page()) {
             self.apply_zoom(zoom, Some(Point::ORIGIN));
+            if matches!(self.fit, Fit::Width | Fit::Page) && !self.single_page_canvas() {
+                self.scroll_x = self.max_scroll().0 / 2.0;
+            }
         }
     }
 

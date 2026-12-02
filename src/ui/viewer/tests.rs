@@ -2053,3 +2053,70 @@ fn offscreen_previous_page_annotations_do_not_corrupt_next_page_freehand_or_hand
         );
     }
 }
+
+#[test]
+fn fit_width_and_fit_page_use_current_page_dimensions_on_mixed_size_pdf() {
+    let mut viewer = Viewer::default();
+    viewer.set_viewport(Size::new(1000.0, 700.0));
+    viewer.set_document(Arc::new(DocInfo {
+        id: 1,
+        path: PathBuf::from("mixed.pdf"),
+        title: "Mixed".into(),
+        pages: vec![
+            // Wide landscape page (2x width of page 1).
+            PageSize {
+                width: 1200.0,
+                height: 600.0,
+            },
+            // Standard portrait page.
+            PageSize {
+                width: 600.0,
+                height: 800.0,
+            },
+        ],
+        outline: Vec::new(),
+    }));
+
+    // On page 0 (1200pt wide), Fit::Width fits page 0 to the viewport width.
+    viewer.go_to_page(0);
+    viewer.set_fit(Fit::Width);
+    let zoom_p0_width = viewer.zoom();
+    let rect_p0 = viewer.page_rect(0);
+    assert!(
+        (rect_p0.width - (1000.0 - 2.0 * MARGIN - SCROLLBAR_WIDTH)).abs() < 2.0,
+        "page 0 should fill viewport width: {rect_p0:?}"
+    );
+
+    // Move to page 1 (600pt wide): Fit::Width should fit page 1 (~2x zoom of page 0)
+    // and center page 1 horizontally inside the wider document canvas.
+    viewer.go_to_page(1);
+    assert!(!viewer.is_fitted_to_current(Fit::Width));
+    viewer.set_fit(Fit::Width);
+    assert!(viewer.is_fitted_to_current(Fit::Width));
+    assert!(
+        viewer.zoom() > zoom_p0_width * 1.8,
+        "page 1 fit-width zoom ({}) should be ~2x page 0 ({zoom_p0_width})",
+        viewer.zoom()
+    );
+    let rect_p1 = viewer.page_rect(1);
+    assert!(
+        (rect_p1.width - (1000.0 - 2.0 * MARGIN - SCROLLBAR_WIDTH)).abs() < 2.0,
+        "page 1 should fill viewport width: {rect_p1:?}"
+    );
+    assert!(
+        (rect_p1.center().x - 500.0).abs() < 8.0,
+        "page 1 should be horizontally centered in viewport: {rect_p1:?}"
+    );
+
+    // Fit::Page on page 0 vs page 1 also uses each page's own dimensions.
+    viewer.go_to_page(0);
+    viewer.set_fit(Fit::Page);
+    let zoom_p0_page = viewer.zoom();
+    viewer.go_to_page(1);
+    viewer.set_fit(Fit::Page);
+    let zoom_p1_page = viewer.zoom();
+    assert!(
+        (zoom_p0_page - zoom_p1_page).abs() > 0.01,
+        "expected distinct Fit::Page zooms for 1200x600 ({zoom_p0_page}) vs 600x800 ({zoom_p1_page})"
+    );
+}

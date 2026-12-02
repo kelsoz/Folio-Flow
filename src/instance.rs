@@ -14,6 +14,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
+/// Sentinel `hwnd` written by a leader process during early startup (before
+/// Iced creates its native `HWND`) so concurrent Explorer launches hand off
+/// their files into tabs instead of spawning duplicate windows.
+#[cfg(not(test))]
+const PENDING_WINDOW_HANDLE: isize = -1;
 /// Identifies Folio Flow document-activation `WM_COPYDATA` payloads.
 #[cfg(windows)]
 pub const ACTIVATE_DOCUMENT_MAGIC: usize = 0x464F_4C31;
@@ -550,25 +555,81 @@ fn write_open_tab_request(dir: &Path, target_pid: u32, paths: &[PathBuf]) -> std
     Ok(())
 }
 
-/// Attempts to route `paths` to an existing live Folio Flow window as new tabs,
-/// preferring the foreground window and falling back to the most recently
-/// focused window when all windows are in the background.
-pub fn try_open_in_existing_window(paths: &[PathBuf]) -> bool {
+/// Coordinates single-instance handoff during process startup.
+///
+/// Serializes concurrent launches (such as Windows Explorer spawning one
+/// process per selected PDF on multi-select → Open) under an OS named mutex so
+/// the first process claims leadership with [`PENDING_WINDOW_HANDLE`] and all
+/// sibling processes immediately hand off their paths to it as tabs.
+///
+/// Returns `true` if `paths` were handed off to another live instance and this
+/// process should exit immediately.
+pub fn coordinate_startup_handoff(paths: &[PathBuf], open_in_tabs: bool) -> bool {
     #[cfg(test)]
     {
-        let _ = paths;
+        let _ = (paths, open_in_tabs);
         false
     }
     #[cfg(not(test))]
     {
-        if paths.is_empty() {
-            return false;
-        }
-        let Some(dir) = instances_dir() else {
+        let Some(first) = paths.first() else {
             return false;
         };
-        try_open_in_existing_window_in(&dir, std::process::id(), paths, is_live_peer)
+
+        #[cfg(windows)]
+        let _launch_guard = WindowsLaunchMutex::acquire();
+
+        if try_activate_existing_document(first) {
+            return true;
+        }
+        if open_in_tabs {
+            if try_open_in_existing_window(paths) {
+                return true;
+            }
+            claim_startup_leader(paths);
+        }
+        false
     }
+}
+
+#[cfg(not(test))]
+fn claim_startup_leader(paths: &[PathBuf]) {
+    let mut keys = Vec::new();
+    let mut raw_paths = Vec::new();
+    for path in paths {
+        if path.as_os_str().is_empty() {
+            continue;
+        }
+        let key = normalize_document_key(path);
+        if !keys.contains(&key) {
+            keys.push(key);
+            raw_paths.push(path.to_string_lossy().into_owned());
+        }
+    }
+    if let Ok(mut state) = LOCAL.lock() {
+        if state.hwnd == 0 {
+            state.hwnd = PENDING_WINDOW_HANDLE;
+        }
+        state.focused = true;
+        state.last_focused_ms = now_epoch_ms();
+        state.documents = keys;
+        state.paths = raw_paths;
+        sync_local_record(&state);
+    }
+}
+
+/// Attempts to route `paths` to an existing live Folio Flow window as new tabs,
+/// preferring the foreground window and falling back to the most recently
+/// focused window when all windows are in the background.
+#[cfg(not(test))]
+fn try_open_in_existing_window(paths: &[PathBuf]) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let Some(dir) = instances_dir() else {
+        return false;
+    };
+    try_open_in_existing_window_in(&dir, std::process::id(), paths, is_live_peer)
 }
 
 fn try_open_in_existing_window_in(
@@ -656,12 +717,79 @@ fn take_pending_open_requests_in(dir: &Path, self_pid: u32) -> Vec<PathBuf> {
 }
 
 #[cfg(all(windows, not(test)))]
+struct WindowsLaunchMutex(windows::Win32::Foundation::HANDLE);
+
+#[cfg(all(windows, not(test)))]
+impl WindowsLaunchMutex {
+    fn acquire() -> Option<Self> {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        use windows::core::w;
+
+        // SAFETY: `CreateMutexW` with a static null-terminated wide string and
+        // `WaitForSingleObject` on the returned valid handle are FFI-safe.
+        unsafe {
+            let handle = CreateMutexW(None, false, w!("Local\\FolioFlow-SingleInstance-Launch"))
+                .ok()?;
+            let wait = WaitForSingleObject(handle, 2_000);
+            if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+                Some(Self(handle))
+            } else {
+                let _ = CloseHandle(handle);
+                None
+            }
+        }
+    }
+}
+
+#[cfg(all(windows, not(test)))]
+impl Drop for WindowsLaunchMutex {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::ReleaseMutex;
+
+        // SAFETY: `self.0` is an owned mutex handle acquired in `Self::acquire`.
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(all(windows, not(test)))]
+fn is_live_windows_pid(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: `OpenProcess` + `GetExitCodeProcess` + `CloseHandle` safely query
+    // process liveness without modifying the target process.
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut exit_code = 0_u32;
+        let ok = GetExitCodeProcess(handle, &mut exit_code).is_ok()
+            && exit_code == STILL_ACTIVE.0 as u32;
+        let _ = CloseHandle(handle);
+        ok
+    }
+}
+
+#[cfg(all(windows, not(test)))]
 fn is_live_windows_hwnd(hwnd: isize, expected_pid: u32) -> bool {
     use std::ffi::c_void;
 
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
 
+    if hwnd == PENDING_WINDOW_HANDLE {
+        return is_live_windows_pid(expected_pid);
+    }
     if hwnd == 0 {
         return false;
     }
@@ -686,6 +814,10 @@ fn send_activate_windows(record: &WindowRecord, payload: &[u8]) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
         AllowSetForegroundWindow, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_COPYDATA,
     };
+
+    if record.hwnd <= 0 {
+        return false;
+    }
 
     let hwnd = HWND(record.hwnd as *mut c_void);
     let copy_data = COPYDATASTRUCT {

@@ -153,15 +153,10 @@ fn main() -> iced::Result {
     if options.should_reuse_existing_window()
         && let Some(path) = options.file.as_deref()
     {
-        if instance::try_activate_existing_document(path) {
+        let mut all_paths = vec![path.to_path_buf()];
+        all_paths.extend(options.extra_files.iter().cloned());
+        if instance::coordinate_startup_handoff(&all_paths, preferences::load_open_in_tabs()) {
             return Ok(());
-        }
-        if preferences::load_open_in_tabs() {
-            let mut all_paths = vec![path.to_path_buf()];
-            all_paths.extend(options.extra_files.iter().cloned());
-            if instance::try_open_in_existing_window(&all_paths) {
-                return Ok(());
-            }
         }
     }
 

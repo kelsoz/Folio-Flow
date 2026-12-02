@@ -4059,3 +4059,35 @@ fn alt_drag_clones_page_with_mid_drag_flyback_and_undo() {
     assert_eq!(app.order.as_sources(), &[0, 1, 2]);
     assert!(!app.is_dirty());
 }
+
+#[test]
+fn viewer_wheel_scroll_reveals_active_page_in_sidebar_consistently() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    // Use a short sidebar height so page 3 is initially below the sidebar viewport.
+    app.sidebar.open = true;
+    app.sidebar.show(sidebar::Tab::Pages);
+    app.sidebar.set_pages_size(
+        Size::new(220.0, 160.0),
+        app.viewer.page_count(),
+        &app.order,
+        &app.viewer_order,
+    );
+    assert_eq!(app.current_page(), 0);
+    assert_eq!(app.sidebar.offset, 0.0);
+
+    // Smooth wheel-scroll the viewer down to the last page via Message::Animate.
+    app.viewer.wheel_by(0.0, 10_000.0);
+    let start = Instant::now();
+    for step in 1..=40 {
+        let _ = app.update(Message::Animate(start + Duration::from_millis(step * 16)));
+    }
+    assert_eq!(app.current_page(), 2);
+    assert!(
+        app.sidebar.offset > 0.0,
+        "sidebar should scroll to reveal the active page after viewer wheel scroll"
+    );
+}

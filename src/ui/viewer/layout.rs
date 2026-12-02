@@ -504,6 +504,11 @@ impl Viewer {
         if !active {
             self.wheel = None;
         }
+        if let Some(page) = self.reading_page
+            && !self.is_page_in_viewport(page)
+        {
+            self.reading_page = None;
+        }
     }
 
     /// Scrolls by a fraction of the viewport height.

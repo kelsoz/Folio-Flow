@@ -156,11 +156,20 @@ impl App {
                     self.sync();
                 }
                 if self.viewer.scrolling() {
+                    let page_before = self.current_page();
                     self.viewer.advance_scroll(now);
                     self.sync();
-                    self.refresh_page_input();
-                    self.sync_active_tab_slot();
-                    self.sync_instance_documents();
+                    let page = self.current_page();
+                    if page != page_before {
+                        self.refresh_page_input();
+                        self.sidebar.reveal_source(
+                            self.viewer_source(page),
+                            &self.order,
+                            &self.viewer_order,
+                        );
+                        self.sync_active_tab_slot();
+                        self.sync_instance_documents();
+                    }
                 }
                 self.motion.advance(now);
                 self.dialog_motion.advance(now);

@@ -3,8 +3,6 @@
 //! Both surfaces are generated declaratively from [`TOOL_REGISTRY`] and
 //! [`ToolCapabilities`], keeping future tool additions localized to `tool.rs`.
 
-use std::time::Duration;
-
 use iced::keyboard;
 use iced::widget::{
     button, column, container, mouse_area, row, slider, space, text, text_editor, tooltip,
@@ -296,14 +294,7 @@ fn rail_tool_button<'a>(
             .style(move |_, status| theme::ghost_button(palette, status, active)),
     );
 
-    tooltip(
-        btn,
-        crate::ui::hint(palette, label),
-        tooltip::Position::Left,
-    )
-    .gap(10)
-    .delay(Duration::from_millis(380))
-    .into()
+    crate::ui::tip(palette, btn, label, tooltip::Position::Left)
 }
 
 fn visibility_button<'a>(app: &'a App) -> Element<'a, Message> {
@@ -335,14 +326,7 @@ fn visibility_button<'a>(app: &'a App) -> Element<'a, Message> {
             .style(move |_, status| theme::ghost_button(palette, status, false)),
     );
 
-    tooltip(
-        btn,
-        crate::ui::hint(palette, label),
-        tooltip::Position::Left,
-    )
-    .gap(10)
-    .delay(Duration::from_millis(380))
-    .into()
+    crate::ui::tip(palette, btn, label, tooltip::Position::Left)
 }
 
 fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
@@ -379,27 +363,24 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
     } else {
         palette.faint
     };
-    let del_btn = button(container(Icon::Delete.view(13.0, del_color)).center(22.0))
-        .padding(0)
-        .on_press_maybe(
-            can_delete.then_some(Message::Annotation(AnnotationMessage::DeleteSelected)),
-        )
-        .style(move |_, status| theme::ghost_button(palette, status, false));
+    let del_btn = crate::ui::tactile::press_bounce(
+        button(container(Icon::Delete.view(13.0, del_color)).center(22.0))
+            .padding(0)
+            .on_press_maybe(
+                can_delete.then_some(Message::Annotation(AnnotationMessage::DeleteSelected)),
+            )
+            .style(move |_, status| theme::ghost_button(palette, status, false)),
+    );
 
     let delete_control: Element<'_, Message> = if can_delete {
-        tooltip(
+        crate::ui::tip(
+            palette,
             del_btn,
-            crate::ui::hint(
-                palette,
-                lang.pick("删除标注  Delete", "Delete annotation  Delete"),
-            ),
+            lang.pick("删除标注  Delete", "Delete annotation  Delete"),
             tooltip::Position::Top,
         )
-        .gap(6)
-        .delay(Duration::from_millis(350))
-        .into()
     } else {
-        del_btn.into()
+        del_btn
     };
 
     let header = row![

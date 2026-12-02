@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::time::Duration;
 use std::time::Instant;
 
 use iced::advanced::Renderer as _;
@@ -606,10 +605,7 @@ fn footer_bar(app: &App) -> Element<'_, Message> {
                     .on_press_maybe(msg)
                     .style(move |_, status| theme::ghost_button(palette, status, false)),
             );
-            tooltip(btn, crate::ui::hint(palette, tip), tooltip::Position::Top)
-                .gap(6)
-                .delay(Duration::from_millis(400))
-                .into()
+            crate::ui::tip(palette, btn, tip, tooltip::Position::Top)
         };
 
     let insert_btn = footer_icon_button(
@@ -1705,6 +1701,8 @@ fn scroll_offset(point: Point, height: f32, layout: &PageLayout, drag: &ScrollDr
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use iced::widget::canvas::Program;
 
     use super::*;

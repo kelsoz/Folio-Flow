@@ -724,19 +724,7 @@ pub fn windows_inline_strip<'a>(
             ))
             .width(Fill)
             .height(height)
-            .style(move |_, status| {
-                let base = theme::scroller(palette, status);
-                let mut rail = base.horizontal_rail;
-                rail.background = None;
-                rail.scroller.background = Color::TRANSPARENT.into();
-                scrollable::Style {
-                    container: container::Style::default(),
-                    vertical_rail: rail,
-                    horizontal_rail: rail,
-                    gap: None,
-                    auto_scroll: base.auto_scroll,
-                }
-            })
+            .style(move |_, status| theme::hidden_scroller(palette, status))
             .into()
     } else {
         strip_content

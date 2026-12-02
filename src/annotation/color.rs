@@ -159,7 +159,7 @@ fn color_swatch<'a>(
             }
         });
 
-    button(container(inner).center(SWATCH_SIZE))
+    let btn = button(container(inner).center(SWATCH_SIZE))
         .width(SWATCH_SIZE)
         .height(SWATCH_SIZE)
         .padding(0)
@@ -181,8 +181,8 @@ fn color_swatch<'a>(
                 },
                 ..button::Style::default()
             }
-        })
-        .into()
+        });
+    crate::ui::tactile::press_bounce(btn)
 }
 
 #[cfg(test)]

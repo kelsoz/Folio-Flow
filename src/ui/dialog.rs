@@ -185,10 +185,12 @@ fn title<'a>(value: &'a str, palette: theme::Palette) -> Element<'a, Message> {
             .size(19)
             .color(palette.text),
         space().width(Fill),
-        button(super::icon::Icon::Close.view(16.0, palette.muted))
-            .padding(6)
-            .on_press(Message::DialogClose)
-            .style(move |_, status| theme::ghost_button(palette, status, false))
+        super::tactile::press_bounce(
+            button(super::icon::Icon::Close.view(16.0, palette.muted))
+                .padding(6)
+                .on_press(Message::DialogClose)
+                .style(move |_, status| theme::ghost_button(palette, status, false)),
+        )
     ]
     .align_y(Center)
     .into()

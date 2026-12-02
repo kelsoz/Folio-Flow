@@ -344,13 +344,14 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     } else {
         space().width(0).height(0).into()
     };
-    let mut layers = stack![below_chrome, chrome_slot];
-
-    if !app.immersive
+    let tab_bar_slot: Element<'a, Message> = if !app.immersive
         && let Some(tab_bar) = tabs::view(app, size.width, top_layout)
     {
-        layers = layers.push(tab_bar);
-    }
+        tab_bar
+    } else {
+        space().width(0).height(0).into()
+    };
+    let mut layers = stack![below_chrome, chrome_slot, tab_bar_slot];
 
     if let Some(annotation_overlay) = crate::annotation::ui::view(app, size, top_layout) {
         layers = layers.push(annotation_overlay);
@@ -655,7 +656,9 @@ fn navigation_capsule(app: &App) -> Element<'_, Message> {
     let back_page = app.navigation_back_page();
     let forward_page = app.navigation_forward_page();
 
-    let capsule = container(
+    let capsule = surface::glass(
+        surface::SurfaceKind::Capsule,
+        palette,
         row![
             navigation_tool(
                 app,
@@ -675,8 +678,7 @@ fn navigation_capsule(app: &App) -> Element<'_, Message> {
         .spacing(2)
         .align_y(Center),
     )
-    .padding([5, 6])
-    .style(move |_| theme::capsule(palette));
+    .padding([5, 6]);
 
     mouse_area(capsule)
         .on_press(Message::DialogIgnore)
@@ -729,9 +731,23 @@ fn navigation_tool<'a>(
         btn
     };
 
-    tooltip(content, hint(palette, label), tooltip::Position::Top)
+    tip(palette, content, label, tooltip::Position::Top)
+}
+
+/// Canonical tooltip delay shared across all floating controls.
+pub(crate) const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
+
+/// Canonical tooltip wrapper ensuring uniform delay, gap, and styling across
+/// every toolbar, sidebar, tab strip, and annotation control.
+pub(crate) fn tip<'a>(
+    palette: Palette,
+    content: impl Into<Element<'a, Message>>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    position: tooltip::Position,
+) -> Element<'a, Message> {
+    tooltip(content, hint(palette, label), position)
         .gap(8)
-        .delay(Duration::from_millis(450))
+        .delay(TOOLTIP_DELAY)
         .into()
 }
 
@@ -750,17 +766,17 @@ pub(crate) fn tool<'a>(
         _ => palette.muted,
     };
 
-    tooltip(
-        button(container(icon.view(16.0, color)).center(theme::CONTROL))
-            .padding(0)
-            .on_press_maybe(message)
-            .style(move |_, status| theme::ghost_button(palette, status, active)),
-        hint(palette, label),
+    tip(
+        palette,
+        tactile::press_bounce(
+            button(container(icon.view(16.0, color)).center(theme::CONTROL))
+                .padding(0)
+                .on_press_maybe(message)
+                .style(move |_, status| theme::ghost_button(palette, status, active)),
+        ),
+        label,
         tooltip::Position::Bottom,
     )
-    .gap(8)
-    .delay(Duration::from_millis(450))
-    .into()
 }
 
 fn more_menu(app: &App, available_width: f32) -> Element<'_, Message> {
@@ -1095,14 +1111,16 @@ fn welcome(app: &App) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
 
-    let open = button(
-        text(lang.pick("打开 PDF 或图片", "Open PDF or image"))
-            .size(theme::TEXT)
-            .font(strong()),
-    )
-    .padding([8, 16])
-    .on_press(Message::OpenDialog)
-    .style(move |_, status| theme::primary_button(palette, status));
+    let open = tactile::press_bounce(
+        button(
+            text(lang.pick("打开 PDF 或图片", "Open PDF or image"))
+                .size(theme::TEXT)
+                .font(strong()),
+        )
+        .padding([8, 16])
+        .on_press(Message::OpenDialog)
+        .style(move |_, status| theme::primary_button(palette, status)),
+    );
 
     container(
         column![

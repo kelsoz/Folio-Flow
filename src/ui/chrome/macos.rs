@@ -193,19 +193,17 @@ fn header_icon_button<'a>(
         _ => palette.muted,
     };
 
-    tooltip(
-        super::block_window_drag(
+    crate::ui::tip(
+        palette,
+        super::block_window_drag(crate::ui::tactile::press_bounce(
             button(container(icon.view(15.0, icon_color)).center(28.0))
                 .padding(0)
                 .on_press_maybe(message)
                 .style(move |_, status| theme::macos_sidebar_button(palette, status, highlighted)),
-        ),
-        crate::ui::hint(palette, label),
+        )),
+        label,
         tooltip::Position::Bottom,
     )
-    .gap(8)
-    .delay(Duration::from_millis(450))
-    .into()
 }
 
 fn document_header(app: &App, available_width: f32) -> Element<'_, Message> {

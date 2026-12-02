@@ -19,18 +19,7 @@ use super::{
 };
 
 pub(super) fn capsule_scroller(palette: Palette, status: scrollable::Status) -> scrollable::Style {
-    let base = theme::scroller(palette, status);
-    let mut rail = base.horizontal_rail;
-    rail.background = None;
-    rail.scroller.background = Color::TRANSPARENT.into();
-
-    scrollable::Style {
-        container: container::Style::default(),
-        vertical_rail: rail,
-        horizontal_rail: rail,
-        gap: None,
-        auto_scroll: base.auto_scroll,
-    }
+    theme::hidden_scroller(palette, status)
 }
 
 /// Fixed leading width inside the Windows left capsule: outer padding (20) +
@@ -538,29 +527,29 @@ pub(super) fn compact_readout<'a>(
 ) -> Element<'a, Message> {
     let palette = app.palette;
     let hover = app.toolbar_hover(control);
-    let label = button(
-        container(
-            text(readout)
-                .size(11)
-                .color(palette.muted)
-                .wrapping(text::Wrapping::None),
+    let label = crate::ui::tactile::press_bounce(
+        button(
+            container(
+                text(readout)
+                    .size(11)
+                    .color(palette.muted)
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(SLIDER_LABEL_WIDTH)
+            .center_y(theme::CONTROL)
+            .align_x(Center),
         )
-        .width(SLIDER_LABEL_WIDTH)
-        .center_y(theme::CONTROL)
-        .align_x(Center),
-    )
-    .padding(0)
-    .on_press(reset)
-    .style(move |_, status| theme::ghost_button_motion(palette, status, false, hover));
+        .padding(0)
+        .on_press(reset)
+        .style(move |_, status| theme::ghost_button_motion(palette, status, false, hover)),
+    );
 
-    tooltip(
+    crate::ui::tip(
+        palette,
         hover_area(block_window_drag(label), control),
-        crate::ui::hint(palette, tip),
+        tip,
         tooltip::Position::Bottom,
     )
-    .gap(8)
-    .delay(Duration::from_millis(450))
-    .into()
 }
 
 pub(super) fn hover_area<'a>(
@@ -598,14 +587,12 @@ pub(super) fn icon_tool<'a>(
             .style(move |_, status| theme::ghost_button_motion(palette, status, active, hover)),
     ));
 
-    tooltip(
+    crate::ui::tip(
+        palette,
         hover_area(button, control),
-        crate::ui::hint(palette, label),
+        label,
         tooltip::Position::Bottom,
     )
-    .gap(8)
-    .delay(Duration::from_millis(450))
-    .into()
 }
 
 pub(super) fn tool<'a>(

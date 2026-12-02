@@ -219,7 +219,11 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     .height(1)
     .style(move |_| theme::canvas(palette));
 
-    let mut layers = stack![background, mark];
+    // Group all document/transition/sidebar layers below the top chrome into
+    // `below_chrome` so conditional children (view veil, transitions, sidebar,
+    // resize handle, text editor) NEVER shift `chrome::view`'s index in the
+    // root `stack!` or reset its stateful tactile widgets.
+    let mut below_chrome = stack![background, mark];
 
     if app.viewer.document().is_some() {
         let content: Element<'a, Message> = match app.view_mode {
@@ -248,14 +252,15 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
             }
         };
 
-        layers = layers.push(container(content).width(Fill).height(Fill).padding(padding));
+        below_chrome =
+            below_chrome.push(container(content).width(Fill).height(Fill).padding(padding));
         if let Some(text_overlay) = crate::annotation::ui::text_editor_overlay(app, size) {
-            layers = layers.push(text_overlay);
+            below_chrome = below_chrome.push(text_overlay);
         }
     } else if app.opening.is_some() {
-        layers = layers.push(space().width(Fill).height(Fill));
+        below_chrome = below_chrome.push(space().width(Fill).height(Fill));
     } else {
-        layers = layers.push(welcome(app));
+        below_chrome = below_chrome.push(welcome(app));
     }
 
     if let Some(transition) = &app.view_transition {
@@ -264,31 +269,29 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
             .width(Fill)
             .height(Fill)
             .clip(true);
-        layers = layers.push(
-            container(clipped)
-                .width(Fill)
-                .height(Fill)
-                .padding(Padding {
-                    top: clip_top,
-                    ..Padding::ZERO
-                }),
-        );
+        below_chrome = below_chrome.push(container(clipped).width(Fill).height(Fill).padding(
+            Padding {
+                top: clip_top,
+                ..Padding::ZERO
+            },
+        ));
     }
 
     let veil = app.motion.view_veil();
     if veil > 0.001 {
-        layers = layers.push(container(space()).width(Fill).height(Fill).style(move |_| {
-            container::Style {
-                background: Some(
-                    Color {
-                        a: veil,
-                        ..palette.canvas
-                    }
-                    .into(),
-                ),
-                ..container::Style::default()
-            }
-        }));
+        below_chrome =
+            below_chrome.push(container(space()).width(Fill).height(Fill).style(move |_| {
+                container::Style {
+                    background: Some(
+                        Color {
+                            a: veil,
+                            ..palette.canvas
+                        }
+                        .into(),
+                    ),
+                    ..container::Style::default()
+                }
+            }));
     }
 
     let sidebar_progress = app.motion.sidebar.value.clamp(0.0, 1.0);
@@ -305,7 +308,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
             theme::ChromeStyle::Windows => bottom,
             theme::ChromeStyle::MacOs => bottom + theme::MAC_SIDEBAR_RADIUS,
         };
-        layers = layers.push(
+        below_chrome = below_chrome.push(
             container(sidebar::view(app, width))
                 .width(width + edge)
                 .height(Fill)
@@ -318,7 +321,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                 }),
         );
         if app.sidebar.open && sidebar_progress >= 0.99 {
-            layers = layers.push(
+            below_chrome = below_chrome.push(
                 container(sidebar::resize_handle(
                     palette,
                     width,
@@ -336,11 +339,17 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         }
     }
 
-    if !app.immersive {
-        layers = layers.push(chrome::view(app, size.width));
-        if let Some(tab_bar) = tabs::view(app, size.width, top_layout) {
-            layers = layers.push(tab_bar);
-        }
+    let chrome_slot: Element<'a, Message> = if !app.immersive {
+        chrome::view(app, size.width)
+    } else {
+        space().width(0).height(0).into()
+    };
+    let mut layers = stack![below_chrome, chrome_slot];
+
+    if !app.immersive
+        && let Some(tab_bar) = tabs::view(app, size.width, top_layout)
+    {
+        layers = layers.push(tab_bar);
     }
 
     if let Some(annotation_overlay) = crate::annotation::ui::view(app, size, top_layout) {

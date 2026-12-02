@@ -290,11 +290,103 @@ fn write_sidebar_width(path: &Path, width: Option<f32>) -> io::Result<()> {
     write_bytes_atomic(path, content.as_bytes())
 }
 
+/// Maps a BCP-47 / POSIX locale tag (e.g. `zh-CN`, `zh-Hans`, `zh_TW.UTF-8`,
+/// `en-US`, `ja-JP`) to the app's supported UI language: Chinese for any `zh`
+/// locale, English for everything else.
+#[cfg_attr(windows, allow(dead_code))]
+fn language_from_locale(locale: &str) -> Language {
+    let primary = locale
+        .trim()
+        .split(['-', '_', '.', '@'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if primary == "zh" || primary == "chinese" {
+        Language::Zh
+    } else {
+        Language::En
+    }
+}
+
+/// Queries the active OS display language for first-run initialization.
+fn system_language() -> Language {
+    #[cfg(windows)]
+    {
+        // Win32 `GetUserDefaultUILanguage` returns the active Windows UI LANGID.
+        // Primary language ID `0x04` (`LANG_CHINESE`) covers all Chinese variants
+        // (zh-CN, zh-TW, zh-HK, zh-SG, zh-MO, zh-Hans, zh-Hant).
+        unsafe extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        const LANG_CHINESE: u16 = 0x04;
+        // SAFETY: `GetUserDefaultUILanguage` takes no pointers and is always safe to call.
+        let lang_id = unsafe { GetUserDefaultUILanguage() };
+        if (lang_id & 0x03FF) == LANG_CHINESE {
+            Language::Zh
+        } else {
+            Language::En
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{CStr, c_char};
+
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject};
+
+        if let Some(cls) = AnyClass::get(c"NSLocale") {
+            // SAFETY: `preferredLanguages` returns an `NSArray<NSString *>` of BCP-47 tags.
+            unsafe {
+                let langs: *mut AnyObject = msg_send![cls, preferredLanguages];
+                if !langs.is_null() {
+                    let count: usize = msg_send![langs, count];
+                    if count > 0 {
+                        let first: *mut AnyObject = msg_send![langs, objectAtIndex: 0usize];
+                        if !first.is_null() {
+                            let utf8: *const c_char = msg_send![first, UTF8String];
+                            if !utf8.is_null() {
+                                return language_from_locale(
+                                    &CStr::from_ptr(utf8).to_string_lossy(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Language::En
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(value) = std::env::var(key)
+                && !value.trim().is_empty()
+            {
+                return language_from_locale(&value);
+            }
+        }
+        Language::En
+    }
+}
+
+/// Loads the persisted language preference; on first run (when `language.txt`
+/// does not exist yet), detects the OS display language once and saves it so
+/// subsequent OS language changes never override the user's app language.
+fn load_or_init_language_at(path: &Path, detect: impl FnOnce() -> Language) -> Language {
+    if let Some(saved) = read_language(path) {
+        return saved;
+    }
+    let detected = detect();
+    let _ = write_language(path, detected);
+    detected
+}
+
 pub fn load_language() -> Language {
     config_path("language.txt")
-        .ok()
-        .and_then(|path| read_language(&path))
-        .unwrap_or(Language::Zh)
+        .map(|path| load_or_init_language_at(&path, system_language))
+        .unwrap_or_else(|_| system_language())
 }
 
 pub fn save_language(language: Language) -> io::Result<()> {
@@ -518,6 +610,41 @@ mod tests {
         std::fs::write(&path, "unexpected\n").unwrap();
         assert_eq!(super::read_language(&path), Some(Language::Zh));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn locale_tag_maps_chinese_to_zh_and_others_to_en() {
+        for zh in ["zh", "zh-CN", "zh-Hans", "zh-TW", "zh_HK.UTF-8", "ZH-SG"] {
+            assert_eq!(super::language_from_locale(zh), Language::Zh, "{zh}");
+        }
+        for other in ["en", "en-US", "ja-JP", "de-DE", "fr_FR.UTF-8", ""] {
+            assert_eq!(super::language_from_locale(other), Language::En, "{other}");
+        }
+    }
+
+    #[test]
+    fn first_run_language_detects_once_and_persists() {
+        let root =
+            std::env::temp_dir().join(format!("folio-language-first-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = root.join("language.txt");
+
+        // First run on a non-Chinese OS selects English and persists it.
+        assert_eq!(
+            super::load_or_init_language_at(&path, || Language::En),
+            Language::En
+        );
+        assert_eq!(super::read_language(&path), Some(Language::En));
+
+        // Subsequent runs ignore OS language changes (detector is never even called).
+        assert_eq!(
+            super::load_or_init_language_at(&path, || {
+                panic!("OS language must not be queried after first run")
+            }),
+            Language::En
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

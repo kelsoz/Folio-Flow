@@ -175,6 +175,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for PressBounce<'_, M
                 state.scale.set_spec(spring::TACTILE_PRESS);
                 state.scale.retarget(self.pressed_scale);
                 state.last_tick = Some(Instant::now());
+                kick_frames();
                 shell.request_redraw();
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.pressed => {
@@ -187,6 +188,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for PressBounce<'_, M
                     state.scale.velocity = state.scale.velocity.max(0.45);
                 }
                 state.last_tick = Some(Instant::now());
+                kick_frames();
                 shell.request_redraw();
             }
             Event::Mouse(mouse::Event::CursorMoved { .. })
@@ -511,6 +513,21 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SlidingSegment<'_
 
         if !animations_enabled() {
             return;
+        }
+
+        // Kick the frame subscription BEFORE `App::subscription()` runs after
+        // a click inside the segment, because `SlidingSegment::layout()` runs
+        // *after* `subscription()` and would otherwise miss the first frame.
+        if matches!(
+            event,
+            Event::Mouse(
+                mouse::Event::ButtonPressed(mouse::Button::Left)
+                    | mouse::Event::ButtonReleased(mouse::Button::Left)
+            )
+        ) && cursor.is_over(layout.bounds())
+        {
+            kick_frames();
+            shell.request_redraw();
         }
 
         let state = tree.state.downcast_mut::<SlidingSegmentState>();
@@ -874,6 +891,270 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SpringPop<'_, Mes
             viewport,
             translation,
         )
+    }
+}
+
+// ============================================================================
+// 4. Apple-style Spring Toggle Switch (with press stretch & Q-bounce slide)
+// ============================================================================
+
+/// Animated boolean switch whose circular knob glides across the pill track
+/// with a gentle Q-bounce spring and subtly elongates while pressed (iOS/macOS
+/// switch physics).
+pub fn spring_toggle<'a, Message: 'a>(
+    is_toggled: bool,
+    size: f32,
+    palette: crate::ui::theme::Palette,
+    on_toggle: impl Fn(bool) -> Message + 'a,
+) -> Element<'a, Message> {
+    Element::new(SpringToggle {
+        is_toggled,
+        size,
+        palette,
+        on_toggle: Box::new(on_toggle),
+    })
+}
+
+struct SpringToggle<'a, Message> {
+    is_toggled: bool,
+    size: f32,
+    palette: crate::ui::theme::Palette,
+    on_toggle: Box<dyn Fn(bool) -> Message + 'a>,
+}
+
+#[derive(Debug)]
+struct SpringToggleState {
+    initialized: bool,
+    last_toggled: bool,
+    pos: Spring,
+    stretch: Spring,
+    pressed: bool,
+    last_tick: Option<Instant>,
+}
+
+impl Default for SpringToggleState {
+    fn default() -> Self {
+        Self {
+            initialized: false,
+            last_toggled: false,
+            pos: Spring::with_spec(0.0, spring::SLIDING_PILL),
+            stretch: Spring::with_spec(0.0, spring::TACTILE_RELEASE),
+            pressed: false,
+            last_tick: None,
+        }
+    }
+}
+
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SpringToggle<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<SpringToggleState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(SpringToggleState::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(
+            Length::Fixed((self.size * 1.85).round()),
+            Length::Fixed(self.size),
+        )
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        _renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let state = tree.state.downcast_mut::<SpringToggleState>();
+        let target = if self.is_toggled { 1.0 } else { 0.0 };
+        if !state.initialized || !animations_enabled() {
+            state.pos = Spring::with_spec(target, spring::SLIDING_PILL);
+            state.stretch = Spring::with_spec(0.0, spring::TACTILE_RELEASE);
+            state.initialized = true;
+            state.last_toggled = self.is_toggled;
+        } else if state.last_toggled != self.is_toggled {
+            state.pos.retarget(target);
+            state.last_toggled = self.is_toggled;
+            state.last_tick = Some(Instant::now());
+            kick_frames();
+        }
+        layout::atomic(limits, (self.size * 1.85).round(), self.size)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<SpringToggleState>();
+        let bounds = layout.bounds();
+
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                if cursor.is_over(bounds) =>
+            {
+                state.pressed = true;
+                if animations_enabled() {
+                    state.stretch.set_spec(spring::TACTILE_PRESS);
+                    state.stretch.retarget(1.0);
+                    state.last_tick = Some(Instant::now());
+                    kick_frames();
+                    shell.request_redraw();
+                }
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.pressed => {
+                state.pressed = false;
+                if animations_enabled() {
+                    state.stretch.set_spec(spring::TACTILE_RELEASE);
+                    state.stretch.retarget(0.0);
+                    state.last_tick = Some(Instant::now());
+                    kick_frames();
+                    shell.request_redraw();
+                }
+                if cursor.is_over(bounds) {
+                    let next = !self.is_toggled;
+                    if animations_enabled() {
+                        state.pos.retarget(if next { 1.0 } else { 0.0 });
+                        state.last_toggled = next;
+                    }
+                    shell.publish((self.on_toggle)(next));
+                }
+                shell.capture_event();
+            }
+            Event::Window(window::Event::RedrawRequested(now))
+                if animations_enabled()
+                    && (spring_moving(&state.pos) || spring_moving(&state.stretch)) =>
+            {
+                let dt = state.last_tick.map_or(1.0 / 60.0, |prev| {
+                    now.saturating_duration_since(prev).as_secs_f32()
+                });
+                state.last_tick = Some(*now);
+                state.pos.advance(dt);
+                state.stretch.advance(dt);
+                if spring_moving(&state.pos) || spring_moving(&state.stretch) {
+                    shell.request_redraw();
+                } else {
+                    state.pos.value = state.pos.target;
+                    state.pos.velocity = 0.0;
+                    state.stretch.value = state.stretch.target;
+                    state.stretch.velocity = 0.0;
+                    state.last_tick = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        if cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::None
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_ref::<SpringToggleState>();
+        let bounds = layout.bounds();
+        let p = self.palette;
+        let t = if state.initialized {
+            state.pos.value.clamp(-0.08, 1.08)
+        } else if self.is_toggled {
+            1.0
+        } else {
+            0.0
+        };
+        let color_t = t.clamp(0.0, 1.0);
+        let hovered = cursor.is_over(bounds);
+
+        let off_bg = if hovered { p.hover } else { p.raised };
+        let track_bg = lerp_color(off_bg, p.accent, color_t);
+        let track_border_color = lerp_color(p.border, p.accent, color_t);
+
+        renderer.fill_quad(
+            Quad {
+                bounds,
+                border: Border {
+                    color: track_border_color,
+                    width: 1.0,
+                    radius: (bounds.height * 0.5).into(),
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            },
+            track_bg,
+        );
+
+        let pad = (bounds.height * 0.14).max(2.0);
+        let base_d = (bounds.height - 2.0 * pad).max(4.0);
+        let extra_w = base_d * 0.24 * state.stretch.value.clamp(0.0, 1.2);
+        let knob_w = base_d + extra_w;
+        let travel = (bounds.width - 2.0 * pad - knob_w).max(0.0);
+        let knob_x = bounds.x + pad + travel * t;
+        let knob_y = bounds.y + pad;
+
+        let knob_off = if p.is_dark {
+            iced::Color::from_rgb(0.86, 0.86, 0.88)
+        } else {
+            iced::Color::WHITE
+        };
+        let knob_color = lerp_color(knob_off, p.on_accent, color_t);
+
+        renderer.fill_quad(
+            Quad {
+                bounds: Rectangle {
+                    x: knob_x,
+                    y: knob_y,
+                    width: knob_w,
+                    height: base_d,
+                },
+                border: Border {
+                    radius: (base_d * 0.5).into(),
+                    ..Border::default()
+                },
+                shadow: Shadow {
+                    color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.16),
+                    offset: Vector::new(0.0, 1.0),
+                    blur_radius: 3.0,
+                },
+                snap: false,
+            },
+            knob_color,
+        );
+    }
+}
+
+fn lerp_color(a: iced::Color, b: iced::Color, t: f32) -> iced::Color {
+    iced::Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
     }
 }
 

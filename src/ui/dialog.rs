@@ -341,10 +341,12 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                         ]
                         .spacing(4)
                         .width(Fill),
-                        iced::widget::toggler(app.remember_reading)
-                            .on_toggle(|_| Message::ToggleRemember)
-                            .size(21)
-                            .style(move |_, status| theme::toggle(p, status))
+                        super::tactile::spring_toggle(
+                            app.remember_reading,
+                            21.0,
+                            p,
+                            |_| Message::ToggleRemember,
+                        )
                     ]
                     .align_y(Center),
                 )
@@ -363,10 +365,12 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                         ]
                         .spacing(4)
                         .width(Fill),
-                        iced::widget::toggler(app.open_in_tabs)
-                            .on_toggle(|_| Message::ToggleOpenInTabs)
-                            .size(21)
-                            .style(move |_, status| theme::toggle(p, status))
+                        super::tactile::spring_toggle(
+                            app.open_in_tabs,
+                            21.0,
+                            p,
+                            |_| Message::ToggleOpenInTabs,
+                        )
                     ]
                     .align_y(Center),
                 );

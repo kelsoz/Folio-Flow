@@ -1024,6 +1024,7 @@ pub fn input(palette: Palette, status: text_input::Status) -> text_input::Style 
     }
 }
 
+#[allow(dead_code)]
 pub fn toggle(
     palette: Palette,
     status: iced::widget::toggler::Status,

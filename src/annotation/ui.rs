@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use iced::keyboard;
 use iced::widget::{
-    button, column, container, mouse_area, row, slider, space, text, text_editor, toggler, tooltip,
+    button, column, container, mouse_area, row, slider, space, text, text_editor, tooltip,
 };
 use iced::{Border, Center, Color, Element, Fill, Length, Padding, Size, Vector, border};
 
@@ -493,10 +493,9 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
                 .size(11)
                 .color(palette.muted),
             space().width(Fill),
-            toggler(style.fill_enabled)
-                .size(16)
-                .on_toggle(|enabled| Message::Annotation(AnnotationMessage::ToggleFill(enabled)))
-                .style(move |_, status| theme::toggle(palette, status)),
+            crate::ui::tactile::spring_toggle(style.fill_enabled, 16.0, palette, |enabled| {
+                Message::Annotation(AnnotationMessage::ToggleFill(enabled))
+            },),
         ]
         .align_y(Center);
 

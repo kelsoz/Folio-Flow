@@ -175,6 +175,7 @@ impl Viewer {
         self.zoom
     }
 
+    #[cfg(test)]
     pub fn fit(&self) -> Fit {
         self.fit
     }
@@ -874,12 +875,40 @@ impl Viewer {
     }
 
     pub(super) fn refit_for(&mut self, page: u32) {
-        // Anchor at the top edge so the reader's place is kept.
-        if let Some(zoom) = self.fit_zoom(self.fit, page) {
-            self.apply_zoom(zoom, Some(Point::ORIGIN));
+        let Some(zoom) = self.fit_zoom(self.fit, page) else {
+            return;
+        };
+        let clamped = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let pinned = self.reading_page == Some(page);
+
+        if clamped != self.zoom && self.doc.is_some() {
+            let old_screen_y = self.page_top(page) - self.scroll_y;
+            let into_page = if old_screen_y < 0.0 {
+                (-old_screen_y) / self.ppp()
+            } else {
+                0.0
+            };
+            self.remember_stale_scale();
+            self.zoom = clamped;
+            if old_screen_y < 0.0 {
+                self.scroll_y = self.page_top(page) + into_page * self.ppp();
+            } else if self.fit == Fit::Width && !self.single_page_canvas() {
+                self.scroll_y = self.page_top(page) - GAP.min(MARGIN) as f64;
+            } else {
+                self.scroll_y = self.page_top(page) - old_screen_y;
+            }
             if matches!(self.fit, Fit::Width | Fit::Page) && !self.single_page_canvas() {
                 self.scroll_x = self.max_scroll().0 / 2.0;
             }
+            self.clamp();
+        } else {
+            self.zoom = clamped;
+            if matches!(self.fit, Fit::Width | Fit::Page) && !self.single_page_canvas() {
+                self.scroll_x = self.max_scroll().0 / 2.0;
+            }
+        }
+        if pinned && page < self.page_count() && self.is_page_in_viewport(page) {
+            self.reading_page = Some(page);
         }
     }
 
@@ -902,6 +931,7 @@ impl Viewer {
             self.wheel = None;
         } else if fit == Fit::Page {
             self.go_to_page(page);
+            self.scroll_x = self.max_scroll().0 / 2.0;
         }
     }
 

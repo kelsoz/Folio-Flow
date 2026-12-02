@@ -282,7 +282,7 @@ pub(super) fn read_tools_at(
                         Icon::FitWidth,
                         lang.pick("适合宽度  Ctrl+1", "Fit width  Ctrl+1"),
                         when_open(Message::Fit(Fit::Width)),
-                        doc.is_some() && app.viewer.fit() == Fit::Width,
+                        doc.is_some() && app.viewer.is_fitted_to_current(Fit::Width),
                     ))
                     .push(tool(
                         app,
@@ -290,7 +290,7 @@ pub(super) fn read_tools_at(
                         Icon::FitPage,
                         lang.pick("适合页面  Ctrl+2", "Fit page  Ctrl+2"),
                         when_open(Message::Fit(Fit::Page)),
-                        doc.is_some() && app.viewer.fit() == Fit::Page,
+                        doc.is_some() && app.viewer.is_fitted_to_current(Fit::Page),
                     ));
             }
         }

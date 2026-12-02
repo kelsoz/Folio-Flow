@@ -2198,6 +2198,29 @@ fn clicked_small_bottom_page_stays_active_until_scrolled_out_of_viewport() {
     assert_eq!(viewer.hit_page(click), Some(3));
     viewer.focus_page(3);
     assert_eq!(viewer.current_page(), 3);
+    assert!(
+        !viewer.is_fitted_to_current(Fit::Width),
+        "narrow clicked page 3 should not report fitted to wide page 0's Fit::Width zoom"
+    );
+
+    // Clicking Fit::Width must fit to clicked page 3 and keep page 3 visible & active.
+    viewer.set_fit(Fit::Width);
+    assert_eq!(viewer.current_page(), 3);
+    assert!(viewer.is_fitted_to_current(Fit::Width));
+    let fitted_last = viewer.page_rect(3);
+    assert!(
+        (fitted_last.width - (800.0 - 2.0 * MARGIN - SCROLLBAR_WIDTH)).abs() < 2.0,
+        "Fit::Width should fit clicked page 3 to viewport width: {fitted_last:?}"
+    );
+    assert!(
+        fitted_last.y + fitted_last.height > 0.0 && fitted_last.y < 700.0,
+        "clicked page 3 must remain visible after Fit::Width: {fitted_last:?}"
+    );
+
+    // Clicking Fit::Page must also fit to clicked page 3 and keep it active.
+    viewer.set_fit(Fit::Page);
+    assert_eq!(viewer.current_page(), 3);
+    assert!(viewer.is_fitted_to_current(Fit::Page));
 
     // Small scroll up that still keeps page 3 partially in the viewport must NOT steal focus.
     viewer.scroll_by(0.0, -40.0);
@@ -2208,7 +2231,7 @@ fn clicked_small_bottom_page_stays_active_until_scrolled_out_of_viewport() {
     );
 
     // Scroll far enough up that page 3 leaves the viewport completely: normal scroll tracking resumes.
-    viewer.scroll_by(0.0, -900.0);
+    viewer.scroll_by(0.0, -2500.0);
     assert!(
         viewer.current_page() < 3,
         "once clicked page scrolls out of viewport, active page should follow scroll again"

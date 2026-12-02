@@ -644,22 +644,8 @@ impl App {
         key: &Key,
         modifiers: keyboard::Modifiers,
     ) -> Option<Message> {
-        use shortcuts::ShortcutAction;
-        match shortcuts::resolve_document_shortcut(key, modifiers)? {
-            ShortcutAction::OpenDialog => Some(Message::OpenDialog),
-            ShortcutAction::Print => Some(Message::Print),
-            ShortcutAction::Export => Some(Message::Export),
-            ShortcutAction::ToggleSidebar => Some(Message::ToggleSidebar),
-            ShortcutAction::Find => Some(Message::Find),
-            ShortcutAction::SaveAs => Some(Message::SaveAs),
-            ShortcutAction::Save => Some(Message::Save),
-            ShortcutAction::Redo => Some(Message::Redo),
-            ShortcutAction::Undo => Some(Message::Undo),
-            ShortcutAction::Rotate(turns) => Some(Message::Rotate(turns)),
-            ShortcutAction::StepTab(delta) => Some(Message::StepTab(delta)),
-            ShortcutAction::CloseTab => Some(Message::CloseDocument),
-            _ => None,
-        }
+        shortcuts::resolve_document_shortcut(key, modifiers)
+            .and_then(shortcuts::ShortcutAction::into_message)
     }
 
     pub(super) fn shortcut_context(&self) -> shortcuts::ShortcutContext {
@@ -685,8 +671,11 @@ impl App {
             return Task::none();
         };
 
+        if let Some(message) = action.into_message() {
+            return self.handle(message);
+        }
+
         match action {
-            ShortcutAction::CloseDialog => return self.handle(Message::DialogClose),
             ShortcutAction::PresentationStep(direction) => {
                 return self.presentation_step(direction);
             }
@@ -702,18 +691,6 @@ impl App {
                     record: false,
                 });
             }
-            ShortcutAction::OpenDialog => return self.handle(Message::OpenDialog),
-            ShortcutAction::Print => return self.handle(Message::Print),
-            ShortcutAction::Export => return self.handle(Message::Export),
-            ShortcutAction::ToggleSidebar => return self.handle(Message::ToggleSidebar),
-            ShortcutAction::Find => return self.handle(Message::Find),
-            ShortcutAction::Save => return self.handle(Message::Save),
-            ShortcutAction::SaveAs => return self.handle(Message::SaveAs),
-            ShortcutAction::Undo => return self.handle(Message::Undo),
-            ShortcutAction::Redo => return self.handle(Message::Redo),
-            ShortcutAction::Rotate(turns) => return self.handle(Message::Rotate(turns)),
-            ShortcutAction::StepTab(delta) => return self.handle(Message::StepTab(delta)),
-            ShortcutAction::CloseTab => return self.handle(Message::CloseDocument),
             ShortcutAction::StartPresentation { from_current } => {
                 return self.start_presentation(from_current);
             }
@@ -757,11 +734,6 @@ impl App {
                 }
             }
             ShortcutAction::ReaderSelectAll => self.viewer.select_all(),
-            ShortcutAction::ZoomStep(step) => self.viewer.zoom_step(step),
-            ShortcutAction::ZoomReset => return self.handle(Message::ZoomReset),
-            ShortcutAction::Fit(fit) => self.viewer.set_fit(fit),
-            ShortcutAction::NavigateBack => return self.handle(Message::NavigateBack),
-            ShortcutAction::NavigateForward => return self.handle(Message::NavigateForward),
             ShortcutAction::StepPage(step) => self.viewer.step_page(step),
             ShortcutAction::ScrollBy { dx, dy } => self.viewer.scroll_by(dx, dy),
             ShortcutAction::ScrollViewport(ratio) => self.viewer.scroll_by_viewport(ratio),
@@ -772,7 +744,6 @@ impl App {
                 let count = self.viewer.page_count();
                 self.organizer.select_all(count, &self.order);
             }
-            ShortcutAction::SetView(mode) => self.set_view(mode),
             ShortcutAction::OrganizerGridDelta(delta) => {
                 let count = self.viewer.page_count();
                 self.organizer.track = (self.organizer.track + delta)
@@ -784,7 +755,6 @@ impl App {
                 self.organizer.track = organizer::DEFAULT_TRACK;
                 self.organizer.clamp(count);
             }
-            ShortcutAction::DeletePages => return self.handle(Message::DeletePages),
             ShortcutAction::OrganizerMove { cols, rows } => {
                 let count = self.viewer.page_count();
                 let columns = self.organizer.columns().max(1) as i32;
@@ -813,6 +783,7 @@ impl App {
                     });
                 }
             }
+            _ => {}
         }
 
         Task::none()

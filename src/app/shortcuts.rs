@@ -94,6 +94,37 @@ pub(super) enum ShortcutAction {
     OrganizerOpenFocused,
 }
 
+impl ShortcutAction {
+    /// Single source of truth mapping pure command shortcuts directly to `App` messages,
+    /// ensuring keyboard shortcuts, toolbar buttons, and macOS menu items share identical guards.
+    pub(super) fn into_message(self) -> Option<super::Message> {
+        use super::Message;
+        match self {
+            Self::CloseDialog => Some(Message::DialogClose),
+            Self::OpenDialog => Some(Message::OpenDialog),
+            Self::Print => Some(Message::Print),
+            Self::Export => Some(Message::Export),
+            Self::ToggleSidebar => Some(Message::ToggleSidebar),
+            Self::Find => Some(Message::Find),
+            Self::Save => Some(Message::Save),
+            Self::SaveAs => Some(Message::SaveAs),
+            Self::Undo => Some(Message::Undo),
+            Self::Redo => Some(Message::Redo),
+            Self::Rotate(turns) => Some(Message::Rotate(turns)),
+            Self::StepTab(delta) => Some(Message::StepTab(delta)),
+            Self::CloseTab => Some(Message::CloseDocument),
+            Self::ZoomStep(step) => Some(Message::ZoomStep(step)),
+            Self::ZoomReset => Some(Message::ZoomReset),
+            Self::Fit(fit) => Some(Message::Fit(fit)),
+            Self::NavigateBack => Some(Message::NavigateBack),
+            Self::NavigateForward => Some(Message::NavigateForward),
+            Self::SetView(mode) => Some(Message::SetView(mode)),
+            Self::DeletePages => Some(Message::DeletePages),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum KeyOutcome {
     Action(ShortcutAction),

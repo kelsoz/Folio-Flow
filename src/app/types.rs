@@ -253,6 +253,7 @@ pub enum Message {
     PageInput(String),
     PageSubmit,
     ZoomTo(f32),
+    ZoomStep(i8),
     ZoomReset,
     Fit(Fit),
     Undo,

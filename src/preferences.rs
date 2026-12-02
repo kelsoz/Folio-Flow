@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::i18n::Language;
 use crate::ui::dialog::ExportFormat;
@@ -135,29 +135,75 @@ impl ThemeMode {
     }
 }
 
-pub fn load_theme() -> ThemeMode {
+fn config_path(file: &str) -> io::Result<PathBuf> {
     directory()
-        .map(|p| p.join("theme.txt"))
+        .map(|dir| dir.join(file))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No user config directory"))
+}
+
+/// Atomically writes `bytes` to `path` via a sibling temporary file + rename,
+/// ensuring parent directories exist and never leaving a half-written config file.
+fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!(
+        "{}.tmp.{}",
+        path.extension().and_then(|e| e.to_str()).unwrap_or("cfg"),
+        std::process::id()
+    ));
+    std::fs::write(&tmp, bytes)?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            let _ = std::fs::remove_file(&tmp);
+            std::fs::write(path, bytes)
+        }
+    }
+}
+
+fn read_bool_flag(file: &str, default_on: bool) -> bool {
+    let Some(raw) = directory().and_then(|dir| std::fs::read_to_string(dir.join(file)).ok()) else {
+        return default_on;
+    };
+    raw.trim() != "off"
+}
+
+fn write_bool_flag(file: &str, value: bool) -> io::Result<()> {
+    let path = config_path(file)?;
+    write_bytes_atomic(&path, if value { b"on" } else { b"off" })
+}
+
+fn read_json_file<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<T>(&raw).ok()
+}
+
+fn write_json_file<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    write_bytes_atomic(path, &bytes)
+}
+
+pub fn load_theme() -> ThemeMode {
+    config_path("theme.txt")
+        .ok()
         .and_then(|path| read_theme(&path))
         .unwrap_or_default()
 }
 
 pub fn save_theme(mode: ThemeMode) -> io::Result<()> {
-    let path = directory()
-        .map(|p| p.join("theme.txt"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No user config directory"))?;
-    write_theme(&path, mode)
+    write_theme(&config_path("theme.txt")?, mode)
 }
 
-fn read_theme(path: &std::path::Path) -> Option<ThemeMode> {
+fn read_theme(path: &Path) -> Option<ThemeMode> {
     std::fs::read_to_string(path)
         .ok()
         .map(|raw| ThemeMode::from_code(&raw))
 }
 
-fn write_theme(path: &std::path::Path, mode: ThemeMode) -> io::Result<()> {
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    std::fs::write(path, format!("{}\n", mode.code()))
+fn write_theme(path: &Path, mode: ThemeMode) -> io::Result<()> {
+    write_bytes_atomic(path, format!("{}\n", mode.code()).as_bytes())
 }
 
 /// Queries the current OS app theme (`Some(true)` for light, `Some(false)` for
@@ -197,50 +243,34 @@ pub fn system_is_light() -> Option<bool> {
 }
 
 pub fn load_remember() -> bool {
-    directory()
-        .and_then(|p| std::fs::read_to_string(p.join("remember.txt")).ok())
-        .is_none_or(|s| s.trim() != "off")
+    read_bool_flag("remember.txt", true)
 }
+
 pub fn save_remember(remember: bool) -> io::Result<()> {
-    let dir = directory().ok_or_else(|| io::Error::other("No user config directory"))?;
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(
-        dir.join("remember.txt"),
-        if remember { "on" } else { "off" },
-    )
+    write_bool_flag("remember.txt", remember)
 }
 
 /// Whether double-clicking another document opens it as a tab in an existing
 /// window (`true`, default) or in a new independent window (`false`).
 pub fn load_open_in_tabs() -> bool {
-    directory()
-        .and_then(|p| std::fs::read_to_string(p.join("open-in-tabs.txt")).ok())
-        .is_none_or(|s| s.trim() != "off")
+    read_bool_flag("open-in-tabs.txt", true)
 }
 
 pub fn save_open_in_tabs(open_in_tabs: bool) -> io::Result<()> {
-    let dir = directory().ok_or_else(|| io::Error::other("No user config directory"))?;
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(
-        dir.join("open-in-tabs.txt"),
-        if open_in_tabs { "on" } else { "off" },
-    )
+    write_bool_flag("open-in-tabs.txt", open_in_tabs)
 }
 
 pub fn load_sidebar_width() -> Option<f32> {
-    directory()
-        .map(|p| p.join("sidebar-width.txt"))
+    config_path("sidebar-width.txt")
+        .ok()
         .and_then(|path| read_sidebar_width(&path))
 }
 
 pub fn save_sidebar_width(width: Option<f32>) -> io::Result<()> {
-    let path = directory()
-        .map(|p| p.join("sidebar-width.txt"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No user config directory"))?;
-    write_sidebar_width(&path, width)
+    write_sidebar_width(&config_path("sidebar-width.txt")?, width)
 }
 
-fn read_sidebar_width(path: &std::path::Path) -> Option<f32> {
+fn read_sidebar_width(path: &Path) -> Option<f32> {
     let raw = std::fs::read_to_string(path).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "default" {
@@ -252,92 +282,71 @@ fn read_sidebar_width(path: &std::path::Path) -> Option<f32> {
         .filter(|width| width.is_finite() && *width > 0.0)
 }
 
-fn write_sidebar_width(path: &std::path::Path, width: Option<f32>) -> io::Result<()> {
-    std::fs::create_dir_all(path.parent().unwrap())?;
+fn write_sidebar_width(path: &Path, width: Option<f32>) -> io::Result<()> {
     let content = match width.filter(|width| width.is_finite() && *width > 0.0) {
         Some(width) => format!("{width:.1}\n"),
         None => "default\n".to_string(),
     };
-    std::fs::write(path, content)
+    write_bytes_atomic(path, content.as_bytes())
 }
 
 pub fn load_language() -> Language {
-    directory()
-        .map(|p| p.join("language.txt"))
+    config_path("language.txt")
+        .ok()
         .and_then(|path| read_language(&path))
         .unwrap_or(Language::Zh)
 }
 
 pub fn save_language(language: Language) -> io::Result<()> {
-    let path = directory()
-        .map(|p| p.join("language.txt"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No user config directory"))?;
-    write_language(&path, language)
+    write_language(&config_path("language.txt")?, language)
 }
 
-fn read_language(path: &std::path::Path) -> Option<Language> {
+fn read_language(path: &Path) -> Option<Language> {
     std::fs::read_to_string(path)
         .ok()
         .map(|raw| Language::from_code(&raw))
 }
 
-fn write_language(path: &std::path::Path, language: Language) -> io::Result<()> {
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    std::fs::write(path, format!("{}\n", language.code()))
+fn write_language(path: &Path, language: Language) -> io::Result<()> {
+    write_bytes_atomic(path, format!("{}\n", language.code()).as_bytes())
 }
 
 pub fn load_export_preferences() -> ExportPreferences {
-    directory()
-        .map(|p| p.join("export.json"))
+    config_path("export.json")
+        .ok()
         .and_then(|path| read_export_preferences(&path))
         .unwrap_or_default()
 }
 
 pub fn save_export_preferences(prefs: ExportPreferences) -> io::Result<()> {
-    let path = directory()
-        .map(|p| p.join("export.json"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No user config directory"))?;
-    write_export_preferences(&path, prefs)
+    write_export_preferences(&config_path("export.json")?, prefs)
 }
 
-fn read_export_preferences(path: &std::path::Path) -> Option<ExportPreferences> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<ExportPreferences>(&raw)
-        .ok()
-        .map(ExportPreferences::sanitized)
+fn read_export_preferences(path: &Path) -> Option<ExportPreferences> {
+    read_json_file::<ExportPreferences>(path).map(ExportPreferences::sanitized)
 }
 
-fn write_export_preferences(path: &std::path::Path, prefs: ExportPreferences) -> io::Result<()> {
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    let bytes = serde_json::to_vec_pretty(&prefs.sanitized())
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    std::fs::write(path, bytes)
+fn write_export_preferences(path: &Path, prefs: ExportPreferences) -> io::Result<()> {
+    write_json_file(path, &prefs.sanitized())
 }
 
 pub fn load_hidden_preferences() -> HiddenPreferences {
-    directory()
-        .map(|p| p.join("hidden.json"))
+    config_path("hidden.json")
+        .ok()
         .and_then(|path| read_hidden_preferences(&path))
         .unwrap_or_default()
 }
 
 pub fn save_hidden_preferences(prefs: HiddenPreferences) -> io::Result<()> {
-    let path = directory()
-        .map(|p| p.join("hidden.json"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No user config directory"))?;
-    write_hidden_preferences(&path, prefs)
+    write_hidden_preferences(&config_path("hidden.json")?, prefs)
 }
 
-fn read_hidden_preferences(path: &std::path::Path) -> Option<HiddenPreferences> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<HiddenPreferences>(&raw).ok()
+fn read_hidden_preferences(path: &Path) -> Option<HiddenPreferences> {
+    read_json_file(path)
 }
 
-fn write_hidden_preferences(path: &std::path::Path, prefs: HiddenPreferences) -> io::Result<()> {
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    let bytes = serde_json::to_vec_pretty(&prefs)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    std::fs::write(path, bytes)
+fn write_hidden_preferences(path: &Path, prefs: HiddenPreferences) -> io::Result<()> {
+    write_json_file(path, &prefs)
 }
 
 fn clean_recent_path(path: PathBuf) -> PathBuf {
@@ -443,33 +452,25 @@ pub fn recent_display_labels(paths: &[PathBuf]) -> Vec<String> {
 }
 
 pub fn load_recent_files() -> Vec<PathBuf> {
-    directory()
-        .map(|p| p.join("recent.json"))
+    config_path("recent.json")
+        .ok()
         .map(|path| read_recent_files(&path))
         .unwrap_or_default()
 }
 
 pub fn save_recent_files(paths: &[PathBuf]) -> io::Result<()> {
-    let path = directory()
-        .map(|p| p.join("recent.json"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No user config directory"))?;
-    write_recent_files(&path, paths)
+    write_recent_files(&config_path("recent.json")?, paths)
 }
 
 fn read_recent_files(path: &Path) -> Vec<PathBuf> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<PathBuf>>(&raw).ok())
+    read_json_file::<Vec<PathBuf>>(path)
         .map(sanitize_recent_files)
         .unwrap_or_default()
 }
 
 fn write_recent_files(path: &Path, paths: &[PathBuf]) -> io::Result<()> {
-    std::fs::create_dir_all(path.parent().unwrap())?;
     let cleaned = sanitize_recent_files(paths.to_vec());
-    let bytes = serde_json::to_vec_pretty(&cleaned)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    std::fs::write(path, bytes)
+    write_json_file(path, &cleaned)
 }
 
 #[cfg(test)]

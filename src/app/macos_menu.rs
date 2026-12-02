@@ -53,6 +53,48 @@ pub enum MenuCommand {
 }
 
 impl MenuCommand {
+    /// Single source of truth mapping stateless menu commands to `App` messages.
+    pub(super) fn into_message(self) -> Option<super::Message> {
+        use super::{Message, WindowAction};
+        use crate::ui::viewer::Fit;
+        match self {
+            Self::About => Some(Message::ShowAbout),
+            Self::Settings => Some(Message::ShowSettings),
+            Self::Quit => Some(Message::WindowAction(WindowAction::Close)),
+            Self::Open => Some(Message::OpenDialog),
+            Self::ClearRecent => Some(Message::ClearRecentFiles),
+            Self::Save => Some(Message::Save),
+            Self::SaveAs => Some(Message::SaveAs),
+            Self::CloseDocument => Some(Message::CloseDocument),
+            Self::Export => Some(Message::Export),
+            Self::Compact => Some(Message::Compact),
+            Self::Print => Some(Message::Print),
+            Self::Undo => Some(Message::Undo),
+            Self::Redo => Some(Message::Redo),
+            Self::Find => Some(Message::Find),
+            Self::FindNext => Some(Message::FindStep(1)),
+            Self::FindPrev => Some(Message::FindStep(-1)),
+            Self::RotateLeft => Some(Message::Rotate(-1)),
+            Self::RotateRight => Some(Message::Rotate(1)),
+            Self::Extract => Some(Message::Extract),
+            Self::DeletePages => Some(Message::DeletePages),
+            Self::ToggleSidebar => Some(Message::ToggleSidebar),
+            Self::SinglePage => Some(Message::SetReadingLayout(false)),
+            Self::DoublePage => Some(Message::SetReadingLayout(true)),
+            Self::Organizer => Some(Message::SetView(ViewMode::Organizer)),
+            Self::ZoomIn => Some(Message::ZoomStep(1)),
+            Self::ZoomOut => Some(Message::ZoomStep(-1)),
+            Self::ZoomReset => Some(Message::ZoomReset),
+            Self::FitWidth => Some(Message::Fit(Fit::Width)),
+            Self::FitPage => Some(Message::Fit(Fit::Page)),
+            Self::NavigateBack => Some(Message::NavigateBack),
+            Self::NavigateForward => Some(Message::NavigateForward),
+            Self::ToggleImmersive => Some(Message::ToggleImmersive),
+            Self::MergeAllWindows => Some(Message::MergeAllWindows),
+            Self::OpenRecent(_) | Self::StartPresentation => None,
+        }
+    }
+
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn to_tag(self) -> isize {
         match self {

@@ -71,6 +71,27 @@ impl<'p> Session<'_, 'p> {
         self.haystacks = (0..page_count).map(|_| None).collect();
     }
 
+    /// Canonical commit & cache-invalidation pipeline for any structurally rebuilt
+    /// document (rotate, reorder, delete, or page import).
+    fn commit_rebuilt_document(&mut self, document: PdfDocument<'p>, sources: &[u32]) {
+        let mut info = describe(&document, next_document_id(), &self.info.path);
+        info.title = self.source_title.clone();
+        info.outline = remap_outline(&self.source_outline, sources);
+
+        self.reset_document_state(info.pages.len());
+        self.document = document;
+        self.modified = true;
+        self.tiles_sent = 0;
+        self.copy = None;
+        self.search = None;
+        self.info = Arc::new(info);
+
+        if let Ok(mut queue) = self.shared.queue.lock() {
+            queue.doc = self.info.id;
+            queue.wanted = Wanted::default();
+        }
+    }
+
     pub(super) fn replace_document(&mut self, temp: &Path, dest: &Path) -> Result<(), String> {
         let recovery = self.document.save_to_bytes().map_err(|e| e.to_string())?;
         self.pages.clear();
@@ -182,27 +203,7 @@ impl<'p> Session<'_, 'p> {
 
         match self.rebuild(&edit.sources, &edit.rotations) {
             Ok(document) => {
-                let mut info = describe(&document, next_document_id(), &self.info.path);
-                info.title = self.source_title.clone();
-                info.outline = remap_outline(&self.source_outline, &edit.sources);
-
-                self.pages.clear();
-                self.document = document;
-                self.modified = true;
-                self.scratch = None;
-                self.parsed = 0;
-                self.sent.clear();
-                self.tiles_sent = 0;
-                self.copy = None;
-                self.search = None;
-                self.haystacks = (0..info.pages.len()).map(|_| None).collect();
-                self.info = Arc::new(info);
-
-                if let Ok(mut queue) = self.shared.queue.lock() {
-                    queue.doc = self.info.id;
-                    queue.wanted = Wanted::default();
-                }
-
+                self.commit_rebuilt_document(document, &edit.sources);
                 (self.emit)(Event::Edited {
                     request,
                     info: self.info.clone(),
@@ -433,21 +434,8 @@ impl<'p> Session<'_, 'p> {
                 .load_pdf_from_byte_vec(combined.save_to_bytes().map_err(|e| e.to_string())?, None)
                 .map_err(|e| e.to_string())?;
             let document = self.rebuild_from(copy, &sources, &request.edit.rotations)?;
-            let mut info = describe(&document, next_document_id(), &self.info.path);
-            info.title = self.source_title.clone();
-            info.outline = remap_outline(&self.source_outline, &sources);
-            self.reset_document_state(info.pages.len());
-            self.tiles_sent = 0;
-            self.document = document;
             self.source_baseline = Some(combined);
-            self.modified = true;
-            self.copy = None;
-            self.search = None;
-            self.info = Arc::new(info);
-            if let Ok(mut queue) = self.shared.queue.lock() {
-                queue.doc = self.info.id;
-                queue.wanted = Wanted::default();
-            }
+            self.commit_rebuilt_document(document, &sources);
             (self.emit)(Event::Imported {
                 request: id,
                 info: self.info.clone(),

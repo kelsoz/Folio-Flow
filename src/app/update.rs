@@ -83,11 +83,11 @@ impl App {
     ) -> Task<Message> {
         use macos_menu::MenuCommand;
 
+        if let Some(message) = command.into_message() {
+            return self.handle(message);
+        }
+
         match command {
-            MenuCommand::About => self.handle(Message::ShowAbout),
-            MenuCommand::Settings => self.handle(Message::ShowSettings),
-            MenuCommand::Quit => self.handle(Message::WindowAction(WindowAction::Close)),
-            MenuCommand::Open => self.handle(Message::OpenDialog),
             MenuCommand::OpenRecent(index) => {
                 if let Some(path) = self.recent_files.get(index).cloned() {
                     self.handle(Message::OpenRecent(path))
@@ -95,46 +95,8 @@ impl App {
                     Task::none()
                 }
             }
-            MenuCommand::ClearRecent => self.handle(Message::ClearRecentFiles),
-            MenuCommand::Save => self.handle(Message::Save),
-            MenuCommand::SaveAs => self.handle(Message::SaveAs),
-            MenuCommand::CloseDocument => self.handle(Message::CloseDocument),
-            MenuCommand::Export => self.handle(Message::Export),
-            MenuCommand::Compact => self.handle(Message::Compact),
-            MenuCommand::Print => self.handle(Message::Print),
-            MenuCommand::Undo => self.handle(Message::Undo),
-            MenuCommand::Redo => self.handle(Message::Redo),
-            MenuCommand::Find => self.handle(Message::Find),
-            MenuCommand::FindNext => self.handle(Message::FindStep(1)),
-            MenuCommand::FindPrev => self.handle(Message::FindStep(-1)),
-            MenuCommand::RotateLeft => self.handle(Message::Rotate(-1)),
-            MenuCommand::RotateRight => self.handle(Message::Rotate(1)),
-            MenuCommand::Extract => self.handle(Message::Extract),
-            MenuCommand::DeletePages => self.handle(Message::DeletePages),
-            MenuCommand::ToggleSidebar => self.handle(Message::ToggleSidebar),
-            MenuCommand::SinglePage => self.handle(Message::SetReadingLayout(false)),
-            MenuCommand::DoublePage => self.handle(Message::SetReadingLayout(true)),
-            MenuCommand::Organizer => self.handle(Message::SetView(ViewMode::Organizer)),
-            MenuCommand::ZoomIn => {
-                if self.view_mode == ViewMode::Reader && self.viewer.document().is_some() {
-                    self.viewer.zoom_step(1);
-                }
-                Task::none()
-            }
-            MenuCommand::ZoomOut => {
-                if self.view_mode == ViewMode::Reader && self.viewer.document().is_some() {
-                    self.viewer.zoom_step(-1);
-                }
-                Task::none()
-            }
-            MenuCommand::ZoomReset => self.handle(Message::ZoomReset),
-            MenuCommand::FitWidth => self.handle(Message::Fit(Fit::Width)),
-            MenuCommand::FitPage => self.handle(Message::Fit(Fit::Page)),
-            MenuCommand::NavigateBack => self.handle(Message::NavigateBack),
-            MenuCommand::NavigateForward => self.handle(Message::NavigateForward),
-            MenuCommand::ToggleImmersive => self.handle(Message::ToggleImmersive),
             MenuCommand::StartPresentation => self.start_presentation(false),
-            MenuCommand::MergeAllWindows => self.handle(Message::MergeAllWindows),
+            _ => Task::none(),
         }
     }
 
@@ -169,6 +131,8 @@ impl App {
                 | Message::OrganizerScrolledTo(_)
                 | Message::OrganizerClicked { .. }
                 | Message::ZoomTo(_)
+                | Message::ZoomStep(_)
+                | Message::ZoomReset
                 | Message::Fit(_)
                 | Message::Rotate(_)
                 | Message::DeletePages
@@ -716,6 +680,11 @@ impl App {
             Message::ZoomTo(zoom) => {
                 if self.view_mode == ViewMode::Reader {
                     self.viewer.zoom_to(zoom, None);
+                }
+            }
+            Message::ZoomStep(step) => {
+                if self.view_mode == ViewMode::Reader && self.viewer.document().is_some() {
+                    self.viewer.zoom_step(step);
                 }
             }
             Message::ZoomReset => self.viewer.zoom_to(1.0, None),

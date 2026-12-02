@@ -226,12 +226,15 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
 
     let left_capsule = if app.tab_entries().len() > 1 {
         super::block_window_drag(
-            container(file_capsule_for(app, p.left_width, p.show_undo_redo))
-                .width(p.left_width)
-                .height(height)
-                .padding([CAPSULE_PADDING_Y, CAPSULE_PADDING_X])
-                .align_y(Center)
-                .style(move |_| crate::ui::theme::capsule(palette)),
+            crate::ui::surface::glass(
+                crate::ui::surface::SurfaceKind::Capsule,
+                palette,
+                file_capsule_for(app, p.left_width, p.show_undo_redo),
+            )
+            .width(p.left_width)
+            .height(height)
+            .padding([CAPSULE_PADDING_Y, CAPSULE_PADDING_X])
+            .align_y(Center),
         )
     } else {
         capsule(

@@ -5,18 +5,11 @@
 
 use std::time::Duration;
 
-use iced::advanced::layout::{self, Layout};
-use iced::advanced::renderer::{self, Renderer as _};
-use iced::advanced::widget::{Operation, Tree, Widget};
-use iced::advanced::{Clipboard, Shell, mouse};
 use iced::keyboard;
 use iced::widget::{
     button, column, container, mouse_area, row, slider, space, text, text_editor, toggler, tooltip,
 };
-use iced::{
-    Border, Center, Color, Element, Event, Fill, Length, Padding, Point, Rectangle, Size, Vector,
-    border,
-};
+use iced::{Border, Center, Color, Element, Fill, Length, Padding, Size, Vector, border};
 
 use crate::app::{App, Message, ViewMode};
 use crate::ui::icon::Icon;
@@ -202,10 +195,7 @@ pub fn view<'a>(
     }
     cluster = cluster.push(tool_rail(app));
 
-    let translated = Element::new(SlideTranslate {
-        content: cluster.into(),
-        offset_x,
-    });
+    let translated = crate::ui::surface::slide(Vector::new(offset_x, 0.0), cluster);
 
     let overlay = container(translated)
         .width(Fill)
@@ -220,156 +210,6 @@ pub fn view<'a>(
         });
 
     Some(overlay.into())
-}
-
-struct SlideTranslate<'a> {
-    content: Element<'a, Message>,
-    offset_x: f32,
-}
-
-impl SlideTranslate<'_> {
-    fn shift_cursor(&self, cursor: mouse::Cursor) -> mouse::Cursor {
-        match cursor {
-            mouse::Cursor::Available(point) => {
-                mouse::Cursor::Available(Point::new(point.x - self.offset_x, point.y))
-            }
-            mouse::Cursor::Levitating(point) => {
-                mouse::Cursor::Levitating(Point::new(point.x - self.offset_x, point.y))
-            }
-            mouse::Cursor::Unavailable => mouse::Cursor::Unavailable,
-        }
-    }
-}
-
-impl Widget<Message, iced::Theme, iced::Renderer> for SlideTranslate<'_> {
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
-    }
-
-    fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &iced::Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        self.content
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &iced::Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        self.content
-            .as_widget_mut()
-            .operate(&mut tree.children[0], layout, renderer, operation);
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut Tree,
-        event: &Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
-        clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Message>,
-        viewport: &Rectangle,
-    ) {
-        let shifted_cursor = self.shift_cursor(cursor);
-        let shifted_viewport = Rectangle {
-            x: viewport.x - self.offset_x,
-            ..*viewport
-        };
-        self.content.as_widget_mut().update(
-            &mut tree.children[0],
-            event,
-            layout,
-            shifted_cursor,
-            renderer,
-            clipboard,
-            shell,
-            &shifted_viewport,
-        );
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &iced::Renderer,
-    ) -> mouse::Interaction {
-        let shifted_viewport = Rectangle {
-            x: viewport.x - self.offset_x,
-            ..*viewport
-        };
-        self.content.as_widget().mouse_interaction(
-            &tree.children[0],
-            layout,
-            self.shift_cursor(cursor),
-            &shifted_viewport,
-            renderer,
-        )
-    }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut iced::Renderer,
-        theme: &iced::Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        let shifted_cursor = self.shift_cursor(cursor);
-        let shifted_viewport = Rectangle {
-            x: viewport.x - self.offset_x,
-            ..*viewport
-        };
-        renderer.with_translation(Vector::new(self.offset_x, 0.0), |renderer| {
-            self.content.as_widget().draw(
-                &tree.children[0],
-                renderer,
-                theme,
-                style,
-                layout,
-                shifted_cursor,
-                &shifted_viewport,
-            );
-        });
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut Tree,
-        layout: Layout<'b>,
-        renderer: &iced::Renderer,
-        viewport: &Rectangle,
-        translation: Vector,
-    ) -> Option<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
-        self.content.as_widget_mut().overlay(
-            &mut tree.children[0],
-            layout,
-            renderer,
-            viewport,
-            translation + Vector::new(self.offset_x, 0.0),
-        )
-    }
 }
 
 fn tool_rail<'a>(app: &'a App) -> Element<'a, Message> {
@@ -397,11 +237,14 @@ fn tool_rail<'a>(app: &'a App) -> Element<'a, Message> {
     items = items.push(rail_divider(palette));
     items = items.push(visibility_button(app));
 
-    let capsule = container(items)
-        .width(RAIL_WIDTH)
-        .padding([RAIL_PAD_Y, RAIL_PAD_X])
-        .align_x(Center)
-        .style(move |_| theme::capsule(palette));
+    let capsule = crate::ui::surface::glass(
+        crate::ui::surface::SurfaceKind::Capsule,
+        palette,
+        items,
+    )
+    .width(RAIL_WIDTH)
+    .padding([RAIL_PAD_Y, RAIL_PAD_X])
+    .align_x(Center);
 
     mouse_area(capsule)
         .on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured))
@@ -670,10 +513,13 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
         );
     }
 
-    let card = container(content)
-        .width(POPOVER_WIDTH)
-        .padding([12, 14])
-        .style(move |_| theme::floating_card(palette));
+    let card = crate::ui::surface::glass(
+        crate::ui::surface::SurfaceKind::Card,
+        palette,
+        content,
+    )
+    .width(POPOVER_WIDTH)
+    .padding([12, 14]);
 
     mouse_area(card)
         .on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured))

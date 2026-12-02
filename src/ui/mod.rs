@@ -8,6 +8,7 @@ pub mod icon;
 pub mod order;
 pub mod organizer;
 pub mod sidebar;
+pub mod surface;
 pub mod tabs;
 pub mod theme;
 pub mod transition;

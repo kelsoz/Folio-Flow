@@ -418,11 +418,14 @@ pub fn view<'a>(
         row.into()
     };
 
-    let track = container(track_content)
-        .width(Fill)
-        .height(theme::TAB_BAR_HEIGHT)
-        .padding(theme::TAB_BAR_INSET)
-        .style(move |_| theme::tab_bar(palette));
+    let track = crate::ui::surface::glass(
+        crate::ui::surface::SurfaceKind::TabBar,
+        palette,
+        track_content,
+    )
+    .width(Fill)
+    .height(theme::TAB_BAR_HEIGHT)
+    .padding(theme::TAB_BAR_INSET);
 
     let bar_layer: Element<'a, Message> = container(track)
         .width(Fill)

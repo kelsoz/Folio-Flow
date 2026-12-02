@@ -541,11 +541,14 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
             })
             .align_x(Center);
         let clipped_body = container(body).width(Fill).height(Fill).clip(true);
-        return container(column![header, clipped_body, footer])
-            .width(width)
-            .height(Fill)
-            .style(move |_| theme::macos_sidebar_panel(palette))
-            .into();
+        return crate::ui::surface::glass(
+            crate::ui::surface::SurfaceKind::MacOsSidebar,
+            palette,
+            column![header, clipped_body, footer],
+        )
+        .width(width)
+        .height(Fill)
+        .into();
     }
 
     let header = container(tabs)
@@ -561,11 +564,14 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
 
     let clipped_body = container(body).width(Fill).height(Fill).clip(true);
 
-    container(column![header, clipped_body, footer])
-        .width(width)
-        .height(Fill)
-        .style(move |_| theme::floating_panel(palette))
-        .into()
+    crate::ui::surface::glass(
+        crate::ui::surface::SurfaceKind::Panel,
+        palette,
+        column![header, clipped_body, footer],
+    )
+    .width(width)
+    .height(Fill)
+    .into()
 }
 
 fn footer_bar(app: &App) -> Element<'_, Message> {

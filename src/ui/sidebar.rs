@@ -1064,33 +1064,34 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
         layout.height += EXTERNAL_GAP;
     }
 
-    canvas::Canvas::new(Canvas {
-        external_slot,
-        external_label: app.external_drop.label(app.language),
-        preserve_reorder: app
-            .viewer
-            .document()
-            .is_some_and(|doc| app.external_drop.settling_doc == Some(doc.id)),
-        viewer: &app.viewer,
-        state: &app.sidebar,
-        order: &app.order,
-        document_order: &app.viewer_order,
-        layout,
-        view_mode: app.view_mode,
-        current: match app.view_mode {
-            ViewMode::Reader => app.current_source(),
-            ViewMode::Organizer => app
-                .organizer
-                .focused()
-                .unwrap_or_else(|| app.current_source()),
-        },
-        selected: (app.view_mode == ViewMode::Organizer).then_some(&app.organizer.selected),
-        palette: app.palette,
-        animation: app.edit_animation.as_ref(),
-    })
-    .width(Fill)
-    .height(Fill)
-    .into()
+    crate::ui::tactile::redraw_pump(
+        canvas::Canvas::new(Canvas {
+            external_slot,
+            external_label: app.external_drop.label(app.language),
+            preserve_reorder: app
+                .viewer
+                .document()
+                .is_some_and(|doc| app.external_drop.settling_doc == Some(doc.id)),
+            viewer: &app.viewer,
+            state: &app.sidebar,
+            order: &app.order,
+            document_order: &app.viewer_order,
+            layout,
+            view_mode: app.view_mode,
+            current: match app.view_mode {
+                ViewMode::Reader => app.current_source(),
+                ViewMode::Organizer => app
+                    .organizer
+                    .focused()
+                    .unwrap_or_else(|| app.current_source()),
+            },
+            selected: (app.view_mode == ViewMode::Organizer).then_some(&app.organizer.selected),
+            palette: app.palette,
+            animation: app.edit_animation.as_ref(),
+        })
+        .width(Fill)
+        .height(Fill),
+    )
 }
 
 struct Canvas<'a> {
@@ -1219,6 +1220,10 @@ impl canvas::Program<Message> for Canvas<'_> {
                     state.animating = false;
                 }
                 let moving = state.advance_slides(*now, &self.layout, self.order, self.animation);
+
+                if moving {
+                    crate::ui::tactile::request_next_frame();
+                }
 
                 if resized || moving != state.animating {
                     state.animating = moving;

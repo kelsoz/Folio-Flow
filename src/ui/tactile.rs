@@ -7,7 +7,7 @@
 //! when reduced motion is enabled.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use iced::advanced::layout::{self, Layout};
@@ -23,7 +23,120 @@ use crate::motion::{Spring, spring};
 
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 static FRAME_DEADLINE_MS: AtomicU64 = AtomicU64::new(0);
+static NEXT_FRAME_REDRAW: AtomicBool = AtomicBool::new(false);
 const KICK_WINDOW_MS: u64 = 480;
+
+/// Signals the enclosing [`redraw_pump`] wrapper to call `shell.request_redraw()`
+/// after the inner widget's `update()` finishes — even when an inner
+/// `canvas::Program` returned `Action::publish(...)` (which sets `RedrawRequest::Wait`
+/// and cannot combine with `Action::request_redraw()`).
+pub(crate) fn request_next_frame() {
+    NEXT_FRAME_REDRAW.store(true, Ordering::Relaxed);
+}
+
+/// Wraps a widget (typically a `canvas::Canvas`) so any `request_next_frame()`
+/// signaled during its `update()` immediately calls `shell.request_redraw()`.
+pub fn redraw_pump<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    Element::new(RedrawPump {
+        content: content.into(),
+    })
+}
+
+struct RedrawPump<'a, Message> {
+    content: Element<'a, Message>,
+}
+
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for RedrawPump<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content
+            .as_widget()
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+        );
+        if NEXT_FRAME_REDRAW.swap(false, Ordering::Relaxed) {
+            shell.request_redraw();
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content
+            .as_widget()
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+}
 
 fn now_ms(now: Instant) -> u64 {
     let epoch = *EPOCH.get_or_init(|| now);

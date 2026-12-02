@@ -413,24 +413,25 @@ impl GridGeometry {
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    canvas::Canvas::new(Canvas {
-        viewer: &app.viewer,
-        state: &app.organizer,
-        order: &app.order,
-        document_order: &app.viewer_order,
-        view_mode: app.view_mode,
-        palette: app.palette,
-        animation: app.edit_animation.as_ref(),
-        external_slot: app.external_drop.slot(file_drop::Zone::Organizer),
-        external_label: app.external_drop.label(app.language),
-        preserve_reorder: app
-            .viewer
-            .document()
-            .is_some_and(|doc| app.external_drop.settling_doc == Some(doc.id)),
-    })
-    .width(Fill)
-    .height(Fill)
-    .into()
+    crate::ui::tactile::redraw_pump(
+        canvas::Canvas::new(Canvas {
+            viewer: &app.viewer,
+            state: &app.organizer,
+            order: &app.order,
+            document_order: &app.viewer_order,
+            view_mode: app.view_mode,
+            palette: app.palette,
+            animation: app.edit_animation.as_ref(),
+            external_slot: app.external_drop.slot(file_drop::Zone::Organizer),
+            external_label: app.external_drop.label(app.language),
+            preserve_reorder: app
+                .viewer
+                .document()
+                .is_some_and(|doc| app.external_drop.settling_doc == Some(doc.id)),
+        })
+        .width(Fill)
+        .height(Fill),
+    )
 }
 
 struct Canvas<'a> {
@@ -590,6 +591,10 @@ impl canvas::Program<Message> for Canvas<'_> {
                     self.animation,
                     self.external_slot,
                 );
+
+                if moving {
+                    crate::ui::tactile::request_next_frame();
+                }
 
                 if resized || moving != state.animating {
                     state.animating = moving;

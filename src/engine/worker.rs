@@ -397,11 +397,22 @@ enum Exit {
     Shutdown,
 }
 
+/// Maximum full-page pixel area eligible for single-pass whole-page rendering
+/// followed by in-memory tile slicing (~32 MiB temporary RGBA buffer). Above
+/// this threshold (e.g. high zoom), tiles are rendered individually so peak
+/// memory stays strictly bounded.
+const WHOLE_PAGE_RENDER_MAX_PIXELS: u64 = 8_000_000;
+
 enum Task {
     /// Nothing is left to do: let go of what the work needed.
     Tidy,
-    /// A tile, and how many the UI had taken in when it asked.
-    Tile(TileKey, u64),
+    /// One or more tiles on the same `(page, scale)`, an optional thumbnail
+    /// for that page, and how many tiles the UI had taken in when it asked.
+    Tiles {
+        keys: Vec<TileKey>,
+        also_thumbnail: bool,
+        received: u64,
+    },
     Text(u32),
     Thumbnail(u32),
     Copy(CopyRequest),
@@ -551,7 +562,43 @@ impl<'p> Session<'_, 'p> {
                     }
 
                     if !queue.wanted.tiles.is_empty() {
-                        break Task::Tile(queue.wanted.tiles.remove(0), queue.wanted.received);
+                        let first = queue.wanted.tiles.remove(0);
+                        let received = queue.wanted.received;
+                        let mut keys = vec![first];
+                        let mut also_thumbnail = false;
+
+                        if let Some(size) = self.size(first.page) {
+                            let (pw, ph) = page_pixels(size, first.scale());
+                            if (pw as u64).saturating_mul(ph as u64) <= WHOLE_PAGE_RENDER_MAX_PIXELS
+                            {
+                                let mut i = 0;
+                                while i < queue.wanted.tiles.len() {
+                                    let candidate = queue.wanted.tiles[i];
+                                    if candidate.page == first.page
+                                        && candidate.scale == first.scale
+                                    {
+                                        keys.push(queue.wanted.tiles.remove(i));
+                                    } else {
+                                        i += 1;
+                                    }
+                                }
+                                if let Some(pos) = queue
+                                    .wanted
+                                    .thumbnails
+                                    .iter()
+                                    .position(|&p| p == first.page)
+                                {
+                                    queue.wanted.thumbnails.remove(pos);
+                                    also_thumbnail = true;
+                                }
+                            }
+                        }
+
+                        break Task::Tiles {
+                            keys,
+                            also_thumbnail,
+                            received,
+                        };
                     }
 
                     if !queue.wanted.texts.is_empty() {
@@ -610,7 +657,11 @@ impl<'p> Session<'_, 'p> {
 
             match task {
                 Task::Tidy => self.tidy(),
-                Task::Tile(key, received) => self.tile(key, received),
+                Task::Tiles {
+                    keys,
+                    also_thumbnail,
+                    received,
+                } => self.tiles(keys, also_thumbnail, received),
                 Task::Text(page) => self.text(page),
                 Task::Thumbnail(page) => self.thumbnail(page),
                 Task::Copy(request) => {
@@ -716,7 +767,11 @@ impl<'p> Session<'_, 'p> {
         self.info.pages.get(page as usize).copied()
     }
 
-    fn tile(&mut self, key: TileKey, received: u64) {
+    fn tiles(&mut self, keys: Vec<TileKey>, also_thumbnail: bool, received: u64) {
+        let Some(&first) = keys.first() else {
+            return;
+        };
+
         let lcd_text = self.shared.lcd_text.load(Ordering::Relaxed);
         if self.lcd_text != lcd_text {
             self.lcd_text = lcd_text;
@@ -733,43 +788,103 @@ impl<'p> Session<'_, 'p> {
             self.sent.pop_front();
         }
 
-        if self.sent.iter().any(|(sent, _)| *sent == key) {
-            return;
-        }
-
-        let Some(size) = self.size(key.page) else {
+        let Some(size) = self.size(first.page) else {
             return;
         };
+        let (width, height) = page_pixels(size, first.scale());
 
-        let (width, height) = page_pixels(size, key.scale());
-        let x = key.col as u32 * TILE;
-        let y = key.row as u32 * TILE;
-
-        if x >= width || y >= height {
-            return;
+        let mut pending: Vec<TileKey> = Vec::with_capacity(keys.len());
+        for key in keys {
+            if self.sent.iter().any(|(sent, _)| *sent == key) || pending.contains(&key) {
+                continue;
+            }
+            let x = key.col as u32 * TILE;
+            let y = key.row as u32 * TILE;
+            if x < width && y < height {
+                pending.push(key);
+            }
         }
 
-        let region = Region {
-            page_width: width,
-            page_height: height,
-            x,
-            y,
-            width: TILE.min(width - x),
-            height: TILE.min(height - y),
-        };
+        if pending.is_empty() {
+            if also_thumbnail {
+                self.thumbnail(first.page);
+            }
+            return;
+        }
 
         let lcd_text = self.lcd_text;
-        let Some(page) = self.page(key.page) else {
+        let doc_id = self.info.id;
+
+        if pending.len() == 1 && !also_thumbnail {
+            let key = pending[0];
+            let x = key.col as u32 * TILE;
+            let y = key.row as u32 * TILE;
+            let region = Region {
+                page_width: width,
+                page_height: height,
+                x,
+                y,
+                width: TILE.min(width - x),
+                height: TILE.min(height - y),
+            };
+            let Some(page) = self.page(key.page) else {
+                return;
+            };
+            if let Some(bitmap) = render(page, region, lcd_text) {
+                trace::mark("engine: first tile rendered");
+                self.tiles_sent += 1;
+                self.sent.push_back((key, self.tiles_sent));
+
+                (self.emit)(Event::Tile {
+                    doc: doc_id,
+                    key,
+                    bitmap,
+                });
+            }
+            return;
+        }
+
+        // Single-pass whole-page render + fast in-memory tile slicing: avoids
+        // re-decoding huge embedded images (e.g. 50+ MP scanned JPEGs that
+        // exceed PDFium's internal image cache) once per 510x510 tile.
+        let full_region = Region {
+            page_width: width,
+            page_height: height,
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let Some(page) = self.page(first.page) else {
+            return;
+        };
+        let Some(full_bitmap) = render(page, full_region, lcd_text) else {
             return;
         };
 
-        if let Some(bitmap) = render(page, region, lcd_text) {
+        if also_thumbnail {
+            let scale = THUMBNAIL_WIDTH as f32 / size.width;
+            let (thumb_w, thumb_h) = page_pixels(size, scale);
+            let thumb_h = thumb_h.min(THUMBNAIL_WIDTH * 8);
+            let thumb = downsample_bitmap(&full_bitmap, thumb_w, thumb_h);
+            (self.emit)(Event::Thumbnail {
+                doc: doc_id,
+                page: first.page,
+                bitmap: thumb,
+            });
+        }
+
+        for key in pending {
+            let x = key.col as u32 * TILE;
+            let y = key.row as u32 * TILE;
+            let tw = TILE.min(width - x);
+            let th = TILE.min(height - y);
+            let bitmap = slice_bitmap(&full_bitmap, x, y, tw, th);
             trace::mark("engine: first tile rendered");
             self.tiles_sent += 1;
             self.sent.push_back((key, self.tiles_sent));
-
             (self.emit)(Event::Tile {
-                doc: self.info.id,
+                doc: doc_id,
                 key,
                 bitmap,
             });
@@ -2139,6 +2254,78 @@ fn render(page: &PdfPage, region: Region, lcd_text: bool) -> Option<Bitmap> {
         height: region.height,
         rgba,
     })
+}
+
+/// Extracts a `[x..x+width, y..y+height]` sub-rectangle from a whole-page RGBA
+/// bitmap via contiguous row copies.
+fn slice_bitmap(src: &Bitmap, x: u32, y: u32, width: u32, height: u32) -> Bitmap {
+    let src_stride = src.width as usize * 4;
+    let dst_stride = width as usize * 4;
+    let x_bytes = x as usize * 4;
+    let mut rgba = vec![0xff_u8; dst_stride * height as usize];
+    for row in 0..height as usize {
+        let src_start = (y as usize + row) * src_stride + x_bytes;
+        let dst_start = row * dst_stride;
+        rgba[dst_start..dst_start + dst_stride]
+            .copy_from_slice(&src.rgba[src_start..src_start + dst_stride]);
+    }
+    Bitmap {
+        width,
+        height,
+        rgba,
+    }
+}
+
+/// Downsamples a whole-page RGBA bitmap to `(dst_w, dst_h)` using a fast
+/// area-averaging box filter for crisp sidebar thumbnails without re-rendering
+/// through PDFium.
+fn downsample_bitmap(src: &Bitmap, dst_w: u32, dst_h: u32) -> Bitmap {
+    let dst_w = dst_w.max(1);
+    let dst_h = dst_h.max(1);
+    let src_w = src.width.max(1) as usize;
+    let src_h = src.height.max(1) as usize;
+    let mut rgba = vec![0xff_u8; dst_w as usize * dst_h as usize * 4];
+
+    for dy in 0..dst_h as usize {
+        let sy0 = dy * src_h / dst_h as usize;
+        let sy1 = (((dy + 1) * src_h) / dst_h as usize)
+            .max(sy0 + 1)
+            .min(src_h);
+        for dx in 0..dst_w as usize {
+            let sx0 = dx * src_w / dst_w as usize;
+            let sx1 = (((dx + 1) * src_w) / dst_w as usize)
+                .max(sx0 + 1)
+                .min(src_w);
+            let mut r = 0u32;
+            let mut g = 0u32;
+            let mut b = 0u32;
+            let mut a = 0u32;
+            let mut count = 0u32;
+            for sy in sy0..sy1 {
+                let row_off = sy * src_w * 4;
+                for sx in sx0..sx1 {
+                    let off = row_off + sx * 4;
+                    r += src.rgba[off] as u32;
+                    g += src.rgba[off + 1] as u32;
+                    b += src.rgba[off + 2] as u32;
+                    a += src.rgba[off + 3] as u32;
+                    count += 1;
+                }
+            }
+            let dst_off = (dy * dst_w as usize + dx) * 4;
+            let denom = count.max(1);
+            rgba[dst_off] = (r / denom) as u8;
+            rgba[dst_off + 1] = (g / denom) as u8;
+            rgba[dst_off + 2] = (b / denom) as u8;
+            rgba[dst_off + 3] = (a / denom) as u8;
+        }
+    }
+
+    Bitmap {
+        width: dst_w,
+        height: dst_h,
+        rgba,
+    }
 }
 
 /// Maps PDF page space (origin bottom-left, unrotated, possibly offset by the

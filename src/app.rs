@@ -675,6 +675,9 @@ pub struct App {
     pub(crate) tab_slots: Vec<tabs::TabSlot>,
     /// Index of the currently active tab in [`Self::tab_slots`].
     pub(crate) active_tab: usize,
+    /// Monotonic counter used to keep the most recently used dormant tabs warm
+    /// while trimming decoded tile caches on older dormant tabs.
+    pub(crate) tab_activation_seq: u64,
     /// Index of the tab currently under the pointer (drives the left `×` button & divider hiding).
     pub(crate) hovered_tab: Option<usize>,
     /// Active drag-to-tear-off gesture on the tab bar.
@@ -859,6 +862,7 @@ impl App {
             scroll_test: None,
             tab_slots: demo_tabs,
             active_tab: 0,
+            tab_activation_seq: 0,
             hovered_tab: None,
             tab_drag: None,
             recent_drop_batch_at: None,
@@ -956,6 +960,11 @@ impl App {
         let extra_files = std::mem::take(&mut app.options.extra_files);
         if !extra_files.is_empty() && !app.options.demo_tabs {
             for path in extra_files {
+                app.open_in_background_tab(path);
+            }
+        }
+        if !cfg!(test) && !app.options.demo_tabs {
+            for path in crate::instance::take_pending_open_requests() {
                 app.open_in_background_tab(path);
             }
         }
@@ -3069,7 +3078,7 @@ impl App {
                 let slot = (active_page + 1).min(self.order.as_sources().len() as u32);
                 let (width_pt, height_pt) = doc
                     .pages
-                    .get(active_page as usize)
+                    .get(self.order.source_at(active_page) as usize)
                     .map(|p| (p.width, p.height))
                     .unwrap_or((595.0, 842.0));
                 let request = self.engine.insert_blank_page(

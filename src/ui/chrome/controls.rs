@@ -326,21 +326,27 @@ pub(super) fn read_tools_at(
                     lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
                 ));
             }
+            if level == CenterLevel::Full {
+                let selection = lang.selected_pages(app.organizer.selected.len());
+                tools = tools.push(
+                    container(
+                        text(selection)
+                            .size(11)
+                            .color(palette.muted)
+                            .wrapping(iced::widget::text::Wrapping::None),
+                    )
+                    .width(2.0 * TOOL_SIZE + TOOL_GAP)
+                    .height(theme::CONTROL)
+                    .align_x(Center)
+                    .align_y(Center),
+                );
+            }
         }
     }
 
     tools = tools.push(divider(palette));
 
     if level != CenterLevel::NoEdit {
-        if mode == ViewMode::Organizer {
-            let selection = lang.selected_pages(app.organizer.selected.len());
-            tools = tools.push(
-                container(text(selection).size(11).color(palette.muted))
-                    .width(72)
-                    .center_y(theme::CONTROL),
-            );
-        }
-
         tools = tools
             .push(tool(
                 app,

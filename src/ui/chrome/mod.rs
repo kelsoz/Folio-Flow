@@ -10,7 +10,9 @@ mod windows;
 use iced::widget::space;
 use iced::{Center, Element, Length, Rectangle};
 
-use crate::app::{App, Message, ViewMode};
+#[cfg(test)]
+use crate::app::ViewMode;
+use crate::app::{App, Message};
 use crate::ui::surface::{self, SurfaceKind};
 use crate::ui::theme::{self, ChromeStyle, Palette};
 
@@ -31,7 +33,6 @@ const WINDOW_WIDTH: f32 = 116.0;
 const SLIDER_WIDTH: f32 = 96.0;
 const SLIDER_LABEL_WIDTH: f32 = 44.0;
 const SLIDER_GAP: f32 = 4.0;
-const SELECTION_WIDTH: f32 = 72.0;
 const TOOL_SIZE: f32 = theme::CONTROL;
 const TOOL_GAP: f32 = 2.0;
 const DIVIDER_WIDTH: f32 = 1.0;
@@ -62,7 +63,7 @@ fn read_tools_content_width(app: &App, include_open: bool, include_sidebar: bool
 }
 
 fn read_tools_width_at(
-    app: &App,
+    _app: &App,
     include_open: bool,
     include_sidebar: bool,
     level: CenterLevel,
@@ -97,16 +98,16 @@ fn read_tools_width_at(
         width += SLIDER_GAP + SLIDER_WIDTH;
     }
 
-    if app.view_mode == ViewMode::Reader && level == CenterLevel::Full {
+    if level == CenterLevel::Full {
+        // Reader shows `[FitWidth, FitPage]`; Organizer replaces the exact same
+        // 2-button slot with the centered `"已选 N 页"` readout so switching
+        // view modes never shifts the center capsule width.
         width += 2.0 * (TOOL_GAP + TOOL_SIZE);
     }
 
     width += TOOL_GAP + DIVIDER_WIDTH;
 
     if level != CenterLevel::NoEdit {
-        if app.view_mode == ViewMode::Organizer {
-            width += TOOL_GAP + SELECTION_WIDTH;
-        }
         width += 4.0 * (TOOL_GAP + TOOL_SIZE);
         width += TOOL_GAP + DIVIDER_WIDTH;
     }

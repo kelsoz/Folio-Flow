@@ -2149,3 +2149,68 @@ fn fit_width_and_fit_page_use_current_page_dimensions_on_mixed_size_pdf() {
         odd.zoom()
     );
 }
+
+#[test]
+fn clicked_small_bottom_page_stays_active_until_scrolled_out_of_viewport() {
+    let mut viewer = Viewer::default();
+    viewer.set_viewport(Size::new(800.0, 700.0));
+    viewer.set_document(Arc::new(DocInfo {
+        id: 1,
+        path: PathBuf::from("mixed_tail.pdf"),
+        title: "Mixed Tail".into(),
+        pages: vec![
+            PageSize {
+                width: 600.0,
+                height: 800.0,
+            },
+            PageSize {
+                width: 600.0,
+                height: 800.0,
+            },
+            PageSize {
+                width: 400.0,
+                height: 180.0,
+            },
+            PageSize {
+                width: 400.0,
+                height: 180.0,
+            },
+        ],
+        outline: Vec::new(),
+    }));
+    viewer.set_fit(Fit::Width);
+    // Scroll to the very bottom so pages 1, 2, and 3 are all visible,
+    // while the 35%-of-viewport scanline still falls above the small last page.
+    viewer.scroll_by(0.0, 10_000.0);
+    let before_click = viewer.current_page();
+    assert!(
+        before_click < 3,
+        "expected scroll heuristic to land above small last page, got {before_click}"
+    );
+
+    // Explicitly click inside the last page's viewport rect.
+    let last_rect = viewer.page_rect(3);
+    assert!(
+        last_rect.y + last_rect.height > 0.0 && last_rect.y < 700.0,
+        "last page should be visible at bottom: {last_rect:?}"
+    );
+    let click = Point::new(last_rect.center_x(), last_rect.center_y());
+    assert_eq!(viewer.hit_page(click), Some(3));
+    viewer.focus_page(3);
+    assert_eq!(viewer.current_page(), 3);
+
+    // Small scroll up that still keeps page 3 partially in the viewport must NOT steal focus.
+    viewer.scroll_by(0.0, -40.0);
+    assert_eq!(
+        viewer.current_page(),
+        3,
+        "pinned clicked page should stay active while still visible in viewport"
+    );
+
+    // Scroll far enough up that page 3 leaves the viewport completely: normal scroll tracking resumes.
+    viewer.scroll_by(0.0, -900.0);
+    assert!(
+        viewer.current_page() < 3,
+        "once clicked page scrolls out of viewport, active page should follow scroll again"
+    );
+}

@@ -280,6 +280,7 @@ pub(crate) struct EditRequest {
 pub(crate) enum ImportSource {
     File(PathBuf),
     Blank { width_pt: f32, height_pt: f32 },
+    ClonePage { source: u32, rotation: u8 },
 }
 
 #[derive(Debug, Clone)]
@@ -484,6 +485,14 @@ impl Engine {
                 width_pt,
                 height_pt,
             },
+            slot,
+        })
+    }
+
+    pub fn clone_page(&self, edit: EditRequest, source: u32, rotation: u8, slot: u32) -> u64 {
+        self.import_pages(ImportRequest {
+            edit,
+            source: ImportSource::ClonePage { source, rotation },
             slot,
         })
     }

@@ -146,6 +146,7 @@ impl App {
                 pending.focus = Some(first_source);
                 pending.selection = (first_source..first_source + count).collect();
                 self.record_page_edit_undo();
+                self.clone_drag_slot = None;
                 self.external_drop = file_drop::State {
                     settling_doc: Some(info.id),
                     ..file_drop::State::default()
@@ -176,6 +177,7 @@ impl App {
                     return Task::none();
                 }
                 let pending = self.pending_edit.take().unwrap();
+                self.clone_drag_slot = None;
                 self.external_drop = file_drop::State::default();
                 self.edits.restore(pending.previous);
                 self.order = self.edits.current().order.clone();

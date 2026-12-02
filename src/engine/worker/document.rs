@@ -408,6 +408,39 @@ impl<'p> Session<'_, 'p> {
                         ))
                         .map_err(|e| e.to_string())?;
                 }
+                ImportSource::ClonePage { source, rotation } => {
+                    if first_source == u16::MAX as u32 {
+                        return Err(crate::i18n::pick(
+                            "PDF 页数超出支持范围",
+                            "PDF exceeds the maximum supported page count",
+                        )
+                        .into());
+                    }
+                    if *source >= first_source {
+                        return Err(crate::i18n::pick(
+                            "要复制的页面已失效",
+                            "Page to clone is no longer valid",
+                        )
+                        .into());
+                    }
+                    combined
+                        .pages_mut()
+                        .copy_pages_from_document(
+                            &baseline,
+                            &(source + 1).to_string(),
+                            first_source as PdfPageIndex,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let turns = rotation % 4;
+                    if turns != 0 {
+                        let mut cloned = combined
+                            .pages_mut()
+                            .get(first_source as PdfPageIndex)
+                            .map_err(|e| e.to_string())?;
+                        let original = cloned.rotation().unwrap_or(PdfPageRenderRotation::None);
+                        cloned.set_rotation(rotate(original, turns));
+                    }
+                }
             }
             let count = combined.pages().len() as u32 - first_source;
             if count == 0 {

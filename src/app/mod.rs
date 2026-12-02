@@ -105,6 +105,7 @@ pub struct App {
     reading_suppressed: bool,
     export_prefs: Option<crate::preferences::ExportPreferences>,
     pub external_drop: file_drop::State,
+    pub(crate) clone_drag_slot: Option<(file_drop::Zone, u32)>,
     pub dialog: Option<dialog::State>,
     pub dialog_motion: Tween,
     pub presentation_fade: Tween,
@@ -296,6 +297,7 @@ impl App {
             reading_suppressed: false,
             export_prefs: None,
             external_drop: file_drop::State::default(),
+            clone_drag_slot: None,
             dialog: None,
             dialog_motion: Tween::new(0.0),
             presentation_fade: Tween::new(0.0),
@@ -772,6 +774,12 @@ impl App {
         } else {
             native_window::shape_window_task(border, canvas, dark)
         }
+    }
+
+    pub(crate) fn clone_drag_slot_for(&self, zone: file_drop::Zone) -> Option<u32> {
+        self.clone_drag_slot
+            .filter(|(active_zone, _)| *active_zone == zone)
+            .map(|(_, slot)| slot)
     }
 
     pub fn toolbar_hover(&self, control: ToolbarControl) -> f32 {

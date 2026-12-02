@@ -1010,6 +1010,8 @@ pub(crate) enum CustomCursor {
     SelectionCopy = 8,
     /// VectorCraft `TypeWidget`: pointer arrow + `T` badge (hovering Point↔Area conversion circle).
     TypeWidget = 9,
+    /// Pointing hand + `+` badge (Alt-dragging/cloning a page thumbnail).
+    PointerCopy = 10,
 }
 
 impl CustomCursor {
@@ -1025,6 +1027,7 @@ impl CustomCursor {
             7 => Self::SelectionMove,
             8 => Self::SelectionCopy,
             9 => Self::TypeWidget,
+            10 => Self::PointerCopy,
             _ => Self::None,
         }
     }
@@ -1043,6 +1046,7 @@ impl CustomCursor {
             Self::SelectionMove => Some((SELECTION_MOVE_SVG, (5.0, 3.0))),
             Self::SelectionCopy => Some((SELECTION_COPY_SVG, (5.0, 3.0))),
             Self::TypeWidget => Some((TYPE_WIDGET_SVG, (5.0, 3.0))),
+            Self::PointerCopy => Some((POINTER_COPY_SVG, (11.5, 4.0))),
         }
     }
 }
@@ -1163,6 +1167,19 @@ const TYPE_WIDGET_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" view
         fill="#111111" stroke="#FFFFFF" stroke-width="1.75" stroke-linejoin="round"/>
   <path d="M18.0 20.5 H26.0 M22.0 20.5 V28.0" fill="none" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round"/>
   <path d="M18.0 20.5 H26.0 M22.0 20.5 V28.0" fill="none" stroke="#111111" stroke-width="1.7" stroke-linecap="round"/>
+</svg>"##;
+
+/// Pointing hand + crisp `+` badge (Alt-dragging/cloning a page thumbnail).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const POINTER_COPY_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <path d="M9.8 14.5 V5.6 C9.8 4.4 10.6 3.6 11.6 3.6 C12.6 3.6 13.4 4.4 13.4 5.6 V11.4 C13.8 10.7 14.4 10.3 15.2 10.3 C16.0 10.3 16.6 10.8 16.9 11.5 C17.3 10.9 17.9 10.6 18.6 10.6 C19.5 10.6 20.1 11.2 20.3 12.1 C20.7 11.7 21.2 11.5 21.7 11.5 C22.7 11.5 23.4 12.3 23.4 13.5 V18.5 C23.4 22.0 20.8 24.4 16.8 24.4 C13.4 24.4 10.9 22.8 9.2 20.1 L7.1 16.9 C6.4 15.8 6.8 14.4 7.8 13.8 C8.6 13.4 9.4 13.7 9.8 14.5 Z"
+        fill="#000000" fill-opacity="0.22" transform="translate(0, 1.1)"/>
+  <path d="M9.8 14.5 V5.6 C9.8 4.4 10.6 3.6 11.6 3.6 C12.6 3.6 13.4 4.4 13.4 5.6 V11.4 C13.8 10.7 14.4 10.3 15.2 10.3 C16.0 10.3 16.6 10.8 16.9 11.5 C17.3 10.9 17.9 10.6 18.6 10.6 C19.5 10.6 20.1 11.2 20.3 12.1 C20.7 11.7 21.2 11.5 21.7 11.5 C22.7 11.5 23.4 12.3 23.4 13.5 V18.5 C23.4 22.0 20.8 24.4 16.8 24.4 C13.4 24.4 10.9 22.8 9.2 20.1 L7.1 16.9 C6.4 15.8 6.8 14.4 7.8 13.8 C8.6 13.4 9.4 13.7 9.8 14.5 Z"
+        fill="#FFFFFF" stroke="#111111" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M13.4 11.4 V15.2 M16.9 11.5 V15.2 M20.3 12.1 V15.4"
+        fill="none" stroke="#111111" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M24.2 20.6 V28.0 M20.5 24.3 H27.9" fill="none" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round"/>
+  <path d="M24.2 20.6 V28.0 M20.5 24.3 H27.9" fill="none" stroke="#111111" stroke-width="1.85" stroke-linecap="round"/>
 </svg>"##;
 
 #[cfg(windows)]
@@ -1746,6 +1763,7 @@ mod tests {
             CustomCursor::SelectionMove,
             CustomCursor::SelectionCopy,
             CustomCursor::TypeWidget,
+            CustomCursor::PointerCopy,
         ];
         for cursor in cursors {
             for size in [32_u32, 48_u32] {

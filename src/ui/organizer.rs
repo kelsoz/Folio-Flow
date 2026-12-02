@@ -413,6 +413,11 @@ impl GridGeometry {
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
+    let clone_slot = app.clone_drag_slot_for(file_drop::Zone::Organizer);
+    let external_slot = app
+        .external_drop
+        .slot(file_drop::Zone::Organizer)
+        .or(clone_slot);
     crate::ui::tactile::redraw_pump(
         canvas::Canvas::new(Canvas {
             viewer: &app.viewer,
@@ -422,8 +427,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
             view_mode: app.view_mode,
             palette: app.palette,
             animation: app.edit_animation.as_ref(),
-            external_slot: app.external_drop.slot(file_drop::Zone::Organizer),
+            external_slot,
             external_label: app.external_drop.label(app.language),
+            clone_dragging: clone_slot.is_some(),
             preserve_reorder: app
                 .viewer
                 .document()
@@ -444,6 +450,7 @@ struct Canvas<'a> {
     animation: Option<&'a EditAnimation>,
     external_slot: Option<u32>,
     external_label: &'a str,
+    clone_dragging: bool,
     preserve_reorder: bool,
 }
 
@@ -453,6 +460,7 @@ struct CanvasState {
     bounds: Rectangle,
     previous_external: Option<u32>,
     modifiers: keyboard::Modifiers,
+    last_cursor: Option<Point>,
     pressed: Option<Pressed>,
     previous: Option<iced::advanced::mouse::click::Click>,
     scroll_drag: Option<ScrollDrag>,
@@ -633,6 +641,7 @@ impl canvas::Program<Message> for Canvas<'_> {
                     .geometry()
                     .hit_test(point, self.viewer.page_count())
                 {
+                    state.last_cursor = Some(position);
                     state.pressed = Some(Pressed {
                         slot,
                         source: self.order.source_at(slot),
@@ -644,6 +653,7 @@ impl canvas::Program<Message> for Canvas<'_> {
                 }
             }
             iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                state.last_cursor = Some(*position);
                 if let Some(drag) = state.scroll_drag.as_ref() {
                     let geometry = self.state.geometry();
                     let content = geometry.content_height(self.viewer.page_count());
@@ -661,10 +671,18 @@ impl canvas::Program<Message> for Canvas<'_> {
                     && pressed.position.distance(*position) > DRAG_SLACK
                 {
                     let point = local(*position, bounds);
-                    let slot = self
-                        .state
-                        .geometry()
-                        .drop_slot(point, self.viewer.page_count());
+                    let clone = state.modifiers.alt();
+                    let slot = if clone {
+                        self.state.insertion_slot(
+                            point,
+                            self.viewer.page_count(),
+                            self.clone_dragging.then_some(self.external_slot).flatten(),
+                        )
+                    } else {
+                        self.state
+                            .geometry()
+                            .drop_slot(point, self.viewer.page_count())
+                    };
                     let scroll = if point.y < AUTO_SCROLL_EDGE {
                         -AUTO_SCROLL_STEP
                     } else if point.y > bounds.height - AUTO_SCROLL_EDGE {
@@ -679,6 +697,7 @@ impl canvas::Program<Message> for Canvas<'_> {
                             source: pressed.source,
                             slot,
                             scroll,
+                            clone,
                             commit: false,
                         })
                         .and_capture(),
@@ -720,13 +739,16 @@ impl canvas::Program<Message> for Canvas<'_> {
                 }
 
                 let pressed = state.pressed.take()?;
+                state.last_cursor = None;
 
                 if pressed.position.distance(position) > DRAG_SLACK {
+                    let clone = state.modifiers.alt();
                     let slot = state.drag_target.take().unwrap_or(pressed.slot);
                     return Some(Action::publish(Message::OrganizerDrag {
                         source: pressed.source,
                         slot,
                         scroll: 0.0,
+                        clone,
                         commit: true,
                     }));
                 }
@@ -755,7 +777,36 @@ impl canvas::Program<Message> for Canvas<'_> {
                 return Some(Action::publish(Message::OrganizerScrolled(dy)).and_capture());
             }
             iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                let prev_alt = state.modifiers.alt();
                 state.modifiers = *modifiers;
+                if prev_alt != modifiers.alt()
+                    && let Some(pressed) = state.pressed.as_ref()
+                    && pressed.button == mouse::Button::Left
+                    && let Some(position) = cursor.position().or(state.last_cursor)
+                    && pressed.position.distance(position) > DRAG_SLACK
+                {
+                    let point = local(position, bounds);
+                    let clone = modifiers.alt();
+                    let slot = if clone {
+                        self.state.insertion_slot(
+                            point,
+                            self.viewer.page_count(),
+                            self.clone_dragging.then_some(self.external_slot).flatten(),
+                        )
+                    } else {
+                        self.state
+                            .geometry()
+                            .drop_slot(point, self.viewer.page_count())
+                    };
+                    state.drag_target = Some(slot);
+                    return Some(Action::publish(Message::OrganizerDrag {
+                        source: pressed.source,
+                        slot,
+                        scroll: 0.0,
+                        clone,
+                        commit: false,
+                    }));
+                }
             }
             _ => {}
         }
@@ -809,6 +860,7 @@ impl canvas::Program<Message> for Canvas<'_> {
                     .and_then(|animation| animation.rotation(slot))
                     .filter(|page| page.snapshot.thumbnail.is_some());
                 if dragging
+                    && !(self.clone_dragging || state.modifiers.alt())
                     && state
                         .pressed
                         .as_ref()
@@ -940,9 +992,26 @@ impl canvas::Program<Message> for Canvas<'_> {
             if let Some(target) = self.external_slot {
                 let mut rect = geometry.page_rect(target);
                 rect.height = geometry.thumbnail_height;
-                file_drop::marker(&mut frame, rect, self.external_label, self.palette);
+                if self.clone_dragging {
+                    let path = canvas::Path::rounded_rectangle(
+                        rect.position(),
+                        rect.size(),
+                        border::radius(self.palette.radii().sidebar_row),
+                    );
+                    frame.fill(&path, self.palette.accent_soft);
+                    frame.fill_rectangle(
+                        rect.position(),
+                        Size::new(3.0, rect.height),
+                        self.palette.accent,
+                    );
+                } else {
+                    file_drop::marker(&mut frame, rect, self.external_label, self.palette);
+                }
             }
-            if dragging && let Some(target) = state.drag_target {
+            if dragging
+                && !self.clone_dragging
+                && let Some(target) = state.drag_target
+            {
                 let mut cell = geometry.cell_rect(target);
                 cell.y -= self.state.offset;
                 frame.fill_rectangle(
@@ -994,10 +1063,25 @@ impl canvas::Program<Message> for Canvas<'_> {
 
     fn mouse_interaction(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
+        let dragging = state.pressed.as_ref().is_some_and(|pressed| {
+            cursor
+                .position()
+                .or(state.last_cursor)
+                .is_some_and(|position| pressed.position.distance(position) > DRAG_SLACK)
+        });
+        if dragging {
+            if state.modifiers.alt() {
+                crate::app::native_window::request_tool_cursor(
+                    crate::app::native_window::CustomCursor::PointerCopy,
+                );
+            }
+            return mouse::Interaction::Pointer;
+        }
+
         if cursor.position_over(bounds).is_none() {
             return mouse::Interaction::None;
         }
@@ -1231,6 +1315,7 @@ mod tests {
                 animation: None,
                 external_slot: None,
                 external_label: "",
+                clone_dragging: false,
                 preserve_reorder: false,
             };
             let action = canvas
@@ -1299,6 +1384,7 @@ mod tests {
                 animation: None,
                 external_slot: None,
                 external_label: "",
+                clone_dragging: false,
                 preserve_reorder: false,
             }
             .update(state, &event, bounds, cursor)
@@ -1427,4 +1513,121 @@ fn external_insertion_hits_both_sides_and_the_document_end() {
         state.insertion_slot(Point::new(shifted.x + 1.0, shifted.center_y()), 7, Some(1)),
         1
     );
+}
+
+#[test]
+fn mid_drag_alt_toggle_switches_between_move_and_clone_immediately() {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use iced::widget::canvas::Program;
+
+    use crate::engine::{DocInfo, PageSize};
+
+    let doc = Arc::new(DocInfo {
+        id: 1,
+        path: PathBuf::from("clone.pdf"),
+        title: "Clone".into(),
+        pages: vec![
+            PageSize {
+                width: 612.0,
+                height: 792.0,
+            };
+            3
+        ],
+        outline: Vec::new(),
+    });
+    let mut viewer = Viewer::default();
+    viewer.set_document(doc);
+    let mut order = PageOrder::default();
+    order.reset(3);
+    let mut organizer = State::default();
+    let bounds = Rectangle::new(Point::ORIGIN, Size::new(800.0, 600.0));
+    organizer.set_size(bounds.size(), 3, &order);
+    let mut state = CanvasState::default();
+    let update = |state: &mut CanvasState,
+                  event: iced::Event,
+                  cursor: mouse::Cursor,
+                  clone_slot: Option<u32>| {
+        Canvas {
+            viewer: &viewer,
+            state: &organizer,
+            order: &order,
+            document_order: &order,
+            view_mode: ViewMode::Organizer,
+            palette: theme::Palette::DARK,
+            animation: None,
+            external_slot: clone_slot,
+            external_label: "",
+            clone_dragging: clone_slot.is_some(),
+            preserve_reorder: false,
+        }
+        .update(state, &event, bounds, cursor)
+    };
+
+    let pressed = organizer.geometry().page_rect(0).center();
+    let _ = update(
+        &mut state,
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        mouse::Cursor::Available(pressed),
+        None,
+    );
+    let moved = organizer.geometry().page_rect(2).center();
+    let (msg, _, _) = update(
+        &mut state,
+        iced::Event::Mouse(mouse::Event::CursorMoved { position: moved }),
+        mouse::Cursor::Available(moved),
+        None,
+    )
+    .unwrap()
+    .into_inner();
+    assert!(matches!(
+        msg,
+        Some(Message::OrganizerDrag {
+            source: 0,
+            clone: false,
+            commit: false,
+            ..
+        })
+    ));
+
+    // Press Alt mid-drag without moving mouse: immediately publishes clone=true.
+    let (msg, _, _) = update(
+        &mut state,
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::ALT)),
+        mouse::Cursor::Available(moved),
+        None,
+    )
+    .unwrap()
+    .into_inner();
+    let clone_slot = match msg {
+        Some(Message::OrganizerDrag {
+            source: 0,
+            slot,
+            clone: true,
+            commit: false,
+            ..
+        }) => slot,
+        other => panic!("expected immediate clone drag preview, got {other:?}"),
+    };
+
+    // Releasing mouse while Alt is held commits the clone.
+    let (msg, _, _) = update(
+        &mut state,
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        mouse::Cursor::Available(moved),
+        Some(clone_slot),
+    )
+    .unwrap()
+    .into_inner();
+    assert!(matches!(
+        msg,
+        Some(Message::OrganizerDrag {
+            source: 0,
+            slot,
+            clone: true,
+            commit: true,
+            ..
+        }) if slot == clone_slot
+    ));
 }

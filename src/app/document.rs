@@ -82,6 +82,7 @@ impl App {
         self.reading_suppressed = false;
         self.view_transition = None;
         self.external_drop = file_drop::State::default();
+        self.clone_drag_slot = None;
         self.dialog = None;
         self.dialog_motion = Tween::new(0.0);
         self.dialog_serial += 1;
@@ -394,6 +395,7 @@ impl App {
         self.close_more_menu();
         self.reading_suppressed = false;
         self.external_drop = file_drop::State::default();
+        self.clone_drag_slot = None;
         self.dialog = None;
         self.dialog_motion = Tween::new(0.0);
         self.dialog_serial += 1;

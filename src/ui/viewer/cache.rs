@@ -513,6 +513,9 @@ impl Viewer {
 
     pub fn press(&mut self, point: Point, granularity: Granularity, extend: bool) {
         self.stop_scroll();
+        if let Some(page) = self.hit_page(point) {
+            self.reading_page = Some(page);
+        }
         let Some(anchor) = self.locate(point) else {
             return;
         };

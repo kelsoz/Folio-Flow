@@ -568,6 +568,7 @@ fn shift_f5_after_reorder_uses_only_the_focused_source_in_a_multi_selection() {
         source: 0,
         slot: 2,
         scroll: 0.0,
+        clone: false,
         commit: true,
     });
     settle(&mut app, |app| {
@@ -2468,6 +2469,7 @@ fn organizer_drag_previews_order_and_commits_once_on_release() {
             source,
             slot,
             scroll: 0.0,
+            clone: false,
             commit: false,
         });
         assert_eq!(app.document().unwrap().id, opened);
@@ -2496,6 +2498,7 @@ fn organizer_drag_previews_order_and_commits_once_on_release() {
         source: 0,
         slot: 1,
         scroll: 0.0,
+        clone: false,
         commit: true,
     });
     assert!(app.document_busy());
@@ -2535,6 +2538,7 @@ fn sidebar_drag_previews_order_and_commits_once_on_release() {
             source,
             slot,
             scroll: 0.0,
+            clone: false,
             commit: false,
         });
         assert_eq!(app.document().unwrap().id, opened);
@@ -2550,6 +2554,7 @@ fn sidebar_drag_previews_order_and_commits_once_on_release() {
         source: 0,
         slot: 1,
         scroll: 0.0,
+        clone: false,
         commit: true,
     });
     assert!(app.document_busy());
@@ -2589,6 +2594,7 @@ fn chained_edits_keep_source_identity_for_selection_and_navigation() {
         source: 0,
         slot: 2,
         scroll: 0.0,
+        clone: false,
         commit: true,
     });
     settle(&mut app, |app| {
@@ -2617,6 +2623,7 @@ fn chained_edits_keep_source_identity_for_selection_and_navigation() {
         source: 2,
         slot: 0,
         scroll: 0.0,
+        clone: false,
         commit: true,
     });
     settle(&mut app, |app| {
@@ -3993,5 +4000,62 @@ fn insert_blank_page_adds_page_after_active_and_undoes_cleanly() {
     let _ = app.update(Message::Undo);
     settle(&mut app, |a| !a.document_busy());
     assert_eq!(app.viewer.page_count(), initial_pages);
+    assert!(!app.is_dirty());
+}
+
+#[test]
+fn alt_drag_clones_page_with_mid_drag_flyback_and_undo() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    let initial_pages = app.viewer.page_count();
+    assert_eq!(initial_pages, 3);
+    assert_eq!(app.order.as_sources(), &[0, 1, 2]);
+
+    // Normal move-drag previews reordering source 0 to slot 2.
+    let _ = app.update(Message::SidebarPageDrag {
+        source: 0,
+        slot: 2,
+        scroll: 0.0,
+        clone: false,
+        commit: false,
+    });
+    assert_eq!(app.order.as_sources(), &[1, 2, 0]);
+    assert_eq!(app.clone_drag_slot_for(file_drop::Zone::Sidebar), None);
+
+    // Pressing Alt mid-drag restores original order (triggering FLIP fly-back)
+    // and opens a clone insertion gap at slot 2.
+    let _ = app.update(Message::SidebarPageDrag {
+        source: 0,
+        slot: 2,
+        scroll: 0.0,
+        clone: true,
+        commit: false,
+    });
+    assert_eq!(app.order.as_sources(), &[0, 1, 2]);
+    assert_eq!(app.clone_drag_slot_for(file_drop::Zone::Sidebar), Some(2));
+
+    // Releasing with Alt held clones source 0 at slot 2.
+    let _ = app.update(Message::SidebarPageDrag {
+        source: 0,
+        slot: 2,
+        scroll: 0.0,
+        clone: true,
+        commit: true,
+    });
+    assert!(app.document_busy());
+    settle(&mut app, |a| !a.document_busy());
+    assert_eq!(app.viewer.page_count(), 4);
+    assert_eq!(app.order.as_sources(), &[0, 1, 3, 2]);
+    assert_eq!(app.clone_drag_slot_for(file_drop::Zone::Sidebar), None);
+    assert!(app.is_dirty());
+
+    // Undo removes only the cloned page and restores the original 3 pages.
+    let _ = app.update(Message::Undo);
+    settle(&mut app, |a| !a.document_busy());
+    assert_eq!(app.viewer.page_count(), 3);
+    assert_eq!(app.order.as_sources(), &[0, 1, 2]);
     assert!(!app.is_dirty());
 }

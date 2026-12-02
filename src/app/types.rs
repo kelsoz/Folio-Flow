@@ -213,6 +213,7 @@ pub enum Message {
         source: u32,
         slot: u32,
         scroll: f32,
+        clone: bool,
         commit: bool,
     },
     SidebarPagesFrame {
@@ -227,6 +228,7 @@ pub enum Message {
         source: u32,
         slot: u32,
         scroll: f32,
+        clone: bool,
         commit: bool,
     },
     SidebarPagesScrolled(f32),

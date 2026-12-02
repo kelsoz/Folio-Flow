@@ -223,6 +223,11 @@ impl App {
                     granularity,
                     extend,
                 } => {
+                    if let Some(page) = self.viewer.hit_page(at) {
+                        self.viewer.focus_page(page);
+                        self.refresh_page_input();
+                        self.sync_active_tab_slot();
+                    }
                     if !self.presenting() && self.annotation.mode_open {
                         // VectorCraft `text.rs`: clicking outside while inline text editing is
                         // active commits and exits edit mode without immediately creating another
@@ -406,6 +411,7 @@ impl App {
                 self.change_view(ViewMode::Reader, Some(double_page));
             }
             Message::SetView(mode) => {
+                self.clone_drag_slot = None;
                 if mode == ViewMode::Organizer {
                     let source = self.current_source();
                     self.organizer
@@ -454,16 +460,31 @@ impl App {
                 source,
                 slot,
                 scroll,
+                clone,
                 commit,
             } => {
-                if !self.document_busy() {
-                    self.order.move_source(source, slot);
-                }
-                self.organizer.scroll_by(scroll, self.viewer.page_count());
-                if commit {
-                    let mut next = self.edits.current().clone();
-                    next.order.move_source(source, slot);
-                    self.commit_edit(next);
+                if clone {
+                    let page_count = self.viewer.page_count();
+                    let slot = slot.min(page_count);
+                    if !self.document_busy() {
+                        self.order = self.edits.current().order.clone();
+                        self.clone_drag_slot = Some((file_drop::Zone::Organizer, slot));
+                    }
+                    self.organizer.scroll_by(scroll, page_count + 1);
+                    if commit {
+                        self.start_clone_page(source, slot, file_drop::Zone::Organizer);
+                    }
+                } else {
+                    self.clone_drag_slot = None;
+                    if !self.document_busy() {
+                        self.order.move_source(source, slot);
+                    }
+                    self.organizer.scroll_by(scroll, self.viewer.page_count());
+                    if commit {
+                        let mut next = self.edits.current().clone();
+                        next.order.move_source(source, slot);
+                        self.commit_edit(next);
+                    }
                 }
             }
             Message::SidebarPagesFrame {
@@ -487,17 +508,33 @@ impl App {
                 source,
                 slot,
                 scroll,
+                clone,
                 commit,
             } => {
-                if !self.document_busy() {
-                    self.order.move_source(source, slot);
-                }
-                self.sidebar
-                    .scroll_by(scroll, &self.order, &self.viewer_order);
-                if commit {
-                    let mut next = self.edits.current().clone();
-                    next.order.move_source(source, slot);
-                    self.commit_edit(next);
+                if clone {
+                    let page_count = self.viewer.page_count();
+                    let slot = slot.min(page_count);
+                    if !self.document_busy() {
+                        self.order = self.edits.current().order.clone();
+                        self.clone_drag_slot = Some((file_drop::Zone::Sidebar, slot));
+                    }
+                    self.sidebar
+                        .scroll_for_insertion(scroll, &self.order, &self.viewer_order);
+                    if commit {
+                        self.start_clone_page(source, slot, file_drop::Zone::Sidebar);
+                    }
+                } else {
+                    self.clone_drag_slot = None;
+                    if !self.document_busy() {
+                        self.order.move_source(source, slot);
+                    }
+                    self.sidebar
+                        .scroll_by(scroll, &self.order, &self.viewer_order);
+                    if commit {
+                        let mut next = self.edits.current().clone();
+                        next.order.move_source(source, slot);
+                        self.commit_edit(next);
+                    }
                 }
             }
             Message::SidebarStopWheel => self.sidebar.stop_scroll(),
@@ -1718,5 +1755,41 @@ impl App {
         }
 
         Task::none()
+    }
+
+    fn start_clone_page(&mut self, source: u32, slot: u32, zone: file_drop::Zone) {
+        let Some(doc) = self.document().cloned() else {
+            self.clone_drag_slot = None;
+            return;
+        };
+        if self.opening.is_some() || self.document_busy() {
+            self.clone_drag_slot = None;
+            return;
+        }
+        if self.annotation.commit_text_edit() {
+            self.record_annotation_undo();
+        }
+        let slot = slot.min(self.edits.current().order.as_sources().len() as u32);
+        let rotation = self.edits.current().rotation_of(source);
+        let request = self.engine.clone_page(
+            engine::EditRequest {
+                doc: doc.id,
+                sources: self.edits.current().order.as_sources().to_vec(),
+                rotations: self.edits.current().rotations().collect(),
+            },
+            source,
+            rotation,
+            slot,
+        );
+        self.clone_drag_slot = Some((zone, slot));
+        self.pending_edit = Some(PendingEdit {
+            request,
+            doc: doc.id,
+            imported: true,
+            previous: self.edits.clone(),
+            animation: None,
+            focus: None,
+            selection: Vec::new(),
+        });
     }
 }

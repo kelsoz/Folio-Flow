@@ -259,6 +259,11 @@ impl Viewer {
 
         self.scroll_x = self.scroll_x.clamp(0.0, max_x);
         self.scroll_y = self.scroll_y.clamp(0.0, max_y);
+        if let Some(page) = self.reading_page
+            && !self.is_page_in_viewport(page)
+        {
+            self.reading_page = None;
+        }
     }
 
     /// The first page whose bottom edge is below `y` (content space).
@@ -316,12 +321,33 @@ impl Viewer {
         self.pages_between(self.scroll_y, self.scroll_y + self.viewport.height as f64)
     }
 
-    /// The page the reader is on: the one under a line a third of the way
-    /// down the viewport.
+    pub(super) fn is_page_in_viewport(&self, page: u32) -> bool {
+        if page >= self.page_count() || self.viewport.height <= 0.0 {
+            return false;
+        }
+        let top = self.page_top(page);
+        let bottom = top + self.size(page).height as f64 * self.ppp();
+        bottom > self.scroll_y && top < self.scroll_y + self.viewport.height as f64
+    }
+
+    pub fn hit_page(&self, point: Point) -> Option<u32> {
+        self.visible_pages()
+            .find(|&page| self.page_rect(page).contains(point))
+    }
+
+    pub fn focus_page(&mut self, page: u32) {
+        if page < self.page_count() {
+            self.reading_page = Some(page);
+        }
+    }
+
+    /// The page the reader is on: honors an explicitly focused/clicked page as
+    /// long as it remains visible in the viewport, otherwise falls back to the
+    /// page under a line a third of the way down the viewport.
     pub fn current_page(&self) -> u32 {
         let first = self.page_at(self.scroll_y + self.viewport.height as f64 * 0.35);
         self.reading_page
-            .filter(|page| self.double_page && *page / 2 == first / 2)
+            .filter(|&page| self.is_page_in_viewport(page))
             .unwrap_or(first)
     }
 

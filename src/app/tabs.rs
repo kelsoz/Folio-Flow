@@ -430,6 +430,7 @@ impl App {
         self.view_transition = None;
         self.edit_animation = None;
         self.external_drop = file_drop::State::default();
+        self.clone_drag_slot = None;
         self.close_more_menu();
 
         if let Some(doc) = self.document().cloned() {

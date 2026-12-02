@@ -1056,7 +1056,11 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
         .map_or_else(PageLayout::default, |doc| {
             PageLayout::new(&doc.pages, width, &app.order, &app.viewer_order)
         });
-    let external_slot = app.external_drop.slot(file_drop::Zone::Sidebar);
+    let clone_slot = app.clone_drag_slot_for(file_drop::Zone::Sidebar);
+    let external_slot = app
+        .external_drop
+        .slot(file_drop::Zone::Sidebar)
+        .or(clone_slot);
     if let Some(slot) = external_slot {
         for top in layout.tops.iter_mut().skip(slot as usize) {
             *top += EXTERNAL_GAP;
@@ -1068,6 +1072,7 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
         canvas::Canvas::new(Canvas {
             external_slot,
             external_label: app.external_drop.label(app.language),
+            clone_dragging: clone_slot.is_some(),
             preserve_reorder: app
                 .viewer
                 .document()
@@ -1107,6 +1112,7 @@ struct Canvas<'a> {
     animation: Option<&'a EditAnimation>,
     external_slot: Option<u32>,
     external_label: &'a str,
+    clone_dragging: bool,
     preserve_reorder: bool,
 }
 
@@ -1114,6 +1120,8 @@ struct Canvas<'a> {
 struct CanvasState {
     size: Size,
     bounds: Rectangle,
+    modifiers: keyboard::Modifiers,
+    last_cursor: Option<Point>,
     pressed: Option<Pressed>,
     previous: Option<iced::advanced::mouse::click::Click>,
     scroll_drag: Option<ScrollDrag>,
@@ -1257,6 +1265,7 @@ impl canvas::Program<Message> for Canvas<'_> {
 
                 if let Some(slot) = hit_slot(point, bounds.size(), self.state.offset, &self.layout)
                 {
+                    state.last_cursor = Some(position);
                     state.pressed = Some(Pressed {
                         slot,
                         source: self.order.source_at(slot),
@@ -1268,6 +1277,7 @@ impl canvas::Program<Message> for Canvas<'_> {
                 }
             }
             iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                state.last_cursor = Some(*position);
                 if let Some(drag) = state.scroll_drag.as_ref() {
                     let offset = scroll_offset(*position, bounds.height, &self.layout, drag);
                     return Some(
@@ -1281,7 +1291,17 @@ impl canvas::Program<Message> for Canvas<'_> {
                     && pressed.position.distance(*position) > DRAG_SLACK
                 {
                     let point = local(*position, bounds);
-                    let slot = drop_slot(point.y + self.state.offset, &self.layout);
+                    let clone = state.modifiers.alt();
+                    let slot = if clone {
+                        self.state.insertion_slot(
+                            point.y,
+                            self.order,
+                            self.document_order,
+                            self.clone_dragging.then_some(self.external_slot).flatten(),
+                        )
+                    } else {
+                        drop_slot(point.y + self.state.offset, &self.layout)
+                    };
                     let scroll = if point.y < AUTO_SCROLL_EDGE {
                         -AUTO_SCROLL_STEP
                     } else if point.y > bounds.height - AUTO_SCROLL_EDGE {
@@ -1296,6 +1316,7 @@ impl canvas::Program<Message> for Canvas<'_> {
                             source: pressed.source,
                             slot,
                             scroll,
+                            clone,
                             commit: false,
                         })
                         .and_capture(),
@@ -1341,13 +1362,16 @@ impl canvas::Program<Message> for Canvas<'_> {
                 }
 
                 let pressed = state.pressed.take()?;
+                state.last_cursor = None;
 
                 if pressed.position.distance(position) > DRAG_SLACK {
+                    let clone = state.modifiers.alt();
                     let slot = state.drag_target.take().unwrap_or(pressed.slot);
                     return Some(Action::publish(Message::SidebarPageDrag {
                         source: pressed.source,
                         slot,
                         scroll: 0.0,
+                        clone,
                         commit: true,
                     }));
                 }
@@ -1369,6 +1393,37 @@ impl canvas::Program<Message> for Canvas<'_> {
                 return Some(
                     Action::publish(Message::SidebarWheel(wheel_scroll(delta))).and_capture(),
                 );
+            }
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                let prev_alt = state.modifiers.alt();
+                state.modifiers = *modifiers;
+                if prev_alt != modifiers.alt()
+                    && let Some(pressed) = state.pressed.as_ref()
+                    && pressed.button == mouse::Button::Left
+                    && let Some(position) = cursor.position().or(state.last_cursor)
+                    && pressed.position.distance(position) > DRAG_SLACK
+                {
+                    let point = local(position, bounds);
+                    let clone = modifiers.alt();
+                    let slot = if clone {
+                        self.state.insertion_slot(
+                            point.y,
+                            self.order,
+                            self.document_order,
+                            self.clone_dragging.then_some(self.external_slot).flatten(),
+                        )
+                    } else {
+                        drop_slot(point.y + self.state.offset, &self.layout)
+                    };
+                    state.drag_target = Some(slot);
+                    return Some(Action::publish(Message::SidebarPageDrag {
+                        source: pressed.source,
+                        slot,
+                        scroll: 0.0,
+                        clone,
+                        commit: false,
+                    }));
+                }
             }
             _ => {}
         }
@@ -1424,6 +1479,7 @@ impl canvas::Program<Message> for Canvas<'_> {
                     .and_then(|animation| animation.rotation(slot))
                     .filter(|page| page.snapshot.thumbnail.is_some());
                 if dragging
+                    && !(self.clone_dragging || state.modifiers.alt())
                     && state
                         .pressed
                         .as_ref()
@@ -1511,7 +1567,22 @@ impl canvas::Program<Message> for Canvas<'_> {
                     width: (bounds.width - 24.0).max(1.0),
                     height: EXTERNAL_GAP - 6.0,
                 };
-                file_drop::marker(&mut frame, marker_rect, self.external_label, self.palette);
+                if self.clone_dragging {
+                    let path = canvas::Path::rounded_rectangle(
+                        marker_rect.position(),
+                        marker_rect.size(),
+                        border::radius(self.palette.radii().sidebar_row),
+                    );
+                    frame.fill(&path, self.palette.accent_soft);
+                    let bar = canvas::Path::rounded_rectangle(
+                        Point::new(16.0, marker_rect.center_y() - 1.25),
+                        Size::new((bounds.width - 32.0).max(1.0), 2.5),
+                        border::radius(1.25),
+                    );
+                    frame.fill(&bar, self.palette.accent);
+                } else {
+                    file_drop::marker(&mut frame, marker_rect, self.external_label, self.palette);
+                }
             }
             if let Some(animation) = self.animation {
                 for page in &animation.pages {
@@ -1553,7 +1624,10 @@ impl canvas::Program<Message> for Canvas<'_> {
                 }
             }
 
-            if dragging && let Some(target) = state.drag_target {
+            if dragging
+                && !self.clone_dragging
+                && let Some(target) = state.drag_target
+            {
                 let y = layout.slot_top(target) - self.state.offset - ROW_GAP / 2.0;
                 let path = canvas::Path::rounded_rectangle(
                     Point::new(16.0, y),
@@ -1615,10 +1689,25 @@ impl canvas::Program<Message> for Canvas<'_> {
 
     fn mouse_interaction(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
+        let dragging = state.pressed.as_ref().is_some_and(|pressed| {
+            cursor
+                .position()
+                .or(state.last_cursor)
+                .is_some_and(|position| pressed.position.distance(position) > DRAG_SLACK)
+        });
+        if dragging {
+            if state.modifiers.alt() {
+                crate::app::native_window::request_tool_cursor(
+                    crate::app::native_window::CustomCursor::PointerCopy,
+                );
+            }
+            return mouse::Interaction::Pointer;
+        }
+
         if cursor.position_over(bounds).is_none() {
             return mouse::Interaction::None;
         }
@@ -1855,6 +1944,7 @@ mod tests {
                 animation: None,
                 external_slot: None,
                 external_label: "",
+                clone_dragging: false,
                 preserve_reorder: false,
             };
             let action = canvas
@@ -1938,6 +2028,7 @@ mod tests {
             animation: None,
             external_slot: None,
             external_label: "",
+            clone_dragging: false,
             preserve_reorder: false,
         };
         state.previous_doc = Some(1);
@@ -2017,6 +2108,7 @@ mod tests {
             animation: None,
             external_slot: None,
             external_label: "",
+            clone_dragging: false,
             preserve_reorder: false,
         };
         let event = iced::Event::Mouse(mouse::Event::WheelScrolled {
@@ -2087,6 +2179,7 @@ mod tests {
                 animation: None,
                 external_slot: None,
                 external_label: "",
+                clone_dragging: false,
                 preserve_reorder: false,
             }
             .update(state, &event, bounds, cursor)

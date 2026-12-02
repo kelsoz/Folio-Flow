@@ -42,18 +42,26 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
     let font_px = font_px.clamp(8.0, 72.0);
     let pad = if is_bubble { 0.0 } else { 2.0 };
 
+    const PLACEHOLDER_ALPHA: f32 = 0.45;
     let (text_color, placeholder_color, border) = if is_bubble {
         let bp = BubblePalette::from_style(edit.style);
-        (bp.text, Color { a: 0.45, ..bp.text }, Border::default())
+        (
+            bp.text,
+            Color {
+                a: PLACEHOLDER_ALPHA,
+                ..bp.text
+            },
+            Border::default(),
+        )
     } else {
         (
             rgba_with_opacity(edit.style.color, edit.style.opacity),
             Color {
-                a: 0.48,
+                a: PLACEHOLDER_ALPHA,
                 ..palette.muted
             },
             Border {
-                color: Color::from_rgb(0.149, 0.502, 0.922),
+                color: theme::SYSTEM_BLUE_LIGHT,
                 width: 1.0,
                 radius: border::radius(2.0),
             },
@@ -341,11 +349,7 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
     let preview_swatch = container(space().width(10).height(10)).style(move |_| {
         let mut color = rgba_to_color(style.color);
         color.a = style.opacity;
-        let ring = if palette.is_dark {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.16)
-        } else {
-            Color::from_rgba(0.0, 0.0, 0.0, 0.14)
-        };
+        let ring = theme::swatch_ring(palette);
         container::Style {
             background: Some(color.into()),
             border: Border {

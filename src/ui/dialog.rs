@@ -166,11 +166,7 @@ fn segment<'a>(
             },
             pill_background: palette.surface.into(),
             pill_border: iced::border::rounded(palette.radii().control),
-            pill_shadow: iced::Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.12),
-                offset: iced::Vector::new(0.0, 1.0),
-                blur_radius: 4.0,
-            },
+            pill_shadow: theme::pill_shadow(palette),
             padding: iced::Padding::from(3.0),
             spacing: 3.0,
         },

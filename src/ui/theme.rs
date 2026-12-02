@@ -444,6 +444,13 @@ const fn rgba(hex: u32, a: f32) -> Color {
     }
 }
 
+/// Canonical dark-mode system blue (`#0A84FF`).
+pub const SYSTEM_BLUE_DARK: Color = rgb(0x0a84ff);
+/// Canonical light-mode / PDF-canvas system blue (`#007AFF`).
+pub const SYSTEM_BLUE_LIGHT: Color = rgb(0x007aff);
+/// Subtle 1px light rim on dark translucent chrome surfaces.
+const DARK_GLASS_RIM: Color = rgba(0xffffff, 0.14);
+
 impl Palette {
     pub const DARK: Self = Self {
         is_dark: true,
@@ -463,7 +470,10 @@ impl Palette {
         accent_soft: rgb(0x3b3c3f),
         thumbnail_active: rgb(0x434549),
         thumbnail_hover: rgb(0x353639),
-        selection: rgba(0x4d8ef5, 0.36),
+        selection: Color {
+            a: 0.34,
+            ..SYSTEM_BLUE_DARK
+        },
         found: rgba(0xffc400, 0.40),
         found_current: rgba(0xff7a00, 0.58),
         danger: rgb(0xff645b),
@@ -487,9 +497,12 @@ impl Palette {
         accent: rgb(0x303135),
         on_accent: rgb(0xffffff),
         accent_soft: rgb(0xd8d8dc),
-        thumbnail_active: rgb(0xd6d6db),
+        thumbnail_active: rgb(0xd8d8dc),
         thumbnail_hover: rgb(0xe4e4e7),
-        selection: rgba(0x2f6fe4, 0.30),
+        selection: Color {
+            a: 0.28,
+            ..SYSTEM_BLUE_LIGHT
+        },
         found: rgba(0xffc400, 0.40),
         found_current: rgba(0xff7a00, 0.58),
         danger: rgb(0xc9423b),
@@ -519,19 +532,35 @@ impl Palette {
             crate::preferences::AccentStyle::Default => self,
             crate::preferences::AccentStyle::Blue => {
                 if self.is_dark {
-                    // macOS Dark Mode system blue (`#0A84FF`)
-                    self.accent = rgb(0x0a84ff);
+                    self.accent = SYSTEM_BLUE_DARK;
                     self.on_accent = rgb(0xffffff);
-                    self.accent_soft = rgba(0x0a84ff, 0.22);
-                    self.thumbnail_active = rgba(0x0a84ff, 0.26);
-                    self.selection = rgba(0x0a84ff, 0.32);
+                    self.accent_soft = Color {
+                        a: 0.22,
+                        ..SYSTEM_BLUE_DARK
+                    };
+                    self.thumbnail_active = Color {
+                        a: 0.26,
+                        ..SYSTEM_BLUE_DARK
+                    };
+                    self.selection = Color {
+                        a: 0.32,
+                        ..SYSTEM_BLUE_DARK
+                    };
                 } else {
-                    // macOS Light Mode system blue (`#007AFF`)
-                    self.accent = rgb(0x007aff);
+                    self.accent = SYSTEM_BLUE_LIGHT;
                     self.on_accent = rgb(0xffffff);
-                    self.accent_soft = rgba(0x007aff, 0.16);
-                    self.thumbnail_active = rgba(0x007aff, 0.18);
-                    self.selection = rgba(0x007aff, 0.26);
+                    self.accent_soft = Color {
+                        a: 0.16,
+                        ..SYSTEM_BLUE_LIGHT
+                    };
+                    self.thumbnail_active = Color {
+                        a: 0.16,
+                        ..SYSTEM_BLUE_LIGHT
+                    };
+                    self.selection = Color {
+                        a: 0.26,
+                        ..SYSTEM_BLUE_LIGHT
+                    };
                 }
                 self
             }
@@ -662,11 +691,32 @@ pub const fn tab_item_radius(chrome: ChromeStyle) -> f32 {
     }
 }
 
+/// Canonical 0.75px hairline ring around circular color swatches.
+pub const fn swatch_ring(palette: Palette) -> Color {
+    if palette.is_dark {
+        rgba(0xffffff, 0.15)
+    } else {
+        rgba(0x000000, 0.15)
+    }
+}
+
+/// Canonical elevated shadow for active segmented / tab pills.
+pub fn pill_shadow(palette: Palette) -> Shadow {
+    Shadow {
+        color: Color {
+            a: if palette.is_dark { 0.20 } else { 0.08 },
+            ..palette.shadow
+        },
+        offset: Vector::new(0.0, 1.0),
+        blur_radius: 4.0,
+    }
+}
+
 /// Semi-transparent frosted track for the floating canvas-width document tab bar.
 pub fn tab_bar(palette: Palette) -> container::Style {
     let bg_alpha = if palette.is_dark { 0.80 } else { 0.78 };
     let border_color = if palette.is_dark {
-        rgba(0xffffff, 0.13)
+        DARK_GLASS_RIM
     } else {
         glass_edge(palette)
     };
@@ -707,7 +757,7 @@ pub fn tab_item(palette: Palette, status: button::Status, active: bool) -> butto
             };
         }
         let border_color = if palette.is_dark {
-            rgba(0xffffff, 0.14)
+            DARK_GLASS_RIM
         } else {
             rgba(0xffffff, 0.65)
         };
@@ -719,14 +769,7 @@ pub fn tab_item(palette: Palette, status: button::Status, active: bool) -> butto
                 width: 1.0,
                 radius: border::radius(radius),
             },
-            shadow: Shadow {
-                color: Color {
-                    a: if palette.is_dark { 0.20 } else { 0.08 },
-                    ..palette.shadow
-                },
-                offset: Vector::new(0.0, 1.0),
-                blur_radius: 4.0,
-            },
+            shadow: pill_shadow(palette),
             snap: false,
         };
     }

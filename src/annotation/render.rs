@@ -17,8 +17,8 @@ use super::model::{
 use super::paths;
 use super::state::AnnotationState;
 
-/// Classic Illustrator selection blue (`#2680EB`).
-const SELECTION_BLUE: Color = Color::from_rgb(0.149, 0.502, 0.922);
+/// Canonical PDF-canvas selection blue (`#007AFF`), shared with the UI theme.
+const SELECTION_BLUE: Color = crate::ui::theme::SYSTEM_BLUE_LIGHT;
 /// Keynote/Figma-style callout tail handle amber (`#F59E0B`).
 const TAIL_HANDLE_AMBER: Color = Color::from_rgb(0.961, 0.620, 0.043);
 const HANDLE_SIZE: f32 = 6.5;
@@ -79,7 +79,14 @@ pub fn draw_page_annotations<'a>(
             let tl = tf.vis_to_screen(VisPoint::new(area_rect.x0, area_rect.y0));
             let br = tf.vis_to_screen(VisPoint::new(area_rect.x1, area_rect.y1));
             let size = Size::new((br.x - tl.x).max(1.0), (br.y - tl.y).max(1.0));
-            frame.fill_rectangle(tl, size, Color::from_rgba(0.149, 0.502, 0.922, 0.06));
+            frame.fill_rectangle(
+                tl,
+                size,
+                Color {
+                    a: 0.06,
+                    ..SELECTION_BLUE
+                },
+            );
             frame.stroke(
                 &Path::rectangle(tl, size),
                 Stroke::default()

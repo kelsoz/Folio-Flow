@@ -141,11 +141,7 @@ fn color_swatch<'a>(
     message: AnnotationMessage,
 ) -> Element<'a, Message> {
     let fill = rgba_to_color(rgba);
-    let inner_border = if palette.is_dark {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.14)
-    } else {
-        Color::from_rgba(0.0, 0.0, 0.0, 0.16)
-    };
+    let inner_border = crate::ui::theme::swatch_ring(palette);
     let inner =
         container(space().width(SWATCH_SIZE - 6.0).height(SWATCH_SIZE - 6.0)).style(move |_| {
             container::Style {

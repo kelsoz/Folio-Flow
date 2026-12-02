@@ -212,12 +212,7 @@ pub fn view<'a>(
             bottom: SHADOW_CLEARANCE,
             left: SHADOW_CLEARANCE,
         });
-        container(crate::ui::surface::slide(
-            Vector::new(popover_offset_x, 0.0),
-            card,
-        ))
-        .clip(true)
-        .into()
+        crate::ui::surface::slide_clipped(Vector::new(popover_offset_x, 0.0), card)
     } else {
         space().width(0).height(0).into()
     };

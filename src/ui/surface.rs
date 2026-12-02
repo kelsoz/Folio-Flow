@@ -183,12 +183,28 @@ pub fn slide<'a>(offset: Vector, content: impl Into<Element<'a, Message>>) -> El
     Element::new(SlideTranslate {
         content: content.into(),
         offset,
+        clip: false,
+    })
+}
+
+/// Like [`slide`], but clips the translated content cleanly to its unshifted
+/// layout bounds using a GPU layer scissor (`renderer.with_layer`) so sliding
+/// cards can tuck behind an adjacent toolbar edge without bleeding past it.
+pub fn slide_clipped<'a>(
+    offset: Vector,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    Element::new(SlideTranslate {
+        content: content.into(),
+        offset,
+        clip: true,
     })
 }
 
 struct SlideTranslate<'a> {
     content: Element<'a, Message>,
     offset: Vector,
+    clip: bool,
 }
 
 impl SlideTranslate<'_> {
@@ -306,17 +322,33 @@ impl Widget<Message, iced::Theme, iced::Renderer> for SlideTranslate<'_> {
     ) {
         let shifted_cursor = self.shift_cursor(cursor);
         let shifted_viewport = self.shift_viewport(viewport);
-        renderer.with_translation(self.offset, |renderer| {
-            self.content.as_widget().draw(
-                &tree.children[0],
-                renderer,
-                theme,
-                style,
-                layout,
-                shifted_cursor,
-                &shifted_viewport,
-            );
-        });
+        if self.clip {
+            renderer.with_layer(layout.bounds(), |renderer| {
+                renderer.with_translation(self.offset, |renderer| {
+                    self.content.as_widget().draw(
+                        &tree.children[0],
+                        renderer,
+                        theme,
+                        style,
+                        layout,
+                        shifted_cursor,
+                        &shifted_viewport,
+                    );
+                });
+            });
+        } else {
+            renderer.with_translation(self.offset, |renderer| {
+                self.content.as_widget().draw(
+                    &tree.children[0],
+                    renderer,
+                    theme,
+                    style,
+                    layout,
+                    shifted_cursor,
+                    &shifted_viewport,
+                );
+            });
+        }
     }
 
     fn overlay<'b>(

@@ -4128,3 +4128,63 @@ fn organizer_selection_syncs_and_animates_sidebar_when_manually_opened() {
         "manually opened sidebar in Organizer should smoothly reveal clicked page"
     );
 }
+
+#[test]
+fn annotation_mode_image_drop_inserts_on_canvas_and_opens_outside_canvas() {
+    let dir = std::env::temp_dir().join(format!(
+        "folio-ann-drop-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let img_path = dir.join("sticker.png");
+    let rgba = image::RgbaImage::from_pixel(64, 48, image::Rgba([220, 60, 80, 255]));
+    rgba.save(&img_path).unwrap();
+
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    let pdf_doc_id = app.document().unwrap().id;
+    let _ = app.update(Message::Annotation(AnnotationMessage::ToggleMode));
+    assert!(app.annotation.mode_open);
+
+    // 1. Dropping image onto the viewer canvas in Annotation Mode inserts an image annotation.
+    let canvas = app.viewer_canvas_bounds();
+    let canvas_center = Point::new(canvas.center_x(), canvas.center_y());
+    let _ = app.update(Message::DropAt {
+        path: img_path.clone(),
+        point: Some(canvas_center),
+    });
+    assert_eq!(app.document().unwrap().id, pdf_doc_id);
+    assert_eq!(app.annotation.total_count(), 1);
+    assert!(app.annotation.selected().is_none());
+
+    // 2. Clipboard paste in Annotation Mode inserts image and text annotations with Undo.
+    let (_, _, png) = crate::annotation::image_store::encode_rgba_image(&rgba).unwrap();
+    app.insert_clipboard_annotation(crate::annotation::clipboard::ClipboardContent::Image {
+        width: 64,
+        height: 48,
+        png,
+    });
+    app.insert_clipboard_annotation(crate::annotation::clipboard::ClipboardContent::Text(
+        "粘贴文本批注".to_string(),
+    ));
+    assert_eq!(app.annotation.total_count(), 3);
+    assert!(app.annotation.selected().is_none());
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.annotation.total_count(), 2);
+
+    // 3. Dropping image OUTSIDE the canvas (top draggable chrome bar) opens the image file normally.
+    let top_chrome = Point::new(canvas.center_x(), 10.0);
+    let _ = app.update(Message::DropAt {
+        path: img_path.clone(),
+        point: Some(top_chrome),
+    });
+    assert!(app.opening.is_some());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

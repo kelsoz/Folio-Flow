@@ -734,6 +734,9 @@ impl App {
                     self.record_annotation_undo();
                 }
             }
+            ShortcutAction::AnnotationPaste => {
+                self.paste_annotation_from_clipboard();
+            }
             ShortcutAction::CopySelection => {
                 if let Some((from, to, granularity)) = self.viewer.selection() {
                     self.engine.copy(from, to, granularity);

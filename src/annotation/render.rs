@@ -124,7 +124,10 @@ pub fn draw_selection_overlay(
             draw_handle_square(frame, p0);
             draw_handle_square(frame, p1);
         }
-        Shape::Rect { .. } | Shape::Ellipse { .. } | Shape::Freehand { .. } => {
+        Shape::Rect { .. }
+        | Shape::Ellipse { .. }
+        | Shape::Freehand { .. }
+        | Shape::Image { .. } => {
             let bounds = ann.visual_bounds(tf, page_points);
             draw_eight_handle_box(frame, bounds, tf, outline_stroke);
         }
@@ -279,6 +282,21 @@ fn draw_annotation(frame: &mut Frame, ann: &Annotation, tf: PageTransform, page_
                             .with_line_join(LineJoin::Miter),
                     );
                 }
+            }
+        }
+        Shape::Image { a, b, png, .. } => {
+            let p0 = tf.norm_to_screen(*a);
+            let p1 = tf.norm_to_screen(*b);
+            let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
+            let size = Size::new((p1.x - p0.x).abs(), (p1.y - p0.y).abs());
+            if size.width >= 0.5
+                && size.height >= 0.5
+                && let Some(cached) = super::image_store::cached_image(png, tf.rotation)
+            {
+                frame.draw_image(
+                    Rectangle::new(tl, size),
+                    iced::advanced::image::Image::new(cached.handle).opacity(style.opacity),
+                );
             }
         }
         Shape::Ellipse { a, b } => {

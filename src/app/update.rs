@@ -1667,6 +1667,15 @@ impl App {
                     });
                 } else {
                     self.external_drop = file_drop::State::default();
+                    if self.annotation.mode_open
+                        && self.view_mode == ViewMode::Reader
+                        && self.document().is_some()
+                        && crate::formats::is_image(&path)
+                        && let Some(drop_pt) = point
+                        && self.try_drop_image_annotation(&path, drop_pt)
+                    {
+                        return Task::none();
+                    }
                     if file_drop::supported(&path) {
                         self.recent_drop_batch_at = Some(Instant::now());
                         if in_drop_batch {
@@ -1819,5 +1828,143 @@ impl App {
             focus: None,
             selection: Vec::new(),
         });
+    }
+
+    pub(crate) fn viewer_canvas_bounds(&self) -> Rectangle {
+        if self.immersive || self.presenting() {
+            return Rectangle::new(Point::ORIGIN, self.window_size);
+        }
+        let insets = self.reader_insets_at(self.window_size.width);
+        Rectangle {
+            x: insets.left,
+            y: insets.top,
+            width: (self.window_size.width - insets.left - insets.right).max(0.0),
+            height: (self.window_size.height - insets.top - insets.bottom).max(0.0),
+        }
+    }
+
+    fn try_drop_image_annotation(&mut self, path: &std::path::Path, window_point: Point) -> bool {
+        let canvas = self.viewer_canvas_bounds();
+        if !canvas.contains(window_point) {
+            return false;
+        }
+        let local_pt = Point::new(window_point.x - canvas.x, window_point.y - canvas.y);
+        let (slot, rect, page_size, target_screen) =
+            if let Some((slot, rect, page_size)) = self.viewer.page_at_screen(local_pt) {
+                (slot, rect, page_size, local_pt)
+            } else {
+                let slot = self.current_page();
+                let Some((rect, page_size)) = self.viewer.page_geometry(slot) else {
+                    return false;
+                };
+                (slot, rect, page_size, rect.center())
+            };
+        let Ok((width, height, png)) = crate::annotation::image_store::decode_image_file(path)
+        else {
+            self.notify(
+                self.language
+                    .pick("无法读取该图片文件", "Could not decode image file"),
+                Tone::Error,
+            );
+            return true;
+        };
+        let source = self.viewer_order.source_at(slot);
+        let rotation = self.edits.current().rotation_of(source);
+        let tf = crate::annotation::geometry::PageTransform::new(rect, rotation);
+        let center_vis = tf.screen_to_vis(target_screen);
+        let page_points = Size::new(page_size.width, page_size.height);
+        if self.annotation.insert_image_annotation(
+            source,
+            tf,
+            page_points,
+            center_vis,
+            width,
+            height,
+            png,
+        ) {
+            self.record_annotation_undo();
+            self.notify(
+                self.language
+                    .pick("已插入图片标注", "Inserted image annotation"),
+                Tone::Info,
+            );
+        }
+        true
+    }
+
+    pub(super) fn paste_annotation_from_clipboard(&mut self) {
+        if !self.annotation.mode_open
+            || self.view_mode != ViewMode::Reader
+            || self.document().is_none()
+            || self.annotation.is_text_editing()
+        {
+            return;
+        }
+        let Some(content) = crate::annotation::clipboard::read_clipboard() else {
+            return;
+        };
+        self.insert_clipboard_annotation(content);
+    }
+
+    pub(crate) fn insert_clipboard_annotation(
+        &mut self,
+        content: crate::annotation::clipboard::ClipboardContent,
+    ) {
+        let slot = self.current_page();
+        let Some((rect, page_size)) = self.viewer.page_geometry(slot) else {
+            return;
+        };
+        let vp = self.viewer.viewport();
+        let vis_x0 = rect.x.max(0.0);
+        let vis_y0 = rect.y.max(0.0);
+        let vis_x1 = (rect.x + rect.width).min(vp.width);
+        let vis_y1 = (rect.y + rect.height).min(vp.height);
+        let screen_center = if vis_x1 > vis_x0 && vis_y1 > vis_y0 {
+            Point::new((vis_x0 + vis_x1) * 0.5, (vis_y0 + vis_y1) * 0.5)
+        } else {
+            rect.center()
+        };
+        let source = self.viewer_order.source_at(slot);
+        let rotation = self.edits.current().rotation_of(source);
+        let tf = crate::annotation::geometry::PageTransform::new(rect, rotation);
+        let center_vis = tf.screen_to_vis(screen_center);
+        let page_points = Size::new(page_size.width, page_size.height);
+
+        match content {
+            crate::annotation::clipboard::ClipboardContent::Image { width, height, png } => {
+                if self.annotation.insert_image_annotation(
+                    source,
+                    tf,
+                    page_points,
+                    center_vis,
+                    width,
+                    height,
+                    png,
+                ) {
+                    self.record_annotation_undo();
+                    self.notify(
+                        self.language
+                            .pick("已粘贴图片标注", "Pasted image annotation"),
+                        Tone::Info,
+                    );
+                }
+            }
+            crate::annotation::clipboard::ClipboardContent::Text(text) => {
+                if self.annotation.insert_pasted_text_annotation(
+                    source,
+                    tf,
+                    page_points,
+                    center_vis,
+                    text,
+                ) {
+                    self.record_annotation_undo();
+                    self.notify(
+                        self.language
+                            .pick("已粘贴文本标注", "Pasted text annotation"),
+                        Tone::Info,
+                    );
+                }
+            }
+        }
     }
 }

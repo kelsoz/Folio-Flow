@@ -388,7 +388,7 @@ pub(super) fn read_tools_at(
         app,
         ToolbarControl::Annotate,
         Icon::Annotate,
-        lang.pick("标注工具栏", "Annotation tools"),
+        lang.pick("标注模式", "Annotation mode"),
         (doc.is_some() && mode == ViewMode::Reader)
             .then_some(Message::Annotation(AnnotationMessage::ToggleMode)),
         doc.is_some() && mode == ViewMode::Reader && app.annotation.mode_open,

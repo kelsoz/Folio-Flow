@@ -38,6 +38,10 @@ pub fn hit_annotation(
             let inside_hole = inner.x0 < inner.x1 && inner.y0 < inner.y1 && inner.contains(point);
             !inside_hole
         }
+        Shape::Image { a, b, .. } => {
+            let r = VisRect::from_points(tf.norm_to_vis(*a), tf.norm_to_vis(*b));
+            r.inflate(tol, tol).contains(point)
+        }
         Shape::Ellipse { a, b } => {
             let r = VisRect::from_points(tf.norm_to_vis(*a), tf.norm_to_vis(*b));
             if !r.inflate(tol, tol).contains(point) {

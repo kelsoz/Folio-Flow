@@ -805,4 +805,41 @@ mod tests {
             assert_eq!(a, if i == 4 { 255 } else { 0 });
         }
     }
+
+    #[test]
+    fn image_annotation_round_trips_losslessly_and_renders_into_stamp() {
+        let pdfium = crate::engine::shared_pdfium();
+        let mut doc = pdfium.create_new_pdf().unwrap();
+        doc.pages_mut()
+            .create_page_at_end(PdfPagePaperSize::a4())
+            .unwrap();
+
+        let rgba = image::RgbaImage::from_pixel(32, 24, image::Rgba([40, 180, 90, 255]));
+        let (w, h, png) = crate::annotation::image_store::encode_rgba_image(&rgba).unwrap();
+        let ann = Annotation {
+            id: AnnotationId(7),
+            shape: Shape::Image {
+                a: NormPoint::new(0.2, 0.2),
+                b: NormPoint::new(0.6, 0.5),
+                width: w,
+                height: h,
+                png,
+            },
+            style: AnnotationStyle::default_shape(),
+        };
+        let mut pages = HashMap::new();
+        pages.insert(0, vec![ann.clone()]);
+        let snapshot = AnnotationExportSnapshot {
+            visible: true,
+            pages,
+        };
+
+        apply_annotations_to_document(&mut doc, &snapshot, 144.0).unwrap();
+        let bytes = doc.save_to_bytes().unwrap();
+        let mut reopened = pdfium.load_pdf_from_byte_vec(bytes, None).unwrap();
+        assert_eq!(reopened.pages().get(0).unwrap().annotations().len(), 1);
+        let loaded = extract_and_strip_annotations(&mut reopened);
+        assert_eq!(loaded.pages.get(&0).unwrap(), &[ann]);
+        assert_eq!(reopened.pages().get(0).unwrap().annotations().len(), 0);
+    }
 }

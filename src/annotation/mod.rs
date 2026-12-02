@@ -2,10 +2,12 @@
 
 pub mod bbox;
 pub mod bubble;
+pub mod clipboard;
 pub mod color;
 pub mod geometry;
 pub mod history;
 pub mod hit_test;
+pub mod image_store;
 pub mod interaction;
 pub mod model;
 pub mod paths;

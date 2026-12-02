@@ -68,6 +68,7 @@ pub(super) enum ShortcutAction {
     AnnotationSelectTool(ToolId),
     AnnotationDeleteSelected,
     AnnotationNudge { dx_px: f32, dy_px: f32 },
+    AnnotationPaste,
 
     // Reader view
     CopySelection,
@@ -353,6 +354,15 @@ fn annotation_scope(ctx: ShortcutContext, key: &Key, modifiers: keyboard::Modifi
     if matches!(key.as_ref(), Key::Named(Named::Space)) && !modifiers.command() && !modifiers.alt()
     {
         return KeyOutcome::Action(ShortcutAction::AnnotationSpaceDown);
+    }
+
+    // Cmd/Ctrl+V pastes clipboard images or text directly as annotations.
+    if modifiers.command()
+        && !modifiers.alt()
+        && !modifiers.shift()
+        && matches!(key.as_ref(), Key::Character("v" | "V"))
+    {
+        return KeyOutcome::Action(ShortcutAction::AnnotationPaste);
     }
 
     if ctx.annotation_selected {

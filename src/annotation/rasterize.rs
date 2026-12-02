@@ -230,6 +230,55 @@ fn draw_single_annotation(
     let xform = Transform::from_translate(-ox, -oy);
 
     match &ann.shape {
+        Shape::Image { a, b, png, .. } => {
+            let p0 = tf.norm_to_screen(*a);
+            let p1 = tf.norm_to_screen(*b);
+            let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
+            let dst_w = (p1.x - p0.x).abs();
+            let dst_h = (p1.y - p0.y).abs();
+            if dst_w >= 0.5
+                && dst_h >= 0.5
+                && let Some(cached) = super::image_store::cached_image(png, tf.rotation)
+                && let Some(mut src_pm) = Pixmap::new(cached.width, cached.height)
+            {
+                // Convert straight RGBA8 -> premultiplied RGBA8 expected by tiny-skia.
+                let dst_bytes = src_pm.data_mut();
+                for (src_px, dst_px) in cached
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(dst_bytes.as_chunks_mut::<4>().0.iter_mut())
+                {
+                    let a = u32::from(src_px[3]);
+                    if a == 255 {
+                        *dst_px = *src_px;
+                    } else if a == 0 {
+                        *dst_px = [0, 0, 0, 0];
+                    } else {
+                        dst_px[0] = ((u32::from(src_px[0]) * a + 127) / 255) as u8;
+                        dst_px[1] = ((u32::from(src_px[1]) * a + 127) / 255) as u8;
+                        dst_px[2] = ((u32::from(src_px[2]) * a + 127) / 255) as u8;
+                        dst_px[3] = src_px[3];
+                    }
+                }
+                let sx = dst_w / cached.width as f32;
+                let sy = dst_h / cached.height as f32;
+                let img_xform = Transform::from_scale(sx, sy).post_translate(tl.x - ox, tl.y - oy);
+                pixmap.draw_pixmap(
+                    0,
+                    0,
+                    src_pm.as_ref(),
+                    &tiny_skia::PixmapPaint {
+                        opacity: style.opacity,
+                        blend_mode: tiny_skia::BlendMode::SourceOver,
+                        quality: tiny_skia::FilterQuality::Bilinear,
+                    },
+                    img_xform,
+                    None,
+                );
+            }
+        }
         Shape::Rect { a, b } => {
             let p0 = tf.norm_to_screen(*a);
             let p1 = tf.norm_to_screen(*b);

@@ -327,6 +327,7 @@ pub fn hit_selection_handle(
         | Shape::Ellipse { .. }
         | Shape::Freehand { .. }
         | Shape::Bubble { .. }
+        | Shape::Image { .. }
         | Shape::Text {
             kind: TextKind::Area { .. },
             ..

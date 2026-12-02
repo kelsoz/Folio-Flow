@@ -19,7 +19,7 @@ use crate::engine::Granularity;
 
 use super::bubble::{BubbleMetrics, body_tl_for_tip, layout_bubble_cached};
 use super::color::{ColorPaletteState, ColorTarget};
-use super::geometry::{NormPoint, PageTransform, VisRect};
+use super::geometry::{NormPoint, PageTransform, VisPoint, VisRect};
 use super::history::{AnnotationCommand, AnnotationHistory, CoalesceKind};
 use super::interaction::{ActiveDrag, ActiveTextEdit, TextEditTarget};
 use super::model::{Annotation, AnnotationId, AnnotationStyle, PageSourceId, Shape, TextKind};
@@ -539,6 +539,159 @@ impl AnnotationState {
             content: editor,
             style,
         });
+    }
+
+    /// Inserts an image annotation centered at `center_vis` on `source`,
+    /// preserving aspect ratio and clamping within the page bounds.
+    /// Leaves the newly inserted annotation unselected (consistent with all tools).
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_image_annotation(
+        &mut self,
+        source: PageSourceId,
+        tf: PageTransform,
+        page_points: iced::Size,
+        center_vis: VisPoint,
+        width: u32,
+        height: u32,
+        png: super::image_store::ImageBytes,
+    ) -> bool {
+        if width == 0 || height == 0 || page_points.width <= 0.0 || page_points.height <= 0.0 {
+            return false;
+        }
+        if !self.visible {
+            self.visible = true;
+        }
+        self.history.break_coalesce();
+        self.cancel_drag();
+
+        let aspect = tf.aspect().max(1e-4);
+        // Natural size at 96 DPI -> 72 pt, capped to 48% of page width/height while preserving ratio.
+        let mut w_pt = width as f32 * 0.75;
+        let mut h_pt = height as f32 * 0.75;
+        let max_w = (page_points.width * 0.48).max(48.0);
+        let max_h = (page_points.height * 0.48).max(48.0);
+        let scale_down = (max_w / w_pt).min(max_h / h_pt).min(1.0);
+        w_pt *= scale_down;
+        h_pt *= scale_down;
+        let min_side = 48.0_f32
+            .min(page_points.width * 0.4)
+            .min(page_points.height * 0.4);
+        let current_max = w_pt.max(h_pt);
+        if current_max < min_side && current_max > 0.0 {
+            let up = min_side / current_max;
+            w_pt *= up;
+            h_pt *= up;
+        }
+
+        let w_vis = (w_pt / page_points.height).min(aspect * 0.96);
+        let h_vis = (h_pt / page_points.height).min(0.96);
+        let half_w = w_vis * 0.5;
+        let half_h = h_vis * 0.5;
+        let cx = center_vis.x.clamp(half_w, (aspect - half_w).max(half_w));
+        let cy = center_vis.y.clamp(half_h, (1.0 - half_h).max(half_h));
+
+        let a = tf.vis_to_norm(VisPoint::new(cx - half_w, cy - half_h));
+        let b = tf.vis_to_norm(VisPoint::new(cx + half_w, cy + half_h));
+        let id = self.allocate_id();
+        let ann = Annotation {
+            id,
+            shape: Shape::Image {
+                a,
+                b,
+                width,
+                height,
+                png,
+            },
+            style: AnnotationStyle::default_shape(),
+        };
+        self.annotations
+            .entry(source)
+            .or_default()
+            .push(ann.clone());
+        self.selected = None;
+        self.history.push(AnnotationCommand::Add { source, ann });
+        true
+    }
+
+    /// Inserts a pasted plain-text annotation centered at `center_vis` on `source`.
+    /// Short snippets become `TextKind::Point`; long paragraphs become a wrapped `TextKind::Area`.
+    pub fn insert_pasted_text_annotation(
+        &mut self,
+        source: PageSourceId,
+        tf: PageTransform,
+        page_points: iced::Size,
+        center_vis: VisPoint,
+        content: String,
+    ) -> bool {
+        let normalized = content.replace("\r\n", "\n");
+        if normalized.trim().is_empty() || page_points.width <= 0.0 || page_points.height <= 0.0 {
+            return false;
+        }
+        if !self.visible {
+            self.visible = true;
+        }
+        self.history.break_coalesce();
+        self.cancel_drag();
+
+        let style = self.style_for(ToolId::Text);
+        let aspect = tf.aspect().max(1e-4);
+        let font_px = tf.stroke_px(style.font_size, page_points);
+        let is_long = normalized.lines().any(|line| line.chars().count() > 42);
+
+        let shape = if is_long {
+            let wrap_w_vis = (aspect * 0.55).min(aspect * 0.9);
+            let wrap_w_px = wrap_w_vis * tf.rect.height.max(1.0);
+            let measured = super::model::measure_text_px(
+                &normalized,
+                font_px,
+                wrap_w_px,
+                style.line_height,
+                style.paragraph_spacing,
+            );
+            let h_vis = tf
+                .px_to_vis(measured.height.max(font_px * style.line_height))
+                .min(0.85);
+            let half_w = wrap_w_vis * 0.5;
+            let half_h = h_vis * 0.5;
+            let cx = center_vis.x.clamp(half_w, (aspect - half_w).max(half_w));
+            let cy = center_vis.y.clamp(half_h, (1.0 - half_h).max(half_h));
+            Shape::Text {
+                anchor: tf.vis_to_norm(VisPoint::new(cx - half_w, cy - half_h)),
+                kind: TextKind::Area {
+                    end: tf.vis_to_norm(VisPoint::new(cx + half_w, cy + half_h)),
+                },
+                content: normalized,
+            }
+        } else {
+            let measured = super::model::measure_text_px(
+                &normalized,
+                font_px,
+                f32::INFINITY,
+                style.line_height,
+                style.paragraph_spacing,
+            );
+            let w_vis = tf.px_to_vis(measured.width).min(aspect * 0.9);
+            let h_vis = tf.px_to_vis(measured.height).min(0.9);
+            let half_w = w_vis * 0.5;
+            let half_h = h_vis * 0.5;
+            let cx = center_vis.x.clamp(half_w, (aspect - half_w).max(half_w));
+            let cy = center_vis.y.clamp(half_h, (1.0 - half_h).max(half_h));
+            Shape::Text {
+                anchor: tf.vis_to_norm(VisPoint::new(cx - half_w, cy - half_h)),
+                kind: TextKind::Point,
+                content: normalized,
+            }
+        };
+
+        let id = self.allocate_id();
+        let ann = Annotation { id, shape, style };
+        self.annotations
+            .entry(source)
+            .or_default()
+            .push(ann.clone());
+        self.selected = None;
+        self.history.push(AnnotationCommand::Add { source, ann });
+        true
     }
 
     /// Commits the active inline text/bubble edit into the annotation store & undo stack.

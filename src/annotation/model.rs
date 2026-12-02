@@ -206,6 +206,14 @@ pub enum Shape {
         tail: BubbleTail,
         content: String,
     },
+    /// Embedded raster image annotation bounded by opposite corners (`a`, `b`).
+    Image {
+        a: NormPoint,
+        b: NormPoint,
+        width: u32,
+        height: u32,
+        png: super::image_store::ImageBytes,
+    },
 }
 
 /// Positioned paragraph slice produced by [`layout_text_paragraphs`].
@@ -349,13 +357,14 @@ impl Annotation {
             Shape::Freehand { .. } => ToolId::Freehand,
             Shape::Text { .. } => ToolId::Text,
             Shape::Bubble { .. } => ToolId::Bubble,
+            Shape::Image { .. } => ToolId::Select,
         }
     }
 
     /// Bounding box in visual page space (`[0, aspect] x [0, 1]`).
     pub fn visual_bounds(&self, tf: PageTransform, page_points: Size) -> VisRect {
         match &self.shape {
-            Shape::Rect { a, b } | Shape::Ellipse { a, b } => {
+            Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Image { a, b, .. } => {
                 VisRect::from_points(tf.norm_to_vis(*a), tf.norm_to_vis(*b))
             }
             Shape::Line { start, end } | Shape::Arrow { start, end } => {
@@ -565,6 +574,19 @@ impl Annotation {
                 tail: *tail,
                 content: content.clone(),
             },
+            Shape::Image {
+                a,
+                b,
+                width,
+                height,
+                png,
+            } => Shape::Image {
+                a: map(*a),
+                b: map(*b),
+                width: *width,
+                height: *height,
+                png: png.clone(),
+            },
         };
         Self {
             id: self.id,
@@ -653,6 +675,19 @@ impl Annotation {
                     }
                 }
             },
+            Shape::Image {
+                a,
+                b,
+                width,
+                height,
+                png,
+            } => Shape::Image {
+                a: map_pt(*a),
+                b: map_pt(*b),
+                width: *width,
+                height: *height,
+                png: png.clone(),
+            },
         };
         Self {
             id: self.id,
@@ -672,77 +707,95 @@ impl Annotation {
             let (rx, ry) = rotate_norm(p.x, p.y, turns);
             NormPoint::new(rx, ry)
         };
-        let shape = match &self.shape {
-            Shape::Rect { a, b } => Shape::Rect {
-                a: rot(*a),
-                b: rot(*b),
-            },
-            Shape::Ellipse { a, b } => Shape::Ellipse {
-                a: rot(*a),
-                b: rot(*b),
-            },
-            Shape::Line { start, end } => Shape::Line {
-                start: rot(*start),
-                end: rot(*end),
-            },
-            Shape::Arrow { start, end } => Shape::Arrow {
-                start: rot(*start),
-                end: rot(*end),
-            },
-            Shape::Highlight { quads } => Shape::Highlight {
-                quads: quads.iter().map(|(a, b)| (rot(*a), rot(*b))).collect(),
-            },
-            Shape::Freehand { points } => Shape::Freehand {
-                points: points.iter().map(|(p, pr)| (rot(*p), *pr)).collect(),
-            },
-            Shape::Text {
-                anchor,
-                kind,
-                content,
-            } => match *kind {
-                TextKind::Point => Shape::Text {
-                    anchor: rot(*anchor),
-                    kind: TextKind::Point,
-                    content: content.clone(),
+        let shape =
+            match &self.shape {
+                Shape::Rect { a, b } => Shape::Rect {
+                    a: rot(*a),
+                    b: rot(*b),
                 },
-                TextKind::Area { end } => {
-                    let p0 = rot(*anchor);
-                    let p1 = rot(end);
-                    Shape::Text {
-                        anchor: NormPoint::new(p0.x.min(p1.x), p0.y.min(p1.y)),
-                        kind: TextKind::Area {
-                            end: NormPoint::new(p0.x.max(p1.x), p0.y.max(p1.y)),
-                        },
+                Shape::Ellipse { a, b } => Shape::Ellipse {
+                    a: rot(*a),
+                    b: rot(*b),
+                },
+                Shape::Line { start, end } => Shape::Line {
+                    start: rot(*start),
+                    end: rot(*end),
+                },
+                Shape::Arrow { start, end } => Shape::Arrow {
+                    start: rot(*start),
+                    end: rot(*end),
+                },
+                Shape::Highlight { quads } => Shape::Highlight {
+                    quads: quads.iter().map(|(a, b)| (rot(*a), rot(*b))).collect(),
+                },
+                Shape::Freehand { points } => Shape::Freehand {
+                    points: points.iter().map(|(p, pr)| (rot(*p), *pr)).collect(),
+                },
+                Shape::Text {
+                    anchor,
+                    kind,
+                    content,
+                } => match *kind {
+                    TextKind::Point => Shape::Text {
+                        anchor: rot(*anchor),
+                        kind: TextKind::Point,
                         content: content.clone(),
+                    },
+                    TextKind::Area { end } => {
+                        let p0 = rot(*anchor);
+                        let p1 = rot(end);
+                        Shape::Text {
+                            anchor: NormPoint::new(p0.x.min(p1.x), p0.y.min(p1.y)),
+                            kind: TextKind::Area {
+                                end: NormPoint::new(p0.x.max(p1.x), p0.y.max(p1.y)),
+                            },
+                            content: content.clone(),
+                        }
                     }
-                }
-            },
-            Shape::Bubble {
-                anchor,
-                kind,
-                tail,
-                content,
-            } => match *kind {
-                TextKind::Point => Shape::Bubble {
-                    anchor: rot(*anchor),
-                    kind: TextKind::Point,
-                    tail: *tail,
-                    content: content.clone(),
                 },
-                TextKind::Area { end } => {
-                    let p0 = rot(*anchor);
-                    let p1 = rot(end);
-                    Shape::Bubble {
-                        anchor: NormPoint::new(p0.x.min(p1.x), p0.y.min(p1.y)),
-                        kind: TextKind::Area {
-                            end: NormPoint::new(p0.x.max(p1.x), p0.y.max(p1.y)),
-                        },
+                Shape::Bubble {
+                    anchor,
+                    kind,
+                    tail,
+                    content,
+                } => match *kind {
+                    TextKind::Point => Shape::Bubble {
+                        anchor: rot(*anchor),
+                        kind: TextKind::Point,
                         tail: *tail,
                         content: content.clone(),
+                    },
+                    TextKind::Area { end } => {
+                        let p0 = rot(*anchor);
+                        let p1 = rot(end);
+                        Shape::Bubble {
+                            anchor: NormPoint::new(p0.x.min(p1.x), p0.y.min(p1.y)),
+                            kind: TextKind::Area {
+                                end: NormPoint::new(p0.x.max(p1.x), p0.y.max(p1.y)),
+                            },
+                            tail: *tail,
+                            content: content.clone(),
+                        }
+                    }
+                },
+                Shape::Image {
+                    a,
+                    b,
+                    width,
+                    height,
+                    png,
+                } => {
+                    let (rw, rh, rpng) = super::image_store::rotate_png_bytes(png, turns)
+                        .unwrap_or((*width, *height, png.clone()));
+                    Shape::Image {
+                        a: rot(*a),
+                        b: rot(*b),
+                        width: rw,
+                        height: rh,
+                        png: rpng,
                     }
                 }
-            },
-        };
+            };
         Self {
             id: self.id,
             shape,

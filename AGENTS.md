@@ -1,6 +1,18 @@
 # Repository Guidelines
 
-- 修改或排查 Rust 代码前，优先使用 Serena 的符号工具（`get_symbols_overview`、`find_symbol`、`find_referencing_symbols`）定位结构体定义与调用链，避免直接读取整个大文件或仅靠正则全局替换。
+## AI 代码检索流程（L0–L4 分层按需加载）
+
+新会话收到开发或排障任务时，按需逐层定位，避免盲目遍历全仓或通读超大文件（`src/app.rs`、`src/ui/viewer.rs`、`src/engine/worker.rs`、`src/ui/chrome/mod.rs`）：
+
+1. **L1 查入口**：先读 Serena 记忆 `mem:core`（总地图 + Feature 速查表）；若已知具体领域，直接按需读取对应记忆：
+   - UI 视觉词 / 样式 / 动效 Token：`mem:ui_map`
+   - 多标签页 / Windows 内联标签 / 跨窗口单实例：`mem:tabs_and_window`
+   - PDFium 渲染 / 整页切瓦片 / 虚拟化 Viewer：`mem:engine_and_viewer`
+   - 矢量标注系统：`mem:annotation/core`
+   - 约定与踩坑 / 构建命令 / 完成自检：`mem:conventions`、`mem:suggested_commands`、`mem:task_completion`
+2. **L3 查符号**：优先使用 Serena 的符号工具（`get_symbols_overview`、`find_symbol`、`find_referencing_symbols`）精确定位目标符号与调用链；若已明确知道文件路径或符号名，可直接检索，无需机械走完每一步。
+3. **L4 改源码**：只读取必要函数体，做最小必要修改，并执行对应回归测试与 `cargo clippy --all-targets -- -D warnings`。
+4. **索引原则**：记忆与索引仅记录**文件路径与符号名**，不记录易过期的行号或临时参数数值；实际源码始终是最终事实依据。可用 `python scripts/check-memories.py` 随时校验记忆中的路径有效性。
 
 ## Serena 项目知识维护规范
 

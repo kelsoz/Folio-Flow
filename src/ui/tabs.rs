@@ -792,10 +792,10 @@ fn detach_ghost_layer<'a>(
 
     let header: Element<'a, Message> = if ghost_overflows {
         let ghost_bg = palette.surface;
-        let fade_bar = container(space().width(Length::Fixed(20.0)).height(Fill)).style(move |_| {
+        let fade_bar = container(space().width(Length::Fixed(28.0)).height(Fill)).style(move |_| {
             let grad = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
                 .add_stop(0.0, Color { a: 0.0, ..ghost_bg })
-                .add_stop(0.76, Color { a: 0.90, ..ghost_bg })
+                .add_stop(0.72, ghost_bg)
                 .add_stop(1.0, ghost_bg);
             container::Style {
                 background: Some(iced::Background::Gradient(grad.into())),
@@ -806,13 +806,7 @@ fn detach_ghost_layer<'a>(
             .width(Fill)
             .height(Fill)
             .align_x(iced::Right)
-            .align_y(Center)
-            .padding(Padding {
-                top: 0.0,
-                right: 4.0,
-                bottom: 0.0,
-                left: 0.0,
-            });
+            .align_y(Center);
         container(stack![ghost_text, fade_overlay].width(Fill).height(Fill))
             .width(Fill)
             .height(header_height)
@@ -1013,12 +1007,12 @@ fn tab_label_surface<'a>(
             })
             .clip(true);
 
-        let fade_width = (max_text_px * 0.30).clamp(14.0, 22.0);
+        let fade_width = (max_text_px * 0.30).clamp(16.0, 22.0) + 6.0;
         let fade_bar =
             container(space().width(Length::Fixed(fade_width)).height(Fill)).style(move |_| {
                 let grad = iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
                     .add_stop(0.0, Color { a: 0.0, ..fade_bg })
-                    .add_stop(0.76, Color { a: 0.90, ..fade_bg })
+                    .add_stop(0.72, fade_bg)
                     .add_stop(1.0, fade_bg);
                 container::Style {
                     background: Some(iced::Background::Gradient(grad.into())),
@@ -1029,13 +1023,7 @@ fn tab_label_surface<'a>(
             .width(Fill)
             .height(Fill)
             .align_x(iced::Right)
-            .align_y(Center)
-            .padding(Padding {
-                top: 0.0,
-                right: (pad_x * 0.30).max(2.0),
-                bottom: 0.0,
-                left: 0.0,
-            });
+            .align_y(Center);
 
         stack![text_box, fade_overlay]
             .width(Fill)

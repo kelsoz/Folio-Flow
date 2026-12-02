@@ -155,11 +155,20 @@ fn freehand_and_point_area_text_workflow_with_type_widget_toggle() {
     assert!(eff.recorded_edit && eff.focus_document);
     assert!(!state.is_text_editing());
     assert_eq!(state.total_count(), 2);
+    assert!(state.selected().is_none());
 
-    // 3. VectorCraft Type Widget double-click converts Point -> Area -> Point with Undo.
-    let ann = state.selected_annotation().unwrap().clone();
+    // 3. Click to select the text box, then double-click Type Widget to convert Point -> Area -> Point.
+    let ann = state.page_annotations(0).unwrap()[1].clone();
     let tf = PageTransform::new(page_rect(), 0);
     let page_pts = Size::new(612.0, 792.0);
+    let text_center = tf.vis_to_screen(ann.visual_bounds(tf, page_pts).center());
+    assert!(
+        state
+            .pointer_down(hit_at(text_center.x, text_center.y), false)
+            .consumed
+    );
+    let _ = state.pointer_up();
+    assert_eq!(state.selected(), Some((0, ann.id)));
     let (widget_vis, is_area) =
         crate::annotation::interaction::type_widget_info(&ann, tf, page_pts).unwrap();
     assert!(!is_area);
@@ -199,12 +208,20 @@ fn freehand_and_point_area_text_workflow_with_type_widget_toggle() {
             .recorded_edit
     );
     assert_eq!(state.total_count(), 3);
+    assert!(state.selected().is_none());
 
-    // Staying on ToolId::Text: resizing Area Type via its right-middle handle reflows
-    // width without changing font_size and without switching to Select.
+    // Staying on ToolId::Text: select the Area Type box, then resize via its right-middle handle.
     assert_eq!(state.active_tool, ToolId::Text);
-    let area_ann = state.selected_annotation().unwrap().clone();
+    let area_ann = state.page_annotations(0).unwrap()[2].clone();
     let area_bounds = area_ann.visual_bounds(tf, page_pts);
+    let area_center = tf.vis_to_screen(area_bounds.center());
+    assert!(
+        state
+            .pointer_down(hit_at(area_center.x, area_center.y), false)
+            .consumed
+    );
+    let _ = state.pointer_up();
+    assert_eq!(state.selected(), Some((0, area_ann.id)));
     let e_handle = tf.vis_to_screen(VisPoint::new(area_bounds.x1, area_bounds.center().y));
     assert!(
         state
@@ -290,11 +307,10 @@ fn text_highlight_commits_quads_and_stays_anchored_when_selected() {
     assert!(state.preview_on(0).is_some());
     assert!(state.pointer_up().recorded_edit);
     assert_eq!(state.total_count(), 1);
-    assert!(state.selected().is_some());
+    assert!(state.selected().is_none());
 
     // Clicking inside the highlight with Select selects it without starting a Move drag.
     state.update(AnnotationMessage::SelectTool(ToolId::Select));
-    state.clear_selection();
     assert!(state.pointer_down(hit_at(370.0, 216.0), false).consumed);
     assert!(state.selected().is_some());
     assert!(!state.is_dragging());
@@ -334,15 +350,26 @@ fn bubble_click_create_tail_drag_resize_and_undo_work_in_bubble_tool() {
     let eff = state.update(AnnotationMessage::TextEditSubmit);
     assert!(eff.recorded_edit);
     assert_eq!(state.total_count(), 1);
+    assert!(state.selected().is_none());
 
     let tf = PageTransform::new(page_rect(), 0);
     let page_pts = Size::new(612.0, 792.0);
-    let ann = state.selected_annotation().unwrap().clone();
+    let ann = state.page_annotations(0).unwrap()[0].clone();
     let (body, tip_vis, _) = bubble_tail_info(&ann, tf, page_pts).unwrap();
     let tip_screen = tf.vis_to_screen(tip_vis);
     // Tail tip stays pinned right at the clicked point!
     assert!((tip_screen.x - 380.0).abs() < 2.0);
     assert!((tip_screen.y - 320.0).abs() < 2.0);
+
+    // Click bubble body to select it before dragging tail/resize handles.
+    let body_center = Point::new(body.x + body.width * 0.5, body.y + body.height * 0.5);
+    assert!(
+        state
+            .pointer_down(hit_at(body_center.x, body_center.y), false)
+            .consumed
+    );
+    let _ = state.pointer_up();
+    assert_eq!(state.selected(), Some((0, ann.id)));
 
     // 2. Drag tail diamond handle from bottom to top edge (staying on Bubble tool!).
     assert!(
@@ -447,7 +474,12 @@ fn continuous_slider_drags_and_arrow_nudges_coalesce_cleanly() {
     let h1 = hit_at(380.0, 300.0);
     state.pointer_drag(h1.point_vis, h1.transform, PointerMods::default());
     assert!(state.pointer_up().recorded_edit);
+    assert!(state.selected().is_none());
 
+    // Manually select the drawn rectangle before adjusting sliders and nudging.
+    state.update(AnnotationMessage::SelectTool(ToolId::Select));
+    assert!(state.pointer_down(hit_at(200.0, 200.0), false).consumed);
+    let _ = state.pointer_up();
     let initial = state.selected_annotation().unwrap().clone();
 
     // Dragging StrokeWidth slider through multiple intermediate ticks records exactly ONE undo step!
@@ -519,8 +551,10 @@ fn command_modifier_temporarily_switches_tools_to_select_and_maps_vectorcraft_cu
     let rect_br = hit_at(360.0, 300.0);
     state.pointer_drag(rect_br.point_vis, rect_br.transform, PointerMods::default());
     assert!(state.pointer_up().recorded_edit);
-    let rect_id = state.selected().unwrap().1;
-    let orig_shape = state.selected_annotation().unwrap().shape.clone();
+    assert!(state.selected().is_none());
+    let rect_ann = state.page_annotations(0).unwrap()[0].clone();
+    let rect_id = rect_ann.id;
+    let orig_shape = rect_ann.shape;
 
     // Switch to Freehand: resting cursor is VectorCraft `PencilNew`; Shift gives `PencilStraight`.
     state.update(AnnotationMessage::SelectTool(ToolId::Freehand));
@@ -646,7 +680,8 @@ fn moving_and_alt_cloning_annotations_across_pages_preserves_geometry_undo_and_c
         PointerMods::default(),
     );
     assert!(state.pointer_up().recorded_edit);
-    let rect_id = state.selected().unwrap().1;
+    assert!(state.selected().is_none());
+    let rect_id = state.page_annotations(0).unwrap()[0].id;
 
     // 1. Move the rectangle from Page 0 down onto Page 1 (dx = +40, dy = +800 px -> screen (240..340, 950..1030)).
     state.update(AnnotationMessage::SelectTool(ToolId::Select));

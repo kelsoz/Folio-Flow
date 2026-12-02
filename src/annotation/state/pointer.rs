@@ -835,7 +835,7 @@ impl AnnotationState {
                     .entry(source)
                     .or_default()
                     .push(ann.clone());
-                self.selected = Some((source, id));
+                self.selected = None;
                 self.history.push(AnnotationCommand::Add { source, ann });
                 true
             }
@@ -891,7 +891,6 @@ impl AnnotationState {
                     false
                 } else {
                     let mut commands = Vec::with_capacity(previews.len());
-                    let mut last_committed = None;
                     for (source, mut ann) in previews {
                         let id = self.allocate_id();
                         ann.id = id;
@@ -899,12 +898,9 @@ impl AnnotationState {
                             .entry(source)
                             .or_default()
                             .push(ann.clone());
-                        last_committed = Some((source, id));
                         commands.push(AnnotationCommand::Add { source, ann });
                     }
-                    if let Some(sel) = last_committed {
-                        self.selected = Some(sel);
-                    }
+                    self.selected = None;
                     let cmd = if commands.len() == 1 {
                         commands.pop().unwrap()
                     } else {

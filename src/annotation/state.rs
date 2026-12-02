@@ -638,7 +638,7 @@ impl AnnotationState {
                     .entry(edit.source)
                     .or_default()
                     .push(ann.clone());
-                self.selected = Some((edit.source, id));
+                self.selected = None;
                 self.history.push(AnnotationCommand::Add {
                     source: edit.source,
                     ann,

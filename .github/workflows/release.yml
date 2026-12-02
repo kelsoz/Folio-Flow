@@ -110,6 +110,11 @@ jobs:
     needs: [windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      win_sha256: ${{ steps.release.outputs.win_sha256 }}
+      mac_sha256: ${{ steps.release.outputs.mac_sha256 }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -122,6 +127,7 @@ jobs:
           merge-multiple: true
 
       - name: Publish GitHub Release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -133,6 +139,42 @@ jobs:
             exit 1
           fi
           TAG="v${VERSION}-build.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          PKG_VERSION="${TAG#v}"
+
+          # Normalize artifact filenames to match TAG even if an upstream job was cached from an earlier attempt.
+          WIN_SRC="$(find release-assets -maxdepth 1 -name 'Folio-Flow-*-Windows-x64.zip' | head -n 1)"
+          MAC_SRC="$(find release-assets -maxdepth 1 -name 'Folio-Flow-*-macOS-Universal.zip' | head -n 1)"
+          if [[ -z "$WIN_SRC" || -z "$MAC_SRC" ]]; then
+            echo "Expected Windows and macOS zip artifacts were not found." >&2
+            ls -la release-assets >&2
+            exit 1
+          fi
+
+          rm -f release-assets/*.sha256
+          WIN_DST="release-assets/Folio-Flow-${TAG}-Windows-x64.zip"
+          MAC_DST="release-assets/Folio-Flow-${TAG}-macOS-Universal.zip"
+          if [[ "$WIN_SRC" != "$WIN_DST" ]]; then
+            mv "$WIN_SRC" "$WIN_DST"
+          fi
+          if [[ "$MAC_SRC" != "$MAC_DST" ]]; then
+            mv "$MAC_SRC" "$MAC_DST"
+          fi
+
+          (
+            cd release-assets
+            sha256sum "$(basename "$WIN_DST")" > "$(basename "$WIN_DST").sha256"
+            sha256sum "$(basename "$MAC_DST")" > "$(basename "$MAC_DST").sha256"
+          )
+          WIN_SHA256="$(awk '{print $1}' "${WIN_DST}.sha256")"
+          MAC_SHA256="$(awk '{print $1}' "${MAC_DST}.sha256")"
+
+          {
+            echo "tag=${TAG}"
+            echo "version=${PKG_VERSION}"
+            echo "win_sha256=${WIN_SHA256}"
+            echo "mac_sha256=${MAC_SHA256}"
+          } >> "$GITHUB_OUTPUT"
+
           NOTES="$(mktemp)"
           cat > "$NOTES" <<EOF
           ### Windows x64 Portable / Windows x64 便携版
@@ -163,3 +205,165 @@ jobs:
             --notes-file "$NOTES" \
             --draft
           gh release edit "$TAG" --draft=false --latest
+
+  sync-package-managers:
+    if: github.ref == 'refs/heads/master'
+    name: Sync Scoop Bucket & Homebrew Tap
+    needs: [publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Update scoop-bucket and homebrew-tap
+        env:
+          PACKAGE_MANAGER_TOKEN: ${{ secrets.PACKAGE_MANAGER_TOKEN }}
+          PKG_VERSION: ${{ needs.publish.outputs.version }}
+          TAG: ${{ needs.publish.outputs.tag }}
+          WIN_SHA256: ${{ needs.publish.outputs.win_sha256 }}
+          MAC_SHA256: ${{ needs.publish.outputs.mac_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$PACKAGE_MANAGER_TOKEN" ]]; then
+            echo "PACKAGE_MANAGER_TOKEN secret is not configured; skipping Scoop/Homebrew sync."
+            exit 0
+          fi
+
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          WORKDIR="$(mktemp -d)"
+
+          # 1. Sync Scoop Bucket (kelsoz/scoop-bucket)
+          if git clone "https://x-access-token:${PACKAGE_MANAGER_TOKEN}@github.com/kelsoz/scoop-bucket.git" "$WORKDIR/scoop-bucket"; then
+            mkdir -p "$WORKDIR/scoop-bucket/bucket"
+            OUT_PATH="$WORKDIR/scoop-bucket/bucket/folio-flow.json" python3 - <<'PY'
+          import json, os
+
+          tag = os.environ["TAG"]
+          pkg_version = os.environ["PKG_VERSION"]
+          win_sha256 = os.environ["WIN_SHA256"]
+
+          manifest = {
+              "version": pkg_version,
+              "description": "Fast, minimalist PDF reader and page editor built with Rust",
+              "homepage": "https://github.com/kelsoz/Folio-Flow",
+              "license": "MIT",
+              "architecture": {
+                  "64bit": {
+                      "url": f"https://github.com/kelsoz/Folio-Flow/releases/download/{tag}/Folio-Flow-{tag}-Windows-x64.zip",
+                      "hash": win_sha256,
+                  }
+              },
+              "extract_dir": "Folio Flow",
+              "bin": [
+                  [
+                      "Folio Flow.exe",
+                      "folio-flow",
+                  ]
+              ],
+              "shortcuts": [
+                  [
+                      "Folio Flow.exe",
+                      "Folio Flow",
+                  ]
+              ],
+              "checkver": {
+                  "url": "https://api.github.com/repos/kelsoz/Folio-Flow/releases/latest",
+                  "jsonpath": "$.tag_name",
+                  "regex": r"v([\d.]+(?:-build\.[\d.]+)?)",
+              },
+              "autoupdate": {
+                  "architecture": {
+                      "64bit": {
+                          "url": "https://github.com/kelsoz/Folio-Flow/releases/download/v$version/Folio-Flow-v$version-Windows-x64.zip",
+                          "hash": {
+                              "url": "$url.sha256",
+                          },
+                      }
+                  }
+              },
+          }
+
+          with open(os.environ["OUT_PATH"], "w", encoding="utf-8", newline="\n") as f:
+              json.dump(manifest, f, indent=4)
+              f.write("\n")
+          PY
+            (
+              cd "$WORKDIR/scoop-bucket"
+              if [[ -n "$(git status --porcelain)" ]]; then
+                git add bucket/folio-flow.json
+                git commit -m "folio-flow: Update to version ${PKG_VERSION}"
+                git push origin HEAD
+              else
+                echo "scoop-bucket already up to date."
+              fi
+            )
+          else
+            echo "::warning::Failed to clone kelsoz/scoop-bucket; ensure the repo exists and PACKAGE_MANAGER_TOKEN has Contents write permission."
+          fi
+
+          # 2. Sync Homebrew Tap (kelsoz/homebrew-tap)
+          if git clone "https://x-access-token:${PACKAGE_MANAGER_TOKEN}@github.com/kelsoz/homebrew-tap.git" "$WORKDIR/homebrew-tap"; then
+            mkdir -p "$WORKDIR/homebrew-tap/Casks"
+            OUT_PATH="$WORKDIR/homebrew-tap/Casks/folio-flow.rb" python3 - <<'PY'
+          import os
+
+          pkg_version = os.environ["PKG_VERSION"]
+          mac_sha256 = os.environ["MAC_SHA256"]
+
+          cask = f'''cask "folio-flow" do
+            version "{pkg_version}"
+            sha256 "{mac_sha256}"
+
+            url "https://github.com/kelsoz/Folio-Flow/releases/download/v#{{version}}/Folio-Flow-v#{{version}}-macOS-Universal.zip"
+            name "Folio Flow"
+            desc "Fast, minimalist PDF reader and page editor built with Rust"
+            homepage "https://github.com/kelsoz/Folio-Flow"
+
+            livecheck do
+              url :url
+              regex(/^v?(\\d+(?:\\.\\d+)+(?:[.-]build\\.\\d+(?:\\.\\d+)*)?)$/i)
+              strategy :github_latest
+            end
+
+            depends_on macos: ">= :ventura"
+
+            app "Folio Flow.app"
+
+            postflight do
+              system_command "/usr/bin/xattr",
+                             args:         ["-cr", "#{{appdir}}/Folio Flow.app"],
+                             must_succeed: false
+            end
+
+            zap trash: [
+              "~/Library/Application Support/Folio Flow",
+              "~/Library/Preferences/com.kelsoz.folio-flow.plist",
+              "~/Library/Saved Application State/com.kelsoz.folio-flow.savedState",
+            ]
+
+            caveats <<~EOS
+              Folio Flow is ad-hoc signed (not notarized with an Apple Developer ID).
+              This cask clears the quarantine attribute automatically after install.
+              If macOS Gatekeeper still blocks launch, run:
+                xattr -cr "/Applications/Folio Flow.app"
+              or allow it in System Settings -> Privacy & Security.
+            EOS
+          end
+          '''
+
+          with open(os.environ["OUT_PATH"], "w", encoding="utf-8", newline="\n") as f:
+              f.write(cask)
+          PY
+            (
+              cd "$WORKDIR/homebrew-tap"
+              if [[ -n "$(git status --porcelain)" ]]; then
+                git add Casks/folio-flow.rb
+                git commit -m "folio-flow: update to ${PKG_VERSION}"
+                git push origin HEAD
+              else
+                echo "homebrew-tap already up to date."
+              fi
+            )
+          else
+            echo "::warning::Failed to clone kelsoz/homebrew-tap; ensure the repo exists and PACKAGE_MANAGER_TOKEN has Contents write permission."
+          fi

@@ -65,12 +65,50 @@ Markdown export also works from the command line:
 & '.\Folio Flow.exe' --help
 ```
 
-## Download and run
+## Install and run
 
-Visit [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest) and download the latest package for your platform (`Folio-Flow-…-Windows-x64.zip` or `Folio-Flow-…-macOS-Universal.zip`).
+### Windows
 
-- **Windows**: Extract and run **`Folio Flow.exe`**, keeping `pdfium.dll` and license files beside it.
-- **macOS (Universal: Apple Silicon + Intel)**: Extract and drag **`Folio Flow.app`** into `/Applications`. Because the build is ad-hoc signed (not notarized), run `xattr -cr "/Applications/Folio Flow.app"` once if Gatekeeper blocks the first launch.
+**Option 1: Install via Scoop (recommended — easy updates & CLI alias)**
+
+```powershell
+scoop bucket add kelsoz https://github.com/kelsoz/scoop-bucket
+scoop install kelsoz/folio-flow
+```
+
+Update:
+
+```powershell
+scoop update folio-flow
+```
+
+**Option 2: Portable ZIP**
+
+Download `Folio-Flow-…-Windows-x64.zip` from [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest), extract it, and run **`Folio Flow.exe`** (keep `pdfium.dll` and license files beside it).
+
+### macOS (Universal: Apple Silicon + Intel)
+
+**Option 1: Install via Homebrew (recommended — easy updates)**
+
+```bash
+brew install --cask kelsoz/tap/folio-flow
+```
+
+Update:
+
+```bash
+brew upgrade --cask folio-flow
+```
+
+**Option 2: Direct ZIP download**
+
+Download `Folio-Flow-…-macOS-Universal.zip` from [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest), extract it, and drag **`Folio Flow.app`** into `/Applications`.
+
+> **macOS Gatekeeper note**: Folio Flow is ad-hoc signed (not notarized with an Apple Developer ID). The Homebrew cask automatically removes the quarantine attribute after installation. If you install from the ZIP or macOS Gatekeeper still blocks the first launch, run:
+> ```bash
+> xattr -cr "/Applications/Folio Flow.app"
+> ```
+> or allow it in **System Settings → Privacy & Security**.
 
 ## Shortcuts
 

@@ -65,12 +65,50 @@ Markdown 导出也支持命令行调用：
 & '.\Folio Flow.exe' --help
 ```
 
-## 下载与运行
+## 安装与运行
 
-前往 [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest)，下载对应平台的最新版本（`Folio-Flow-…-Windows-x64.zip` 或 `Folio-Flow-…-macOS-Universal.zip`）。
+### Windows
 
-- **Windows**：解压后运行 **`Folio Flow.exe`**，请保留同目录的 `pdfium.dll` 和许可证文件。
-- **macOS（Apple Silicon + Intel 通用版）**：解压后将 **`Folio Flow.app`** 拖入「应用程序」目录；因本地自签名未公证，如首次打开被系统拦截，在终端执行一次 `xattr -cr "/Applications/Folio Flow.app"` 即可。
+**方式一：通过 Scoop 安装（推荐，支持一键更新与命令行启动）**
+
+```powershell
+scoop bucket add kelsoz https://github.com/kelsoz/scoop-bucket
+scoop install kelsoz/folio-flow
+```
+
+更新：
+
+```powershell
+scoop update folio-flow
+```
+
+**方式二：直接下载便携版**
+
+前往 [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest) 下载 `Folio-Flow-…-Windows-x64.zip`，解压后运行 **`Folio Flow.exe`**（请保留同目录的 `pdfium.dll` 和许可证文件）。
+
+### macOS（Apple Silicon + Intel 通用版）
+
+**方式一：通过 Homebrew 安装（推荐，支持一键更新）**
+
+```bash
+brew install --cask kelsoz/tap/folio-flow
+```
+
+更新：
+
+```bash
+brew upgrade --cask folio-flow
+```
+
+**方式二：直接下载压缩包**
+
+前往 [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest) 下载 `Folio-Flow-…-macOS-Universal.zip`，解压后将 **`Folio Flow.app`** 拖入「应用程序」目录。
+
+> **macOS 首次启动提示说明**：Folio Flow 为个人开源免费项目，采用本地自签名（未经 Apple Developer 公证）。通过 Homebrew 安装时会自动清理隔离属性；若手动下载安装或仍被系统安全机制拦截，在终端执行一次：
+> ```bash
+> xattr -cr "/Applications/Folio Flow.app"
+> ```
+> 或在「系统设置 → 隐私与安全性」中点击「仍要打开」即可。
 
 ## 常用快捷键
 

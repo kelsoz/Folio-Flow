@@ -6,6 +6,8 @@
 //! (0% idle CPU/GPU cost), and automatically skip motion in headless tests or
 //! when reduced motion is enabled.
 
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use iced::advanced::layout::{self, Layout};
@@ -18,6 +20,33 @@ use iced::{
 };
 
 use crate::motion::{Spring, spring};
+
+static EPOCH: OnceLock<Instant> = OnceLock::new();
+static FRAME_DEADLINE_MS: AtomicU64 = AtomicU64::new(0);
+const KICK_WINDOW_MS: u64 = 480;
+
+fn now_ms(now: Instant) -> u64 {
+    let epoch = *EPOCH.get_or_init(|| now);
+    now.saturating_duration_since(epoch).as_millis() as u64
+}
+
+fn kick_frames() {
+    if !animations_enabled() {
+        return;
+    }
+    let deadline = now_ms(Instant::now()).saturating_add(KICK_WINDOW_MS);
+    FRAME_DEADLINE_MS.fetch_max(deadline, Ordering::Relaxed);
+}
+
+/// Returns `true` while any widget-local tactile spring recently started and
+/// needs `window::frames()` subscription to drive its `RedrawRequested` loop
+/// even when the pointer is motionless.
+pub(crate) fn needs_frames(now: Instant) -> bool {
+    if !animations_enabled() {
+        return false;
+    }
+    now_ms(now) < FRAME_DEADLINE_MS.load(Ordering::Relaxed)
+}
 
 fn animations_enabled() -> bool {
     !cfg!(test)
@@ -416,7 +445,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SlidingSegment<'_
                 state.w.retarget(cb.width);
                 state.last_index = Some(idx);
                 state.last_tick = Some(Instant::now());
-            } else if !state.x.is_active() && !state.w.is_active() {
+                kick_frames();
+            } else if !spring_moving(&state.x) && !spring_moving(&state.w) {
                 // Track responsive resizes immediately when not mid-slide.
                 state.x.value = cb.x;
                 state.x.target = cb.x;
@@ -485,20 +515,25 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SlidingSegment<'_
 
         let state = tree.state.downcast_mut::<SlidingSegmentState>();
         if let Event::Window(window::Event::RedrawRequested(now)) = event {
-            if state.x.is_active() || state.w.is_active() {
+            if spring_moving(&state.x) || spring_moving(&state.w) {
                 let dt = state.last_tick.map_or(1.0 / 60.0, |prev| {
                     now.saturating_duration_since(prev).as_secs_f32()
                 });
                 state.last_tick = Some(*now);
-                let ax = state.x.advance(dt);
-                let aw = state.w.advance(dt);
-                if ax || aw {
+                state.x.advance(dt);
+                state.w.advance(dt);
+                if spring_moving(&state.x) || spring_moving(&state.w) {
                     shell.request_redraw();
                 } else {
+                    state.x.value = state.x.target;
+                    state.x.velocity = 0.0;
+                    state.w.value = state.w.target;
+                    state.w.velocity = 0.0;
                     state.last_tick = None;
                 }
             }
-        } else if (state.x.is_active() || state.w.is_active()) && state.last_tick.is_some() {
+        } else if (spring_moving(&state.x) || spring_moving(&state.w)) && state.last_tick.is_some()
+        {
             shell.request_redraw();
         }
     }
@@ -659,6 +694,7 @@ impl SpringPopState {
         }
         let mut progress = Spring::with_spec(0.0, spring::POPOVER);
         progress.retarget(1.0);
+        kick_frames();
         Self {
             progress,
             last_tick: Some(Instant::now()),
@@ -738,18 +774,21 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SpringPop<'_, Mes
 
         let state = tree.state.downcast_mut::<SpringPopState>();
         if let Event::Window(window::Event::RedrawRequested(now)) = event {
-            if state.progress.is_active() {
+            if spring_moving(&state.progress) {
                 let dt = state.last_tick.map_or(1.0 / 60.0, |prev| {
                     now.saturating_duration_since(prev).as_secs_f32()
                 });
                 state.last_tick = Some(*now);
-                if state.progress.advance(dt) {
+                state.progress.advance(dt);
+                if spring_moving(&state.progress) {
                     shell.request_redraw();
                 } else {
+                    state.progress.value = state.progress.target;
+                    state.progress.velocity = 0.0;
                     state.last_tick = None;
                 }
             }
-        } else if state.progress.is_active() {
+        } else if spring_moving(&state.progress) {
             shell.request_redraw();
         }
     }

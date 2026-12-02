@@ -784,6 +784,7 @@ impl App {
 
     fn needs_animation_frames(&self, now: Instant) -> bool {
         self.dialog_motion.is_active(now)
+            || crate::ui::tactile::needs_frames(now)
             || self.presentation_fade.is_active(now)
             || self.motion.is_active(now)
             || self.viewer.scrolling()

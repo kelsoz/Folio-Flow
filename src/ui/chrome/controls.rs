@@ -616,12 +616,37 @@ fn segment_tool<'a>(
     message: Option<Message>,
     active: bool,
 ) -> Element<'a, Message> {
+    let palette = app.palette;
+    let hover = app.toolbar_hover(control);
     let color = match (&message, active) {
-        (None, _) => app.palette.faint,
-        (_, true) => app.palette.on_accent,
-        _ => app.palette.muted,
+        (None, _) => palette.faint,
+        (_, true) => palette.on_accent,
+        _ => palette.muted,
     };
-    icon_tool(app, control, icon, label, color, message, false)
+
+    let btn: Element<'a, Message> = block_window_drag(crate::ui::tactile::press_bounce(
+        button(container(icon.view(16.0, color)).center(theme::CONTROL))
+            .padding(0)
+            .on_press_maybe(message)
+            .style(move |_, status| {
+                let mut style = theme::ghost_button_motion(palette, status, false, hover);
+                if active {
+                    // Keep the active item's background transparent on hover/press
+                    // so the sliding accent pill underneath stays crisp and bright.
+                    style.background = None;
+                }
+                style
+            }),
+    ));
+
+    tooltip(
+        hover_area(btn, control),
+        crate::ui::hint(palette, label),
+        tooltip::Position::Bottom,
+    )
+    .gap(8)
+    .delay(Duration::from_millis(450))
+    .into()
 }
 
 pub(super) fn window_controls(app: &App) -> Element<'_, Message> {

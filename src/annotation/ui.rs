@@ -189,11 +189,20 @@ pub fn view<'a>(
     };
     let offset_x = (1.0 - progress) * (cluster_width + right_inset + SHADOW_CLEARANCE);
 
-    let mut cluster = row![].spacing(POPOVER_GAP).align_y(Center);
-    if show_popover {
-        cluster = cluster.push(property_popover(app));
-    }
-    cluster = cluster.push(tool_rail(app));
+    // Keep a fixed 2-slot row (`[popover_slot, tool_rail]`) so toggling the
+    // property popover never shifts `tool_rail`'s widget tree index or resets
+    // its state, while mounting a fresh `SpringPop` for the popover itself.
+    let popover_slot: Element<'a, Message> = if show_popover {
+        container(property_popover(app))
+            .padding(Padding {
+                right: POPOVER_GAP,
+                ..Padding::ZERO
+            })
+            .into()
+    } else {
+        space().width(0).height(0).into()
+    };
+    let cluster = row![popover_slot, tool_rail(app)].align_y(Center);
 
     let translated = crate::ui::surface::slide(Vector::new(offset_x, 0.0), cluster);
 
@@ -243,10 +252,9 @@ fn tool_rail<'a>(app: &'a App) -> Element<'a, Message> {
             .padding([RAIL_PAD_Y, RAIL_PAD_X])
             .align_x(Center);
 
-    let rail =
-        mouse_area(capsule).on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured));
-
-    crate::ui::tactile::pop_in(iced::Vector::new(16.0, 0.0), rail)
+    mouse_area(capsule)
+        .on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured))
+        .into()
 }
 
 fn rail_tool_button<'a>(

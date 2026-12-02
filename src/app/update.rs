@@ -14,17 +14,23 @@ impl App {
         }
 
         let page_before = self.current_page();
+        let focus_before = self.focus_source();
         let produced = self.drain();
         let task = self.handle(message);
 
         self.sync();
 
         let page = self.current_page();
+        let focus = self.focus_source();
 
         if page != page_before {
             self.refresh_page_input();
+        }
+        if focus != focus_before
+            && let Some(source) = focus
+        {
             self.sidebar
-                .reveal_source(self.viewer_source(page), &self.order, &self.viewer_order);
+                .reveal_source(source, &self.order, &self.viewer_order);
         }
 
         let menu_sync = self.sync_menu_task();
@@ -503,12 +509,19 @@ impl App {
             } => {
                 self.sidebar.drop_bounds = bounds;
                 self.sidebar_animating = animating;
-                self.sidebar.set_pages_size(
+                let first_size = self.sidebar.set_pages_size(
                     size,
                     self.viewer.page_count(),
                     &self.order,
                     &self.viewer_order,
                 );
+                if first_size
+                    && self.sidebar.open
+                    && let Some(source) = self.focus_source()
+                {
+                    self.sidebar
+                        .reveal_source(source, &self.order, &self.viewer_order);
+                }
             }
             Message::SidebarPageClicked { source } => {
                 self.jump(navigation::Destination::Source(source));
@@ -673,6 +686,12 @@ impl App {
                 self.cancel_sidebar_resize();
                 self.sidebar.open = !self.sidebar.open;
                 self.motion.set_sidebar(self.sidebar.open);
+                if self.sidebar.open
+                    && let Some(source) = self.focus_source()
+                {
+                    self.sidebar
+                        .reveal_source(source, &self.order, &self.viewer_order);
+                }
             }
             Message::ShowTab(tab) => {
                 self.sidebar.show(tab);

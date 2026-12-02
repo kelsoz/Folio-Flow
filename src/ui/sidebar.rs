@@ -382,8 +382,8 @@ impl State {
         page_count: u32,
         order: &PageOrder,
         document_order: &PageOrder,
-    ) {
-        let first = self.pages_size == Size::ZERO;
+    ) -> bool {
+        let first = self.pages_size == Size::ZERO && size != Size::ZERO;
         self.pages_size = size;
         self.height = size.height;
         self.page_count = page_count as usize;
@@ -392,6 +392,7 @@ impl State {
         if first && self.open && self.tab == Tab::Pages {
             self.offset = 0.0;
         }
+        first
     }
 
     pub fn stop_scroll(&mut self) {

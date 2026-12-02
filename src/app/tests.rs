@@ -4091,3 +4091,40 @@ fn viewer_wheel_scroll_reveals_active_page_in_sidebar_consistently() {
         "sidebar should scroll to reveal the active page after viewer wheel scroll"
     );
 }
+
+#[test]
+fn organizer_selection_syncs_and_animates_sidebar_when_manually_opened() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    let _ = app.update(Message::SetView(ViewMode::Organizer));
+    // Manually open the sidebar in Organizer with a short height so page 3 is offscreen.
+    let _ = app.update(Message::ToggleSidebar);
+    app.sidebar.show(sidebar::Tab::Pages);
+    app.sidebar.set_pages_size(
+        Size::new(220.0, 160.0),
+        app.viewer.page_count(),
+        &app.order,
+        &app.viewer_order,
+    );
+    assert!(app.sidebar.open);
+    assert_eq!(app.sidebar.offset, 0.0);
+
+    // Click page 3 in Organizer: sidebar smoothly animates to reveal it.
+    let _ = app.update(Message::OrganizerClicked {
+        slot: 2,
+        modifiers: keyboard::Modifiers::default(),
+        double_click: false,
+    });
+    assert!(app.sidebar.scrolling());
+    let start = Instant::now();
+    for step in 1..=40 {
+        let _ = app.update(Message::Animate(start + Duration::from_millis(step * 16)));
+    }
+    assert!(
+        app.sidebar.offset > 0.0,
+        "manually opened sidebar in Organizer should smoothly reveal clicked page"
+    );
+}

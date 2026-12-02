@@ -708,6 +708,10 @@ impl App {
             }
             ShortcutAction::AnnotationSelectTool(tool) => {
                 let effect = self.annotation.update(AnnotationMessage::SelectTool(tool));
+                if self.annotation.mode_open {
+                    self.motion
+                        .set_annotation_popover(self.annotation.should_show_properties());
+                }
                 if effect.recorded_edit {
                     self.record_annotation_undo();
                 }

@@ -441,6 +441,8 @@ impl App {
         self.sidebar.open = self.view_mode == ViewMode::Reader && self.reader_sidebar_open;
         self.motion.set_sidebar(self.sidebar.open);
         self.motion.set_annotation(self.annotation.mode_open);
+        self.motion
+            .set_annotation_popover(self.annotation.should_show_properties());
         self.motion.set_find(self.find.open);
         self.sync_reader_viewport();
         self.refresh_page_input();

@@ -357,8 +357,19 @@ impl App {
                 if effect.mode_changed {
                     if !self.annotation.mode_open {
                         self.annotation_space_held = false;
+                    } else {
+                        // Entering annotation mode: snap popover spring to its initial
+                        // expanded/hidden target so the whole cluster slides in together.
+                        let want = self.annotation.should_show_properties();
+                        self.motion.annotation_popover = crate::motion::Spring::with_spec(
+                            if want { 1.0 } else { 0.0 },
+                            crate::motion::spring::PANEL,
+                        );
                     }
                     self.motion.set_annotation(self.annotation.mode_open);
+                } else if self.annotation.mode_open {
+                    self.motion
+                        .set_annotation_popover(self.annotation.should_show_properties());
                 }
                 if effect.focus_text_input {
                     return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);

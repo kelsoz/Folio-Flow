@@ -187,9 +187,12 @@ pub fn view<'a>(
     let edge = theme::edge_for(app.chrome_style, size.width);
     let right_inset =
         app.reader_insets_at(size.width).right + crate::ui::viewer::FIT_WIDTH_RIGHT_INSET;
-    let show_popover =
+    let popover_open =
         !app.annotation.properties_collapsed && app.annotation.active_tool_has_properties();
-    let cluster_width = if show_popover {
+    let popover_progress = app.motion.annotation_popover.value.clamp(0.0, 1.0);
+    let render_popover = (popover_open || popover_progress > 0.001)
+        && app.annotation.popover_display_descriptor().is_some();
+    let cluster_width = if render_popover {
         POPOVER_WIDTH + POPOVER_GAP + RAIL_WIDTH
     } else {
         RAIL_WIDTH
@@ -198,14 +201,23 @@ pub fn view<'a>(
 
     // Keep a fixed 2-slot row (`[popover_slot, tool_rail]`) so toggling the
     // property popover never shifts `tool_rail`'s widget tree index or resets
-    // its state, while mounting a fresh `SpringPop` for the popover itself.
-    let popover_slot: Element<'a, Message> = if show_popover {
-        container(property_popover(app))
-            .padding(Padding {
-                right: POPOVER_GAP,
-                ..Padding::ZERO
-            })
-            .into()
+    // its state. The popover slides out of / tucks behind `tool_rail`'s left edge
+    // inside a clipped sleeve so it disappears cleanly into the rail.
+    let popover_slot: Element<'a, Message> = if render_popover {
+        let travel = POPOVER_WIDTH + POPOVER_GAP + SHADOW_CLEARANCE;
+        let popover_offset_x = (1.0 - popover_progress) * travel;
+        let card = container(property_popover(app)).padding(Padding {
+            top: SHADOW_CLEARANCE,
+            right: POPOVER_GAP,
+            bottom: SHADOW_CLEARANCE,
+            left: SHADOW_CLEARANCE,
+        });
+        container(crate::ui::surface::slide(
+            Vector::new(popover_offset_x, 0.0),
+            card,
+        ))
+        .clip(true)
+        .into()
     } else {
         space().width(0).height(0).into()
     };
@@ -341,7 +353,7 @@ fn visibility_button<'a>(app: &'a App) -> Element<'a, Message> {
 fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
     let palette = app.palette;
     let lang = app.language;
-    let Some(descriptor) = app.annotation.property_descriptor() else {
+    let Some(descriptor) = app.annotation.popover_display_descriptor() else {
         return space().width(0).height(0).into();
     };
     let capabilities: ToolCapabilities = descriptor.capabilities;
@@ -512,10 +524,9 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
         .width(POPOVER_WIDTH)
         .padding([12, 14]);
 
-    let popover =
-        mouse_area(card).on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured));
-
-    crate::ui::tactile::pop_in(iced::Vector::new(10.0, 0.0), popover)
+    mouse_area(card)
+        .on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured))
+        .into()
 }
 
 fn property_slider<'a>(

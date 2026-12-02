@@ -312,6 +312,7 @@ pub struct Motion {
     pub sidebar: Spring,
     pub find: Spring,
     pub annotation: Spring,
+    pub annotation_popover: Spring,
     pub view: Tween,
     last: Option<Instant>,
 }
@@ -322,6 +323,7 @@ impl Default for Motion {
             sidebar: Spring::with_spec(1.0, spring::PANEL),
             find: Spring::with_spec(0.0, spring::PANEL),
             annotation: Spring::with_spec(0.0, spring::PANEL),
+            annotation_popover: Spring::with_spec(0.0, spring::PANEL),
             view: Tween::new(1.0),
             last: None,
         }
@@ -341,6 +343,11 @@ impl Motion {
         self.annotation.retarget(if open { 1.0 } else { 0.0 });
     }
 
+    pub fn set_annotation_popover(&mut self, open: bool) {
+        self.annotation_popover
+            .retarget(if open { 1.0 } else { 0.0 });
+    }
+
     pub fn switch_view(&mut self) {
         self.view.start(1.0, duration::VIEW_SWITCH);
     }
@@ -354,14 +361,16 @@ impl Motion {
         let sidebar = self.sidebar.advance(dt);
         let find = self.find.advance(dt);
         let annotation = self.annotation.advance(dt);
+        let annotation_popover = self.annotation_popover.advance(dt);
         let view = self.view.advance(now);
-        sidebar || find || annotation || view
+        sidebar || find || annotation || annotation_popover || view
     }
 
     pub fn is_active(&self, now: Instant) -> bool {
         self.sidebar.is_active()
             || self.find.is_active()
             || self.annotation.is_active()
+            || self.annotation_popover.is_active()
             || self.view.is_active(now)
     }
 

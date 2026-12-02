@@ -113,6 +113,9 @@ pub struct AnnotationState {
     pub properties_collapsed: bool,
     /// Last rail tool button click timestamp for double-click detection.
     last_tool_click: Option<(ToolId, Instant)>,
+    /// Last tool that displayed a properties popover, retained briefly so the
+    /// card can smoothly tuck into the rail even when switching to `ToolId::Select`.
+    last_popover_tool: Option<ToolId>,
 }
 
 impl Default for AnnotationState {
@@ -133,6 +136,7 @@ impl Default for AnnotationState {
             reader_mode_open: false,
             properties_collapsed: false,
             last_tool_click: None,
+            last_popover_tool: None,
         }
     }
 }
@@ -159,6 +163,7 @@ impl AnnotationState {
         self.reader_mode_open = false;
         self.properties_collapsed = false;
         self.last_tool_click = None;
+        self.last_popover_tool = None;
         self.active_tool = ToolId::Select;
         self.next_id = 1;
     }
@@ -392,6 +397,14 @@ impl AnnotationState {
     /// Whether the currently active tool or selection exposes configurable properties.
     pub fn active_tool_has_properties(&self) -> bool {
         self.property_descriptor().is_some()
+    }
+
+    /// Descriptor to render inside the properties popover: uses the active
+    /// property-bearing tool, or falls back to the most recent one while the
+    /// popover is finishing its tuck-into-rail collapse animation.
+    pub fn popover_display_descriptor(&self) -> Option<&'static ToolDescriptor> {
+        self.property_descriptor()
+            .or_else(|| self.last_popover_tool.map(ToolId::descriptor))
     }
 
     /// Context-aware popover rule (3C).
@@ -649,6 +662,9 @@ impl AnnotationState {
                     }
                     self.cancel_drag();
                     self.active_tool = tool;
+                    if let Some(d) = self.property_descriptor() {
+                        self.last_popover_tool = Some(d.id);
+                    }
                     self.last_tool_click = None;
                 }
             }
@@ -669,6 +685,9 @@ impl AnnotationState {
                     }
                     self.cancel_drag();
                     self.active_tool = tool;
+                    if let Some(d) = self.property_descriptor() {
+                        self.last_popover_tool = Some(d.id);
+                    }
 
                     if is_double_click && self.active_tool_has_properties() {
                         self.properties_collapsed = !self.properties_collapsed;

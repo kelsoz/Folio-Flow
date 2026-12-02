@@ -8,8 +8,6 @@
 //! Right: two right-aligned full-pill floating toolbars (reading/edit tools +
 //! document actions/settings).
 
-use std::time::Duration;
-
 use iced::widget::{button, column, container, row, scrollable, space, text, tooltip};
 use iced::{Center, Element, Fill, Length, Padding};
 
@@ -256,19 +254,40 @@ fn document_header(app: &App, available_width: f32) -> Element<'_, Message> {
     } else {
         palette.muted
     };
-    let title_line = container(crate::ui::surface::fade_text(
-        title_text,
-        crate::ui::strong(),
-        theme::TEXT,
-        title_color,
-        palette.canvas,
-        available_width,
-        0.0,
-        false,
-        iced::border::Radius::default(),
-    ))
-    .width(Fill)
-    .height(18.0);
+    let text_max_width = if cfg!(target_os = "macos") {
+        available_width
+    } else {
+        (available_width - TITLE_BUTTON_PAD_X * 2.0).max(40.0)
+    };
+    let title_overflows =
+        crate::ui::surface::text_overflows(&title_text, text_max_width, theme::TEXT);
+    let title_line: Element<'_, Message> = if title_overflows {
+        container(crate::ui::surface::fade_text(
+            title_text,
+            crate::ui::strong(),
+            theme::TEXT,
+            title_color,
+            palette.canvas,
+            text_max_width,
+            0.0,
+            false,
+            iced::border::Radius::default(),
+        ))
+        .width(Length::Fixed(text_max_width))
+        .height(18.0)
+        .into()
+    } else {
+        container(
+            text(title_text)
+                .font(crate::ui::strong())
+                .size(theme::TEXT)
+                .color(title_color)
+                .wrapping(text::Wrapping::None),
+        )
+        .height(18.0)
+        .align_y(Center)
+        .into()
+    };
 
     let labels = column![
         title_line,
@@ -277,7 +296,8 @@ fn document_header(app: &App, available_width: f32) -> Element<'_, Message> {
             .color(palette.muted)
             .wrapping(text::Wrapping::None),
     ]
-    .spacing(1);
+    .spacing(1)
+    .max_width(text_max_width);
 
     #[cfg(target_os = "macos")]
     {
@@ -287,7 +307,7 @@ fn document_header(app: &App, available_width: f32) -> Element<'_, Message> {
     #[cfg(not(target_os = "macos"))]
     {
         let active = app.more_open;
-        let trigger = super::block_window_drag(
+        let trigger = super::block_window_drag(crate::ui::tactile::press_bounce(
             button(labels)
                 .padding([3.0, TITLE_BUTTON_PAD_X])
                 .on_press(Message::ToggleMore)
@@ -308,15 +328,13 @@ fn document_header(app: &App, available_width: f32) -> Element<'_, Message> {
                         ..button::Style::default()
                     }
                 }),
-        );
-        tooltip(
+        ));
+        crate::ui::tip(
+            palette,
             trigger,
-            crate::ui::hint(palette, lang.pick("文件菜单", "File menu")),
+            lang.pick("文件菜单", "File menu"),
             tooltip::Position::Bottom,
         )
-        .gap(6)
-        .delay(Duration::from_millis(450))
-        .into()
     }
 }
 

@@ -496,10 +496,13 @@ impl CanvasState {
         animation: Option<&EditAnimation>,
         external_slot: Option<u32>,
     ) -> bool {
+        let was_idle = self.slides.is_empty();
         if !self.previous_order.is_empty()
+            && self.previous_size.width > 0.0
+            && self.previous_size.height > 0.0
             && (self.previous_order != order.as_sources()
-                || self.previous_size != previous.size
-                || self.previous_track != previous.track
+                || self.previous_size != current.size
+                || self.previous_track != current.track
                 || self.previous_external != external_slot)
         {
             let old_slots: HashMap<u32, u32> = self
@@ -539,9 +542,12 @@ impl CanvasState {
         self.previous_size = current.size;
         self.previous_track = current.track;
 
-        let dt = self
-            .last_frame
-            .map_or(0.0, |last| now.duration_since(last).as_secs_f32());
+        let dt = if was_idle {
+            0.0
+        } else {
+            self.last_frame
+                .map_or(0.0, |last| now.duration_since(last).as_secs_f32())
+        };
         self.last_frame = Some(now);
         self.slides.retain(|_, slide| slide.advance(dt));
         !self.slides.is_empty()
@@ -1118,6 +1124,44 @@ mod tests {
         );
         assert!(state.slides.is_empty());
         assert_eq!(state.previous_order, [0, 1, 2]);
+    }
+
+    #[test]
+    fn resize_and_track_change_start_flip_slides() {
+        let mut order = PageOrder::default();
+        order.reset(8);
+        let mut state = CanvasState::default();
+        let now = Instant::now();
+        let wide = GridGeometry::new(Size::new(1360.0, 870.0), DEFAULT_TRACK, 0.0);
+        let narrow = GridGeometry::new(Size::new(700.0, 870.0), DEFAULT_TRACK, 0.0);
+
+        // Initial layout records baseline without starting slides.
+        assert!(!state.advance_slides(now, &wide, &wide, &order, None, None));
+        assert!(state.slides.is_empty());
+
+        // Resizing window after idle must trigger FLIP slides immediately without jumping.
+        assert!(state.advance_slides(
+            now + Duration::from_secs(5),
+            &wide,
+            &narrow,
+            &order,
+            None,
+            None,
+        ));
+        assert!(!state.slides.is_empty());
+
+        // Changing grid track size also triggers FLIP slides.
+        state.slides.clear();
+        let zoomed = GridGeometry::new(Size::new(700.0, 870.0), DEFAULT_TRACK + 80.0, 0.0);
+        assert!(state.advance_slides(
+            now + Duration::from_secs(6),
+            &narrow,
+            &zoomed,
+            &order,
+            None,
+            None,
+        ));
+        assert!(!state.slides.is_empty());
     }
 
     #[test]

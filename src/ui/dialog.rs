@@ -241,10 +241,12 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
             .style(move |_, status| theme::ghost_button(p, status, false))
     };
     let primary = |label: &'static str, message| {
-        button(text(label).size(12).font(super::strong()))
-            .padding([8, 16])
-            .on_press(message)
-            .style(move |_, status| theme::primary_button(p, status))
+        super::tactile::press_bounce(
+            button(text(label).size(12).font(super::strong()))
+                .padding([8, 16])
+                .on_press(message)
+                .style(move |_, status| theme::primary_button(p, status)),
+        )
     };
     let header = match state.kind {
         Kind::Export => lang.pick("导出", "Export"),

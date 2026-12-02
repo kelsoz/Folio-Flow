@@ -760,40 +760,5 @@ pub(super) fn labeled_slider<'a>(
 }
 
 pub(super) fn slider_style(palette: Palette, status: slider::Status) -> slider::Style {
-    let radius = match status {
-        slider::Status::Active => theme::SLIDER_HANDLE_RADIUS,
-        slider::Status::Hovered => theme::SLIDER_HANDLE_RADIUS * 1.14,
-        slider::Status::Dragged => theme::SLIDER_HANDLE_RADIUS * 1.26,
-    };
-    slider::Style {
-        rail: slider::Rail {
-            backgrounds: (
-                Color {
-                    a: if palette.is_dark { 0.24 } else { 0.18 },
-                    ..palette.text
-                }
-                .into(),
-                palette.accent.into(),
-            ),
-            width: 3.0,
-            border: iced::border::rounded(1.5),
-        },
-        handle: slider::Handle {
-            shape: slider::HandleShape::Circle { radius },
-            background: palette.accent.into(),
-            border_width: if status == slider::Status::Dragged {
-                1.5
-            } else {
-                0.0
-            },
-            border_color: if status == slider::Status::Dragged {
-                Color {
-                    a: 0.35,
-                    ..palette.on_accent
-                }
-            } else {
-                Color::TRANSPARENT
-            },
-        },
-    }
+    theme::slider(palette, status)
 }

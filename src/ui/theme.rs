@@ -1024,6 +1024,53 @@ pub fn input(palette: Palette, status: text_input::Status) -> text_input::Style 
     }
 }
 
+/// Canonical slider style shared across the top chrome (zoom / organizer grid)
+/// and annotation property cards, with tactile thumb swell on hover and drag.
+pub fn slider(
+    palette: Palette,
+    status: iced::widget::slider::Status,
+) -> iced::widget::slider::Style {
+    use iced::widget::slider;
+
+    let base_radius = palette.radii().slider_handle;
+    let radius = match status {
+        slider::Status::Active => base_radius,
+        slider::Status::Hovered => base_radius * 1.14,
+        slider::Status::Dragged => base_radius * 1.26,
+    };
+    slider::Style {
+        rail: slider::Rail {
+            backgrounds: (
+                palette.accent.into(),
+                Color {
+                    a: if palette.is_dark { 0.24 } else { 0.18 },
+                    ..palette.text
+                }
+                .into(),
+            ),
+            width: 3.0,
+            border: border::rounded(1.5),
+        },
+        handle: slider::Handle {
+            shape: slider::HandleShape::Circle { radius },
+            background: palette.accent.into(),
+            border_width: if status == slider::Status::Dragged {
+                1.5
+            } else {
+                0.0
+            },
+            border_color: if status == slider::Status::Dragged {
+                Color {
+                    a: 0.35,
+                    ..palette.on_accent
+                }
+            } else {
+                Color::TRANSPARENT
+            },
+        },
+    }
+}
+
 #[allow(dead_code)]
 pub fn toggle(
     palette: Palette,

@@ -552,7 +552,7 @@ fn property_slider<'a>(
         .step(step)
         .width(Fill)
         .height(18)
-        .style(move |_, _| slider_style(palette));
+        .style(move |_, status| theme::slider(palette, status));
 
     column![header, control].spacing(3).into()
 }
@@ -563,31 +563,6 @@ fn rail_divider(palette: Palette) -> Element<'static, Message> {
     )
     .padding([3, 0])
     .into()
-}
-
-fn slider_style(palette: Palette) -> slider::Style {
-    slider::Style {
-        rail: slider::Rail {
-            backgrounds: (
-                palette.accent.into(),
-                Color {
-                    a: if palette.is_dark { 0.24 } else { 0.18 },
-                    ..palette.text
-                }
-                .into(),
-            ),
-            width: 3.0,
-            border: border::rounded(1.5),
-        },
-        handle: slider::Handle {
-            shape: slider::HandleShape::Circle {
-                radius: palette.radii().slider_handle,
-            },
-            background: palette.accent.into(),
-            border_width: 0.0,
-            border_color: Color::TRANSPARENT,
-        },
-    }
 }
 
 #[cfg(test)]

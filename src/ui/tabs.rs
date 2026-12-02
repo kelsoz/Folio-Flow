@@ -799,6 +799,15 @@ fn detach_ghost_layer<'a>(
                 .add_stop(1.0, ghost_bg);
             container::Style {
                 background: Some(iced::Background::Gradient(grad.into())),
+                border: Border {
+                    radius: border::Radius {
+                        top_left: 0.0,
+                        top_right: outer_radius,
+                        bottom_right: 0.0,
+                        bottom_left: 0.0,
+                    },
+                    ..Border::default()
+                },
                 ..container::Style::default()
             }
         });
@@ -1007,6 +1016,12 @@ fn tab_label_surface<'a>(
             })
             .clip(true);
 
+        let fade_radius = border::Radius {
+            top_left: 0.0,
+            top_right: item_style.border.radius.top_right,
+            bottom_right: item_style.border.radius.bottom_right,
+            bottom_left: 0.0,
+        };
         let fade_width = (max_text_px * 0.30).clamp(16.0, 22.0) + 6.0;
         let fade_bar =
             container(space().width(Length::Fixed(fade_width)).height(Fill)).style(move |_| {
@@ -1016,6 +1031,10 @@ fn tab_label_surface<'a>(
                     .add_stop(1.0, fade_bg);
                 container::Style {
                     background: Some(iced::Background::Gradient(grad.into())),
+                    border: Border {
+                        radius: fade_radius,
+                        ..Border::default()
+                    },
                     ..container::Style::default()
                 }
             });

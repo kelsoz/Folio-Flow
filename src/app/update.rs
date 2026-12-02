@@ -1,0 +1,1727 @@
+//! Primary Elm `update` / `handle` message dispatcher and macOS menu command routing.
+
+use super::*;
+
+impl App {
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        if matches!(message, Message::Animate(_)) {
+            if self.pending.load(Ordering::Acquire) {
+                let produced = self.drain();
+                let task = self.handle(message);
+                return Task::batch([produced, task]);
+            }
+            return self.handle(message);
+        }
+
+        let page_before = self.current_page();
+        let produced = self.drain();
+        let task = self.handle(message);
+
+        self.sync();
+
+        let page = self.current_page();
+
+        if page != page_before {
+            self.refresh_page_input();
+            self.sidebar
+                .reveal_source(self.viewer_source(page), &self.order, &self.viewer_order);
+        }
+
+        let menu_sync = self.sync_menu_task();
+        Task::batch([produced, task, menu_sync])
+    }
+
+    pub(super) fn menu_state(&self) -> macos_menu::MenuState {
+        let has_document = self.viewer.document().is_some() && self.opening.is_none();
+        let has_target = match self.view_mode {
+            ViewMode::Reader => has_document,
+            ViewMode::Organizer => has_document && !self.organizer.selected.is_empty(),
+        };
+        macos_menu::MenuState {
+            language: self.language,
+            has_document,
+            busy: self.document_busy(),
+            dirty: self.is_dirty(),
+            can_undo: self.can_undo(),
+            can_redo: self.can_redo(),
+            can_extract: has_target,
+            can_delete: has_target && self.can_delete(),
+            can_find_step: self.find.open && self.viewer.match_count() > 0,
+            sidebar_open: self.sidebar.open,
+            view_mode: self.view_mode,
+            double_page: self.viewer.is_double_page(),
+            can_back: self.can_navigate_back(),
+            can_forward: self.can_navigate_forward(),
+            immersive: self.immersive,
+            presenting: self.presenting(),
+            dialog_open: self.dialog.is_some(),
+            can_merge_windows: !cfg!(test) && crate::instance::has_other_live_windows(),
+            recent_files: self.recent_files.clone(),
+        }
+    }
+
+    pub(super) fn sync_menu_task(&mut self) -> Task<Message> {
+        if !cfg!(target_os = "macos") || cfg!(test) {
+            return Task::none();
+        }
+        let state = self.menu_state();
+        if self.last_menu_state.as_ref() == Some(&state) {
+            return Task::none();
+        }
+        self.last_menu_state = Some(state.clone());
+        window::oldest()
+            .and_then(move |id| {
+                let state = state.clone();
+                window::run(id, move |_| macos_menu::sync(state))
+            })
+            .discard()
+    }
+
+    pub(super) fn handle_menu_command(&mut self, command: macos_menu::MenuCommand) -> Task<Message> {
+        use macos_menu::MenuCommand;
+
+        match command {
+            MenuCommand::About => self.handle(Message::ShowAbout),
+            MenuCommand::Settings => self.handle(Message::ShowSettings),
+            MenuCommand::Quit => self.handle(Message::WindowAction(WindowAction::Close)),
+            MenuCommand::Open => self.handle(Message::OpenDialog),
+            MenuCommand::OpenRecent(index) => {
+                if let Some(path) = self.recent_files.get(index).cloned() {
+                    self.handle(Message::OpenRecent(path))
+                } else {
+                    Task::none()
+                }
+            }
+            MenuCommand::ClearRecent => self.handle(Message::ClearRecentFiles),
+            MenuCommand::Save => self.handle(Message::Save),
+            MenuCommand::SaveAs => self.handle(Message::SaveAs),
+            MenuCommand::CloseDocument => self.handle(Message::CloseDocument),
+            MenuCommand::Export => self.handle(Message::Export),
+            MenuCommand::Compact => self.handle(Message::Compact),
+            MenuCommand::Print => self.handle(Message::Print),
+            MenuCommand::Undo => self.handle(Message::Undo),
+            MenuCommand::Redo => self.handle(Message::Redo),
+            MenuCommand::Find => self.handle(Message::Find),
+            MenuCommand::FindNext => self.handle(Message::FindStep(1)),
+            MenuCommand::FindPrev => self.handle(Message::FindStep(-1)),
+            MenuCommand::RotateLeft => self.handle(Message::Rotate(-1)),
+            MenuCommand::RotateRight => self.handle(Message::Rotate(1)),
+            MenuCommand::Extract => self.handle(Message::Extract),
+            MenuCommand::DeletePages => self.handle(Message::DeletePages),
+            MenuCommand::ToggleSidebar => self.handle(Message::ToggleSidebar),
+            MenuCommand::SinglePage => self.handle(Message::SetReadingLayout(false)),
+            MenuCommand::DoublePage => self.handle(Message::SetReadingLayout(true)),
+            MenuCommand::Organizer => self.handle(Message::SetView(ViewMode::Organizer)),
+            MenuCommand::ZoomIn => {
+                if self.view_mode == ViewMode::Reader && self.viewer.document().is_some() {
+                    self.viewer.zoom_step(1);
+                }
+                Task::none()
+            }
+            MenuCommand::ZoomOut => {
+                if self.view_mode == ViewMode::Reader && self.viewer.document().is_some() {
+                    self.viewer.zoom_step(-1);
+                }
+                Task::none()
+            }
+            MenuCommand::ZoomReset => self.handle(Message::ZoomReset),
+            MenuCommand::FitWidth => self.handle(Message::Fit(Fit::Width)),
+            MenuCommand::FitPage => self.handle(Message::Fit(Fit::Page)),
+            MenuCommand::NavigateBack => self.handle(Message::NavigateBack),
+            MenuCommand::NavigateForward => self.handle(Message::NavigateForward),
+            MenuCommand::ToggleImmersive => self.handle(Message::ToggleImmersive),
+            MenuCommand::StartPresentation => self.start_presentation(false),
+            MenuCommand::MergeAllWindows => self.handle(Message::MergeAllWindows),
+        }
+    }
+
+    pub(super) fn handle(&mut self, message: Message) -> Task<Message> {
+        if self.presenting()
+            && matches!(
+                &message,
+                Message::ToggleImmersive
+                    | Message::SetReadingLayout(_)
+                    | Message::SetView(_)
+                    | Message::Annotation(_)
+            )
+        {
+            return Task::none();
+        }
+        if matches!(
+            message,
+            Message::Save | Message::SaveAs | Message::WindowAction(WindowAction::Close)
+        ) {
+            self.close_more_menu();
+        }
+        if matches!(
+            &message,
+            Message::Viewer(
+                Interaction::Scrolled { .. }
+                    | Interaction::Panned { .. }
+                    | Interaction::Zoomed { .. }
+                    | Interaction::Pressed { .. }
+                    | Interaction::Dragged { .. }
+                    | Interaction::ScrolledTo { .. }
+            ) | Message::OrganizerScrolled(_)
+                | Message::OrganizerScrolledTo(_)
+                | Message::OrganizerClicked { .. }
+                | Message::ZoomTo(_)
+                | Message::Fit(_)
+                | Message::Rotate(_)
+                | Message::DeletePages
+        ) {
+            self.view_transition = None;
+        }
+        match message {
+            // Every update takes in what the engine has produced.
+            Message::Engine => {}
+            Message::Animate(now) => {
+                if let Some(transition) = &mut self.view_transition
+                    && !transition.advance(now)
+                {
+                    self.view_transition = None;
+                }
+                if self.organizer.scrolling() {
+                    self.organizer.advance_scroll(now);
+                    self.sync();
+                }
+                if self.sidebar.scrolling() {
+                    self.sidebar.advance_scroll(now);
+                    self.sync();
+                }
+                if self.viewer.scrolling() {
+                    self.viewer.advance_scroll(now);
+                    self.sync();
+                    self.refresh_page_input();
+                    self.sync_active_tab_slot();
+                    self.sync_instance_documents();
+                }
+                self.motion.advance(now);
+                self.dialog_motion.advance(now);
+                self.presentation_fade.advance(now);
+                if self.dialog_motion.value <= 0.001 && self.dialog_motion.to == 0.0 {
+                    self.dialog = None;
+                }
+                self.toolbar_hover_amount.advance(now);
+                self.advance_tab_animations(now);
+                if let Some(animation) = &mut self.edit_animation {
+                    animation.advance(now);
+                }
+                if !self.motion.is_active(now)
+                    && !self.toolbar_hover_amount.is_active(now)
+                    && self
+                        .edit_animation
+                        .as_ref()
+                        .is_none_or(|animation| !animation.is_active(now))
+                {
+                    self.sync();
+                }
+                return self.sidebar.outline_scroll_task();
+            }
+            Message::ToolbarHover { control, hovered } => {
+                if hovered {
+                    if self.toolbar_hover_control != Some(control) {
+                        self.toolbar_hover_control = Some(control);
+                        self.toolbar_hover_amount = Tween::new(0.0);
+                    }
+                    self.toolbar_hover_amount
+                        .retarget(1.0, crate::motion::duration::TOOLBAR_HOVER);
+                } else if self.toolbar_hover_control == Some(control) {
+                    self.toolbar_hover_amount
+                        .retarget(0.0, crate::motion::duration::TOOLBAR_HOVER);
+                }
+            }
+            Message::ExternalActivate(command) => {
+                let _ = self.focus_open_document(&command.document);
+            }
+            Message::MenuCommand(command) => return self.handle_menu_command(command),
+            Message::Viewer(interaction) => match interaction {
+                Interaction::Resized(size) => {
+                    // Published while the first frame was being drawn.
+                    trace::mark("first frame drawn");
+                    self.viewer.set_viewport(size);
+                }
+                Interaction::PresentationStep(direction) => {
+                    let _ = self.presentation_step(direction);
+                }
+                Interaction::Scrolled { dx, dy } => self.viewer.wheel_by(dx, dy),
+                Interaction::Panned { dx, dy } => {
+                    self.viewer.scroll_by(dx, dy);
+                    if dx == 0.0 && dy == 0.0 {
+                        return native_window::apply_grabbing_cursor_task();
+                    }
+                }
+                Interaction::Zoomed { factor, at } => self.viewer.zoom_by(factor, Some(at)),
+                Interaction::Pressed {
+                    at,
+                    granularity,
+                    extend,
+                } => {
+                    if !self.presenting() && self.annotation.mode_open {
+                        // VectorCraft `text.rs`: clicking outside while inline text editing is
+                        // active commits and exits edit mode without immediately creating another
+                        // text box or triggering a PDF link on that same click.
+                        if self.annotation.is_text_editing() {
+                            if self.annotation.commit_text_edit() {
+                                self.record_annotation_undo();
+                            }
+                            self.annotation_consumed_press = true;
+                            return iced::widget::operation::focus(iced::widget::Id::new(
+                                "document",
+                            ));
+                        }
+
+                        let temp_select = self.modifiers.command();
+                        let effective_tool = self.annotation.effective_tool(temp_select);
+                        if effective_tool == ToolId::Highlight {
+                            if self.viewer.page_at_screen(at).is_some() {
+                                let initial = self.text_highlight_pages(at, at, granularity);
+                                self.annotation
+                                    .begin_text_highlight(at, granularity, initial);
+                                self.annotation_consumed_press = true;
+                                self.viewer.clear_selection();
+                            } else {
+                                self.annotation_consumed_press = false;
+                                self.annotation.clear_selection();
+                            }
+                        } else if let Some(hit) = self.annotation_page_hit(at) {
+                            let double_click = granularity == crate::engine::Granularity::Word;
+                            let outcome = self.annotation.pointer_down_with_select(
+                                hit,
+                                double_click,
+                                temp_select,
+                            );
+                            if outcome.recorded_edit {
+                                self.record_annotation_undo();
+                            }
+                            if outcome.consumed {
+                                self.annotation_consumed_press = true;
+                                self.viewer.clear_selection();
+                                if outcome.focus_text_input {
+                                    return iced::widget::operation::focus(
+                                        AnnotationState::TEXT_FIELD,
+                                    );
+                                }
+                            } else {
+                                self.annotation_consumed_press = false;
+                                self.annotation.clear_selection();
+                                self.viewer.press(at, granularity, extend);
+                            }
+                        } else {
+                            self.annotation_consumed_press = false;
+                            self.annotation.clear_selection();
+                            self.viewer.press(at, granularity, extend);
+                        }
+                    } else {
+                        self.annotation_consumed_press = false;
+                        self.viewer.press(at, granularity, extend);
+                    }
+                }
+                Interaction::Dragged { at } => {
+                    if let Some((start, granularity)) = self.annotation.text_highlight_drag() {
+                        let pages = self.text_highlight_pages(start, at, granularity);
+                        self.annotation.update_text_highlight(pages);
+                    } else if self.annotation.is_dragging() {
+                        if let Some(source) = self.annotation.dragging_source()
+                            && let Some(tf) = self.annotation_page_transform(source)
+                        {
+                            let mods = PointerMods {
+                                shift: self.modifiers.shift(),
+                                alt: self.modifiers.alt(),
+                                space: self.annotation_space_held,
+                            };
+                            let target = self
+                                .viewer
+                                .page_at_screen(at)
+                                .or_else(|| {
+                                    self.annotation
+                                        .move_preview_center_screen(at, tf, mods.shift)
+                                        .and_then(|center| self.viewer.page_at_screen(center))
+                                })
+                                .map(|(slot, rect, page_size)| {
+                                    let target_source = self.viewer_order.source_at(slot);
+                                    let rotation = self.edits.current().rotation_of(target_source);
+                                    (
+                                        target_source,
+                                        PageTransform::new(rect, rotation),
+                                        Size::new(page_size.width, page_size.height),
+                                    )
+                                });
+                            self.annotation
+                                .pointer_drag_with_target(at, tf, target, mods);
+                        }
+                    } else {
+                        self.viewer.drag(at);
+                    }
+                }
+                Interaction::Released => {
+                    if self.annotation.is_dragging() {
+                        let outcome = self.annotation.pointer_up();
+                        self.annotation_space_held = false;
+                        if outcome.recorded_edit {
+                            self.record_annotation_undo();
+                        }
+                        if outcome.focus_text_input {
+                            return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
+                        }
+                    }
+                }
+                Interaction::Clicked { at } => {
+                    if self.annotation_consumed_press {
+                        self.annotation_consumed_press = false;
+                    } else if let Some(target) =
+                        self.viewer.link_at(at).map(|link| link.target.clone())
+                    {
+                        self.follow(target);
+                    }
+                }
+                Interaction::ScrolledTo { fraction } => self.viewer.scroll_to_fraction(fraction),
+            },
+            Message::Annotation(annotation_message) => {
+                if matches!(annotation_message, AnnotationMessage::ToggleMode)
+                    && (self.view_mode != ViewMode::Reader || self.viewer.document().is_none())
+                {
+                    return Task::none();
+                }
+                let effect = self.annotation.update(annotation_message);
+                if effect.recorded_edit {
+                    self.record_annotation_undo();
+                }
+                if effect.mode_changed {
+                    if !self.annotation.mode_open {
+                        self.annotation_space_held = false;
+                    }
+                    self.motion.set_annotation(self.annotation.mode_open);
+                }
+                if effect.focus_text_input {
+                    return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
+                }
+                if effect.focus_document {
+                    return iced::widget::operation::focus(iced::widget::Id::new("document"));
+                }
+            }
+            Message::ToggleImmersive => {
+                if self.dialog.is_none() {
+                    self.cancel_sidebar_resize();
+                    self.view_transition = None;
+                    self.immersive = !self.immersive;
+                    self.toolbar_hover_control = None;
+                    self.toolbar_hover_amount = Tween::new(0.0);
+                    self.close_more_menu();
+                    self.notify(
+                        if self.immersive {
+                            self.language.pick(
+                                "已进入沉浸模式 · 按 Tab 恢复工具栏",
+                                "Immersive mode on · Press Tab to show toolbars",
+                            )
+                        } else {
+                            self.language.pick(
+                                "已退出沉浸模式 · 按 Tab 隐藏工具栏",
+                                "Immersive mode off · Press Tab to hide toolbars",
+                            )
+                        },
+                        Tone::Info,
+                    );
+                }
+            }
+            Message::PresentationMouseMoved => self.presentation_mouse_moved(),
+            Message::SetReadingLayout(double_page) => {
+                self.change_view(ViewMode::Reader, Some(double_page));
+            }
+            Message::SetView(mode) => {
+                if mode == ViewMode::Organizer {
+                    let source = self.current_source();
+                    self.organizer
+                        .select(source, keyboard::Modifiers::default(), &self.order);
+                    self.organizer
+                        .reveal_source(source, self.viewer.page_count(), &self.order);
+                }
+                self.set_view(mode);
+            }
+            Message::OrganizerFrame {
+                size,
+                bounds,
+                animating,
+            } => {
+                self.organizer.drop_bounds = bounds;
+                self.organizer_animating = animating;
+                self.organizer
+                    .set_size(size, self.viewer.page_count(), &self.order);
+            }
+            Message::OrganizerScrolled(delta) => {
+                self.organizer.wheel_by(delta, self.viewer.page_count());
+            }
+            Message::OrganizerScrolledTo(offset) => {
+                self.organizer.scroll_to(offset, self.viewer.page_count());
+            }
+            Message::OrganizerClicked {
+                slot,
+                modifiers,
+                double_click,
+            } => {
+                let source = self.order.source_at(slot);
+                if double_click {
+                    self.set_view(ViewMode::Reader);
+                    self.navigate(navigation::Request {
+                        destination: navigation::Destination::Source(source),
+                        effect: navigation::Effect::Immediate,
+                        record: false,
+                    });
+                } else {
+                    self.organizer.select(source, modifiers, &self.order);
+                    self.organizer
+                        .reveal_source(source, self.viewer.page_count(), &self.order);
+                }
+            }
+            Message::OrganizerDrag {
+                source,
+                slot,
+                scroll,
+                commit,
+            } => {
+                if !self.document_busy() {
+                    self.order.move_source(source, slot);
+                }
+                self.organizer.scroll_by(scroll, self.viewer.page_count());
+                if commit {
+                    let mut next = self.edits.current().clone();
+                    next.order.move_source(source, slot);
+                    self.commit_edit(next);
+                }
+            }
+            Message::SidebarPagesFrame {
+                size,
+                bounds,
+                animating,
+            } => {
+                self.sidebar.drop_bounds = bounds;
+                self.sidebar_animating = animating;
+                self.sidebar.set_pages_size(
+                    size,
+                    self.viewer.page_count(),
+                    &self.order,
+                    &self.viewer_order,
+                );
+            }
+            Message::SidebarPageClicked { source } => {
+                self.jump(navigation::Destination::Source(source));
+            }
+            Message::SidebarPageDrag {
+                source,
+                slot,
+                scroll,
+                commit,
+            } => {
+                if !self.document_busy() {
+                    self.order.move_source(source, slot);
+                }
+                self.sidebar
+                    .scroll_by(scroll, &self.order, &self.viewer_order);
+                if commit {
+                    let mut next = self.edits.current().clone();
+                    next.order.move_source(source, slot);
+                    self.commit_edit(next);
+                }
+            }
+            Message::SidebarStopWheel => self.sidebar.stop_scroll(),
+            Message::SidebarResize(resize) => match resize {
+                sidebar::Resize::Begin => {
+                    if !self.immersive && self.sidebar.open {
+                        self.view_transition = None;
+                        self.sidebar_resize_origin = Some(self.sidebar.width);
+                    }
+                }
+                sidebar::Resize::Preview(requested) => {
+                    if !self.immersive && self.sidebar.open {
+                        if self.sidebar_resize_origin.is_none() {
+                            self.sidebar_resize_origin = Some(self.sidebar.width);
+                        }
+                        self.view_transition = None;
+                        self.sidebar.width = self.normalize_sidebar_width(requested);
+                        self.sync_reader_viewport();
+                    }
+                }
+                sidebar::Resize::Commit(requested) => {
+                    self.sidebar_resize_origin = None;
+                    if !self.immersive && self.sidebar.open {
+                        self.view_transition = None;
+                        self.sidebar.width = self.normalize_sidebar_width(requested);
+                        self.sync_reader_viewport();
+                        self.persist_sidebar_width();
+                    }
+                }
+                sidebar::Resize::Cancel => {
+                    self.cancel_sidebar_resize();
+                }
+                sidebar::Resize::Reset => {
+                    self.sidebar_resize_origin = None;
+                    if self.sidebar.width.take().is_some() {
+                        self.view_transition = None;
+                        self.sync_reader_viewport();
+                        self.persist_sidebar_width();
+                    }
+                }
+            },
+            Message::SidebarWheel(delta) => {
+                self.sidebar
+                    .wheel_by(delta, &self.order, &self.viewer_order);
+            }
+            Message::SidebarPagesScrolled(delta) => {
+                self.sidebar
+                    .scroll_by(delta, &self.order, &self.viewer_order);
+            }
+            Message::GridSize(track) => {
+                self.organizer.track = track.clamp(organizer::MIN_TRACK, organizer::MAX_TRACK);
+                self.organizer.clamp(self.viewer.page_count());
+
+                if let Some(page) = self.organizer.focused() {
+                    self.organizer
+                        .reveal_source(page, self.viewer.page_count(), &self.order);
+                }
+            }
+            Message::DragWindow => {
+                return window::oldest().and_then(window::drag::<Message>).discard();
+            }
+            Message::WindowSize(size) => {
+                self.reset_presentation_cursor();
+                if size != self.window_size {
+                    self.view_transition = None;
+                }
+                self.window_size = size;
+                let revision = self.next_window_state_revision();
+                let focus_task = if std::mem::take(&mut self.bring_to_front_on_ready) {
+                    native_window::activate_foreground_task()
+                } else {
+                    Task::none()
+                };
+                return Task::batch([
+                    self.shape_or_prepare_window_task(),
+                    maximized_state_task(revision),
+                    focus_task,
+                ]);
+            }
+            Message::WindowMaximized {
+                revision,
+                maximized,
+            } => {
+                if revision == self.window_state_revision {
+                    self.window_maximized = maximized;
+                }
+            }
+            Message::WindowAction(action) => {
+                return match action {
+                    WindowAction::Minimize => window::oldest()
+                        .and_then(|id| window::minimize::<Message>(id, true))
+                        .discard(),
+                    WindowAction::Maximize => native_window::toggle_maximize_task(),
+                    WindowAction::Close => self.request_leave(LeaveAction::Close),
+                };
+            }
+            Message::OpenDialog => {
+                self.close_more_menu();
+                if self.document_busy() {
+                    return Task::none();
+                }
+                let lang = self.language;
+                return Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .set_title(lang.pick("打开 PDF 或图片", "Open PDF or image"))
+                            .add_filter(
+                                lang.pick("支持的文档", "Supported documents"),
+                                &[&["pdf"][..], crate::formats::IMAGES].concat(),
+                            )
+                            .add_filter(lang.pick("图片", "Images"), crate::formats::IMAGES)
+                            .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"])
+                            .add_filter(lang.pick("所有文件", "All Files"), &["*"])
+                            .pick_file()
+                            .await
+                            .map(|file| file.path().to_path_buf())
+                    },
+                    Message::Open,
+                );
+            }
+            Message::Open(path) => {
+                if let Some(path) = path {
+                    return self.request_open(path);
+                }
+            }
+            Message::ToggleSidebar => {
+                self.cancel_sidebar_resize();
+                self.sidebar.open = !self.sidebar.open;
+                self.motion.set_sidebar(self.sidebar.open);
+            }
+            Message::ShowTab(tab) => {
+                self.sidebar.show(tab);
+                if tab != sidebar::Tab::Pages {
+                    self.sidebar_animating = false;
+                }
+                if let Some(source) = self.focus_source() {
+                    self.sidebar
+                        .reveal_source(source, &self.order, &self.viewer_order);
+                }
+            }
+            Message::ToggleOutline(index) => {
+                let doc = self.document().cloned();
+                self.sidebar.toggle(doc.as_deref(), index);
+            }
+            Message::GoTo(page) => {
+                self.jump(navigation::Destination::LoadedSlot { page, top: None });
+            }
+            Message::NavigateBack => {
+                if self.dialog.is_none()
+                    && !self.presenting()
+                    && self.view_mode == ViewMode::Reader
+                    && self.document().is_some()
+                {
+                    self.navigate_back();
+                }
+            }
+            Message::NavigateForward => {
+                if self.dialog.is_none()
+                    && !self.presenting()
+                    && self.view_mode == ViewMode::Reader
+                    && self.document().is_some()
+                {
+                    self.navigate_forward();
+                }
+            }
+            Message::SidebarScrolled(viewport) => {
+                if !self.sidebar.scrolling() {
+                    self.sidebar.offset = viewport.absolute_offset().y;
+                }
+                self.sidebar.height = viewport.bounds().height;
+            }
+            Message::PageInput(value) => {
+                self.page_input = value.chars().filter(char::is_ascii_digit).take(7).collect();
+            }
+            Message::PageSubmit => {
+                if let Ok(page) = self.page_input.parse::<u32>() {
+                    self.jump(navigation::Destination::LoadedSlot {
+                        page: page.saturating_sub(1),
+                        top: None,
+                    });
+                }
+                self.refresh_page_input();
+                self.sync_active_tab_slot();
+                self.sync_instance_documents();
+
+                // Hand the keyboard back to the document, as closing the
+                // find bar does.
+                return iced::widget::operation::focus(iced::widget::Id::new("document"));
+            }
+            Message::ZoomTo(zoom) => {
+                if self.view_mode == ViewMode::Reader {
+                    self.viewer.zoom_to(zoom, None);
+                }
+            }
+            Message::ZoomReset => self.viewer.zoom_to(1.0, None),
+            Message::Fit(fit) => {
+                // Single-page fit buttons also reset an overscrolled canvas.
+                let fit = if self.viewer.fit() == fit && !self.viewer.single_page_canvas() {
+                    Fit::Manual
+                } else {
+                    fit
+                };
+                self.viewer.set_fit(fit);
+            }
+            Message::Undo => self.perform_undo(),
+            Message::Redo => self.perform_redo(),
+            Message::Rotate(quarter_turns) => {
+                let targets = self.target_slots();
+                if targets.is_empty() {
+                    return Task::none();
+                }
+                let mut next = self.edits.current().clone();
+                next.rotate_slots(
+                    &targets,
+                    if quarter_turns < 0 {
+                        3
+                    } else {
+                        quarter_turns as u8
+                    },
+                );
+                self.commit_edit(next);
+            }
+            Message::InsertBlankPage => {
+                let Some(doc) = self.document().cloned() else {
+                    return Task::none();
+                };
+                if self.opening.is_some() || self.document_busy() {
+                    return Task::none();
+                }
+                if self.annotation.commit_text_edit() {
+                    self.record_annotation_undo();
+                }
+                let active_page = self.current_page();
+                let slot = (active_page + 1).min(self.order.as_sources().len() as u32);
+                let (width_pt, height_pt) = doc
+                    .pages
+                    .get(self.order.source_at(active_page) as usize)
+                    .map(|p| (p.width, p.height))
+                    .unwrap_or((595.0, 842.0));
+                let request = self.engine.insert_blank_page(
+                    engine::EditRequest {
+                        doc: doc.id,
+                        sources: self.edits.current().order.as_sources().to_vec(),
+                        rotations: self.edits.current().rotations().collect(),
+                    },
+                    slot,
+                    width_pt,
+                    height_pt,
+                );
+                self.pending_edit = Some(PendingEdit {
+                    request,
+                    doc: doc.id,
+                    imported: true,
+                    previous: self.edits.clone(),
+                    animation: None,
+                    focus: None,
+                    selection: Vec::new(),
+                });
+            }
+            Message::DeletePages => {
+                let targets = self.target_slots();
+                if !self.can_delete() {
+                    return Task::none();
+                }
+                let mut next = self.edits.current().clone();
+                next.delete_slots(&targets);
+                self.commit_edit(next);
+            }
+            Message::Extract => {
+                self.close_more_menu();
+                let Some(doc) = self.document().cloned() else {
+                    return Task::none();
+                };
+                let pages = self.target_slots();
+                if pages.is_empty() || self.document_busy() {
+                    return Task::none();
+                }
+                let stem = doc
+                    .path
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "document".into());
+                let name = if pages.len() == 1 {
+                    format!("{stem}-page-{}.pdf", pages[0] + 1)
+                } else {
+                    format!("{stem}-extracted.pdf")
+                };
+                let directory = doc.path.parent().map(PathBuf::from);
+                self.dialog_serial += 1;
+                let serial = self.dialog_serial;
+                let lang = self.language;
+
+                return Task::perform(
+                    async move {
+                        let mut dialog = rfd::AsyncFileDialog::new()
+                            .set_title(lang.pick("提取页面", "Extract Pages"))
+                            .set_file_name(name)
+                            .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"]);
+                        if let Some(directory) = directory {
+                            dialog = dialog.set_directory(directory);
+                        }
+                        dialog
+                            .save_file()
+                            .await
+                            .map(|file| file.path().to_path_buf())
+                    },
+                    move |path| Message::ExtractTo {
+                        doc: doc.id,
+                        serial,
+                        path,
+                        pages,
+                    },
+                );
+            }
+            Message::ExtractTo {
+                doc,
+                serial,
+                path,
+                pages,
+            } => {
+                if let Some(path) = path {
+                    if self.document().is_none_or(|current| current.id != doc)
+                        || self.dialog_serial != serial
+                        || self.document_busy()
+                    {
+                        return Task::none();
+                    }
+                    self.close_more_menu();
+                    self.toast = Some(Toast {
+                        text: self
+                            .language
+                            .pick("正在提取页面…", "Extracting pages…")
+                            .into(),
+                        tone: Tone::Info,
+                        expires: None,
+                        progress: Some(0.0),
+                    });
+                    let annotations = self.annotation_export_snapshot();
+                    let request = self.engine.extract_with_annotations(
+                        path.clone(),
+                        pages,
+                        Some(annotations),
+                    );
+                    self.pending_job = Some(PendingJob {
+                        request,
+                        doc,
+                        kind: JobKind::Extract,
+                        path,
+                    });
+                }
+            }
+            Message::Save => {
+                self.close_more_menu();
+                let Some(doc) = self.document().cloned() else {
+                    self.notify(
+                        self.language
+                            .pick("请先打开 PDF 再保存。", "Open a PDF before saving."),
+                        Tone::Error,
+                    );
+                    return Task::none();
+                };
+                if self.document_busy() || self.opening.is_some() {
+                    return Task::none();
+                }
+                if self.annotation.commit_text_edit() {
+                    self.record_annotation_undo();
+                }
+                if crate::formats::is_image(&doc.path) {
+                    return if self.is_dirty() {
+                        self.handle(Message::SaveAs)
+                    } else {
+                        Task::none()
+                    };
+                }
+                if !self.is_dirty() {
+                    self.notify(
+                        self.language.pick("没有未保存的更改", "No unsaved changes"),
+                        Tone::Info,
+                    );
+                    return Task::none();
+                }
+                self.close_more_menu();
+                self.toast = Some(Toast {
+                    text: self.language.pick("正在保存 PDF…", "Saving PDF…").into(),
+                    tone: Tone::Info,
+                    expires: None,
+                    progress: None,
+                });
+                let annotations = self.annotation_export_snapshot();
+                let request = self
+                    .engine
+                    .save_with_annotations(doc.path.clone(), Some(annotations));
+                self.pending_job = Some(PendingJob {
+                    request,
+                    doc: doc.id,
+                    kind: JobKind::Save,
+                    path: doc.path.clone(),
+                });
+            }
+            Message::CloseDocument => {
+                self.close_more_menu();
+                if self.document().is_none() {
+                    return Task::none();
+                }
+                return self.request_leave(LeaveAction::CloseDocument);
+            }
+            Message::SaveAs => {
+                let Some(doc) = self.document().cloned() else {
+                    return Task::none();
+                };
+                if self.document_busy() || self.opening.is_some() {
+                    return Task::none();
+                }
+                self.close_more_menu();
+                let suggested = if crate::formats::is_image(&doc.path) {
+                    doc.path.with_extension("pdf")
+                } else {
+                    doc.path.clone()
+                };
+                let name = suggested
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "document.pdf".into());
+                let directory = doc.path.parent().map(PathBuf::from);
+                self.dialog_serial += 1;
+                let serial = self.dialog_serial;
+                let lang = self.language;
+
+                return Task::perform(
+                    async move {
+                        let mut dialog = rfd::AsyncFileDialog::new()
+                            .set_title(lang.pick("PDF 另存为", "Save PDF As"))
+                            .set_file_name(name)
+                            .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"]);
+                        if let Some(directory) = directory {
+                            dialog = dialog.set_directory(directory);
+                        }
+                        dialog
+                            .save_file()
+                            .await
+                            .map(|file| file.path().to_path_buf())
+                    },
+                    move |path| Message::SaveTo {
+                        doc: doc.id,
+                        serial,
+                        path,
+                    },
+                );
+            }
+            Message::SaveTo { doc, serial, path } => {
+                if path.is_none()
+                    && self.dialog_serial == serial
+                    && self.document().is_some_and(|d| d.id == doc)
+                    && self.leave_after_save
+                {
+                    self.leave_after_save = false;
+                    self.leave_action = None;
+                }
+                if let Some(path) = path {
+                    if self.document().is_none_or(|current| current.id != doc)
+                        || self.dialog_serial != serial
+                        || self.document_busy()
+                        || self.opening.is_some()
+                    {
+                        return Task::none();
+                    }
+                    self.close_more_menu();
+                    self.toast = Some(Toast {
+                        text: self.language.pick("正在保存 PDF…", "Saving PDF…").into(),
+                        tone: Tone::Info,
+                        expires: None,
+                        progress: None,
+                    });
+                    let annotations = self.annotation_export_snapshot();
+                    let request = self
+                        .engine
+                        .save_with_annotations(path.clone(), Some(annotations));
+                    self.pending_job = Some(PendingJob {
+                        request,
+                        doc,
+                        kind: JobKind::Save,
+                        path,
+                    });
+                }
+            }
+            Message::Compact => self.show_dialog(dialog::Kind::Compress),
+            Message::LeaveChoice(choice) => {
+                if self.document_busy() || self.leave_action.is_none() {
+                    return Task::none();
+                }
+                self.dialog_motion
+                    .retarget(0.0, crate::motion::duration::DIALOG_CLOSE);
+                match choice {
+                    LeaveChoice::Discard => {
+                        let action = self.leave_action.take().unwrap();
+                        return self.finish_leave(action);
+                    }
+                    LeaveChoice::Save => {
+                        if !self.is_dirty() {
+                            let action = self.leave_action.take().unwrap();
+                            return self.finish_leave(action);
+                        }
+                        self.leave_after_save = true;
+                        return self.handle(Message::Save);
+                    }
+                }
+            }
+            Message::DialogIgnore => {}
+            Message::DialogClose => self.dialog_close(),
+            Message::DialogFormat(format) => self.dialog_format(format),
+            Message::DialogScope(scope) => self.dialog_scope(scope),
+            Message::DialogScale(scale) => self.dialog_scale(scale),
+            Message::DialogImagePdf(value) => self.dialog_image_pdf(value),
+            Message::DialogDpi(dpi) => self.dialog_dpi(dpi),
+            Message::DialogQuality(quality) => self.dialog_quality(quality),
+            Message::DialogConfirm => return self.dialog_confirm(),
+            Message::DialogDestination {
+                doc,
+                serial,
+                operation,
+                pages,
+                path,
+            } => self.dialog_destination(doc, serial, operation, pages, path),
+            Message::ToggleMore => {
+                self.more_open = !self.more_open;
+                self.recent_menu_open = false;
+                if self.more_open {
+                    self.can_merge_windows =
+                        !cfg!(test) && crate::instance::has_other_live_windows();
+                }
+            }
+            Message::SetRecentMenu(open) => {
+                self.recent_menu_open = self.more_open && open;
+            }
+            Message::OpenRecent(path) => {
+                self.close_more_menu();
+                return self.request_open(path);
+            }
+            Message::ClearRecentFiles => {
+                self.recent_files.clear();
+                self.recent_menu_open = false;
+                if !cfg!(test) {
+                    let _ = crate::preferences::save_recent_files(&self.recent_files);
+                }
+            }
+            Message::ShowSettings => self.show_dialog(dialog::Kind::Settings),
+            Message::ShowAbout => self.show_dialog(dialog::Kind::About),
+            Message::ShowHiddenOptions => self.show_dialog(dialog::Kind::HiddenOptions),
+            Message::SetChromeStyle(style) => {
+                if self.chrome_style == style && self.hidden.chrome == Some(style) {
+                    return Task::none();
+                }
+                self.chrome_style = style;
+                self.hidden.chrome = Some(style);
+                self.palette = resolve_palette(
+                    self.theme_mode,
+                    self.system_theme_light,
+                    self.chrome_style,
+                    self.hidden.accent,
+                );
+                let top_layout = self.top_chrome_layout();
+                self.sidebar.height = (self.window_size.height
+                    - top_layout.sidebar_top
+                    - theme::sidebar_bottom_for(self.chrome_style)
+                    - sidebar::header_height(self.chrome_style)
+                    - sidebar::footer_height())
+                .max(0.0);
+                let insets = self.reader_insets_at(self.window_size.width);
+                self.viewer.set_viewport(Size::new(
+                    (self.window_size.width - insets.left - insets.right).max(1.0),
+                    (self.window_size.height - insets.top - insets.bottom).max(1.0),
+                ));
+                if !cfg!(test) {
+                    let _ = crate::preferences::save_hidden_preferences(self.hidden);
+                }
+                self.sync();
+                return native_window::shape_window_task(
+                    native_window::window_border_color(self.palette),
+                    native_window::window_canvas_color(self.palette),
+                    self.palette.is_dark,
+                );
+            }
+            Message::SetFontRendering(rendering) => {
+                if self.hidden.font_rendering == rendering {
+                    return Task::none();
+                }
+                self.hidden.font_rendering = rendering;
+                self.engine.set_lcd_text(rendering == FontRendering::Sharp);
+                self.viewer.invalidate_tiles();
+                self.last_wanted = None;
+                if !cfg!(test) {
+                    let _ = crate::preferences::save_hidden_preferences(self.hidden);
+                }
+                self.sync();
+            }
+            Message::SetWheelBehavior(behavior) => {
+                if self.hidden.wheel_behavior == behavior {
+                    return Task::none();
+                }
+                self.hidden.wheel_behavior = behavior;
+                self.viewer
+                    .set_wheel_zoom_default(behavior == WheelBehavior::Zoom);
+                if !cfg!(test) {
+                    let _ = crate::preferences::save_hidden_preferences(self.hidden);
+                }
+            }
+            Message::SetAccentStyle(accent) => {
+                if self.hidden.accent == accent {
+                    return Task::none();
+                }
+                self.hidden.accent = accent;
+                self.palette = resolve_palette(
+                    self.theme_mode,
+                    self.system_theme_light,
+                    self.chrome_style,
+                    self.hidden.accent,
+                );
+                if !cfg!(test) {
+                    let _ = crate::preferences::save_hidden_preferences(self.hidden);
+                }
+            }
+            Message::ToggleRemember => {
+                let enabled = !self.remember_reading;
+                match crate::preferences::save_remember(enabled) {
+                    Ok(()) => {
+                        self.remember_reading = enabled;
+                        self.reading_suppressed = false;
+                    }
+                    Err(error) => self.notify(
+                        self.language.save_remember_error(&error.to_string()),
+                        Tone::Error,
+                    ),
+                }
+            }
+            Message::ToggleOpenInTabs => {
+                let enabled = !self.open_in_tabs;
+                if cfg!(test) {
+                    self.open_in_tabs = enabled;
+                } else {
+                    match crate::preferences::save_open_in_tabs(enabled) {
+                        Ok(()) => self.open_in_tabs = enabled,
+                        Err(error) => self.notify(
+                            format!(
+                                "{}{error}",
+                                self.language.pick(
+                                    "无法保存标签页设置：",
+                                    "Could not save tab preference: ",
+                                )
+                            ),
+                            Tone::Error,
+                        ),
+                    }
+                }
+            }
+            Message::WindowFocus(focused) => {
+                self.window_focused = focused;
+                if !cfg!(test) {
+                    crate::instance::set_window_focused(focused);
+                }
+            }
+            Message::OpenExternal(path) => {
+                let open_in_tabs = if cfg!(test) {
+                    self.open_in_tabs
+                } else {
+                    crate::preferences::load_open_in_tabs()
+                };
+                self.open_in_tabs = open_in_tabs;
+                if let Some(existing) = self.find_tab_by_path(&path) {
+                    let select = self.select_tab(existing);
+                    let focus = if cfg!(test) {
+                        Task::none()
+                    } else {
+                        window::oldest().and_then(window::gain_focus)
+                    };
+                    return Task::batch([select, focus]);
+                }
+                if !open_in_tabs && (self.document().is_some() || self.opening.is_some()) {
+                    if !cfg!(test)
+                        && let Err(error) = tabs::spawn_detached_window(
+                            &path,
+                            None,
+                            self.options.chrome,
+                            self.options.light,
+                        )
+                    {
+                        self.notify(
+                            format!(
+                                "{}{error}",
+                                self.language
+                                    .pick("无法打开独立窗口：", "Could not open a new window: ")
+                            ),
+                            Tone::Error,
+                        );
+                    }
+                    return Task::none();
+                }
+                if !self.window_focused
+                    && !cfg!(test)
+                    && crate::instance::try_handoff_to_focused_peer(&path)
+                {
+                    return Task::none();
+                }
+                let in_batch = self
+                    .recent_drop_batch_at
+                    .is_some_and(|at| at.elapsed() <= DROP_BATCH_WINDOW);
+                self.recent_drop_batch_at = Some(Instant::now());
+                let open_task = if self.opening.is_some() || in_batch {
+                    self.open_in_background_tab(path);
+                    Task::none()
+                } else {
+                    self.open_in_tab(path)
+                };
+                let focus = if cfg!(test) {
+                    Task::none()
+                } else {
+                    window::oldest().and_then(window::gain_focus)
+                };
+                return Task::batch([open_task, focus]);
+            }
+            Message::ClearReading => {
+                let empty = crate::reading::Store::default();
+                if let Some(path) = &self.reading_path {
+                    match empty.save(path) {
+                        Ok(()) => {
+                            self.reading_store = empty;
+                            self.reading_suppressed = true;
+                            self.notify(
+                                self.language
+                                    .pick("已清除阅读记录", "Reading history cleared"),
+                                Tone::Info,
+                            );
+                        }
+                        Err(error) => self.notify(
+                            self.language.clear_reading_error(&error.to_string()),
+                            Tone::Error,
+                        ),
+                    }
+                }
+            }
+            Message::OpenProject(releases) => {
+                if let Some(address) = web::Address::parse(if releases {
+                    "https://github.com/kelsoz/Folio-Flow/releases"
+                } else {
+                    "https://github.com/kelsoz/Folio-Flow"
+                }) {
+                    address.open();
+                }
+            }
+            Message::DefaultPdf => {
+                return Task::perform(
+                    async { crate::web::default_pdf().map_err(|e| e.to_string()) },
+                    Message::DefaultPdfResult,
+                );
+            }
+            Message::DefaultPdfResult(result) => match result {
+                Ok(()) => self.notify(
+                    self.language.pick(
+                        "请在 Windows 设置中选择 Folio Flow 作为 PDF 默认应用",
+                        "Choose Folio Flow as your default PDF app in Windows Settings",
+                    ),
+                    Tone::Info,
+                ),
+                Err(error) => self.notify(self.language.default_pdf_error(&error), Tone::Error),
+            },
+            Message::Export => self.show_dialog(dialog::Kind::Export),
+            Message::Print => {
+                self.close_more_menu();
+                if self.document_busy() || self.opening.is_some() {
+                    return Task::none();
+                }
+                let Some(doc) = self.document().cloned() else {
+                    return Task::none();
+                };
+                self.dialog_serial += 1;
+                let serial = self.dialog_serial;
+                return window::oldest()
+                    .and_then(|id| window::run(id, |window| native_window::window_handle(window)))
+                    .map(move |owner| Message::PrintOwner {
+                        owner,
+                        doc: doc.id,
+                        serial,
+                    });
+            }
+            Message::PrintOwner { owner, doc, serial } => {
+                if self.document().is_none_or(|current| current.id != doc)
+                    || self.dialog_serial != serial
+                {
+                    return Task::none();
+                }
+                let pages = self.viewer.page_count();
+                let current = self.current_page();
+
+                // The system dialog is modal and blocks its thread.
+                let (sender, receiver) = oneshot::channel();
+
+                std::thread::spawn(move || {
+                    let _ = sender.send(print::prompt(owner, pages, current));
+                });
+
+                return Task::perform(receiver, move |target| Message::PrintTarget {
+                    doc,
+                    serial,
+                    target: Once::new(target.unwrap_or(Ok(None))),
+                });
+            }
+            Message::PrintTarget {
+                doc,
+                serial,
+                target,
+            } => match target.take() {
+                Some(Ok(Some(target)))
+                    if self.document().is_some_and(|current| current.id == doc)
+                        && self.dialog_serial == serial =>
+                {
+                    self.toast = Some(Toast {
+                        text: self.language.pick("正在打印…", "Printing…").into(),
+                        tone: Tone::Info,
+                        expires: None,
+                        progress: Some(0.0),
+                    });
+                    let annotations = self.annotation_export_snapshot();
+                    let request = self
+                        .engine
+                        .print_with_annotations(target, Some(annotations));
+                    self.pending_print = Some((request, doc));
+                }
+                Some(Err(error))
+                    if self.document().is_some_and(|current| current.id == doc)
+                        && self.dialog_serial == serial =>
+                {
+                    self.notify(error, Tone::Error);
+                }
+                _ => {}
+            },
+            Message::SetTheme(mode) => {
+                if self.theme_mode == mode {
+                    return Task::none();
+                }
+                self.theme_mode = mode;
+                if mode == ThemeMode::System && !cfg!(test) {
+                    self.system_theme_light =
+                        crate::preferences::system_is_light().or(self.system_theme_light);
+                }
+                self.palette = resolve_palette(
+                    self.theme_mode,
+                    self.system_theme_light,
+                    self.chrome_style,
+                    self.hidden.accent,
+                );
+                if !cfg!(test)
+                    && let Err(error) = crate::preferences::save_theme(mode)
+                {
+                    self.notify(
+                        self.language.save_theme_error(&error.to_string()),
+                        Tone::Error,
+                    );
+                }
+                let border = native_window::shape_window_task(
+                    native_window::window_border_color(self.palette),
+                    native_window::window_canvas_color(self.palette),
+                    self.palette.is_dark,
+                );
+                let query = if mode == ThemeMode::System && !cfg!(test) {
+                    iced::system::theme().map(Message::SystemThemeChanged)
+                } else {
+                    Task::none()
+                };
+                return Task::batch([border, query]);
+            }
+            Message::SystemThemeChanged(mode) => {
+                match mode {
+                    iced::theme::Mode::Light => self.system_theme_light = Some(true),
+                    iced::theme::Mode::Dark => self.system_theme_light = Some(false),
+                    iced::theme::Mode::None => {}
+                }
+                if self.theme_mode == ThemeMode::System {
+                    let next = resolve_palette(
+                        self.theme_mode,
+                        self.system_theme_light,
+                        self.chrome_style,
+                        self.hidden.accent,
+                    );
+                    if next != self.palette {
+                        self.palette = next;
+                        return native_window::shape_window_task(
+                            native_window::window_border_color(self.palette),
+                            native_window::window_canvas_color(self.palette),
+                            self.palette.is_dark,
+                        );
+                    }
+                }
+            }
+            Message::SetLanguage(language) => {
+                if self.language != language {
+                    self.language = language;
+                    if !cfg!(test) {
+                        crate::i18n::set_current(language);
+                        if let Err(error) = crate::preferences::save_language(language) {
+                            self.notify(
+                                self.language.save_language_error(&error.to_string()),
+                                Tone::Error,
+                            );
+                        }
+                    }
+                }
+            }
+            Message::Find => {
+                self.close_more_menu();
+                self.set_view(ViewMode::Reader);
+                return self.open_find();
+            }
+            Message::FindInput(query) => {
+                self.find.query = query;
+                self.search();
+            }
+            Message::FindSubmit => {
+                return self.handle(Message::FindStep(step_match(&self.modifiers)));
+            }
+            Message::FindStep(direction) => self.viewer.step_match(direction),
+            Message::Escape => {
+                if self.presenting() {
+                    return self.stop_presentation();
+                }
+                if self.dialog.is_some() {
+                    return self.handle(Message::DialogClose);
+                }
+                if self.cancel_sidebar_resize() {
+                    return Task::none();
+                }
+                if self.more_open {
+                    self.close_more_menu();
+                    return Task::none();
+                } else if self.find.open {
+                    return self.close_find();
+                } else if self.annotation.is_text_editing() {
+                    if self.annotation.commit_text_edit() {
+                        self.record_annotation_undo();
+                    }
+                    return iced::widget::operation::focus(iced::widget::Id::new("document"));
+                } else if self.annotation.cancel_drag() {
+                    self.annotation_space_held = false;
+                    return Task::none();
+                } else if self.annotation.selected().is_some() {
+                    self.annotation.clear_selection();
+                    return Task::none();
+                } else if self.annotation.mode_open && self.annotation.active_tool != ToolId::Select
+                {
+                    self.annotation
+                        .update(AnnotationMessage::SelectTool(ToolId::Select));
+                    return Task::none();
+                }
+
+                match self.view_mode {
+                    ViewMode::Reader => self.viewer.clear_selection(),
+                    ViewMode::Organizer => self.organizer.clear_selection(),
+                }
+            }
+            Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                return self.key_pressed(key, modifiers);
+            }
+            Message::Key(keyboard::Event::KeyReleased { key, .. }) => {
+                if matches!(key.as_ref(), Key::Named(Named::Space)) {
+                    self.annotation_space_held = false;
+                }
+            }
+            Message::Key(keyboard::Event::ModifiersChanged(modifiers)) => {
+                self.modifiers = modifiers;
+            }
+            Message::FileHovered(path) => {
+                if self.document_busy() || self.opening.is_some() || self.dialog.is_some() {
+                    return Task::none();
+                }
+                self.close_more_menu();
+                self.external_drop.path = Some(path);
+                self.external_drop.hovering = true;
+                return external_position_task(None);
+            }
+            Message::FileHoverLeft => {
+                self.organizer.clamp(self.viewer.page_count());
+                self.sidebar.clamp_pages(&self.order, &self.viewer_order);
+                if !self.external_drop.importing {
+                    self.external_drop = file_drop::State::default();
+                }
+            }
+            Message::ExternalPoll => {
+                if self.external_drop.hovering {
+                    return external_position_task(None);
+                }
+            }
+            Message::ExternalPosition(point) => {
+                if self.external_drop.hovering {
+                    self.update_drop_target(point, true);
+                }
+            }
+            Message::FileDropped(path) => return external_position_task(Some(path)),
+            Message::DropAt { path, point } => {
+                if self.document_busy() || self.dialog.is_some() {
+                    self.notify(
+                        self.language.pick(
+                            "请等待当前操作完成后再拖入文件",
+                            "Please wait for the current operation to finish before dropping files",
+                        ),
+                        Tone::Info,
+                    );
+                    return Task::none();
+                }
+                let in_drop_batch = self
+                    .recent_drop_batch_at
+                    .is_some_and(|at| at.elapsed() <= DROP_BATCH_WINDOW);
+                if self.opening.is_some() {
+                    self.external_drop = file_drop::State::default();
+                    if file_drop::supported(&path) {
+                        self.recent_drop_batch_at = Some(Instant::now());
+                        if !cfg!(test) && crate::instance::try_activate_existing_document(&path) {
+                            return Task::none();
+                        }
+                        self.open_in_background_tab(path);
+                    } else {
+                        self.notify(
+                            self.language.pick(
+                                "不支持此文件格式，请打开 PDF 或常见图片",
+                                "Unsupported format. Open a PDF or supported image",
+                            ),
+                            Tone::Info,
+                        );
+                    }
+                    return Task::none();
+                }
+                if point.is_none() && self.document().is_some() {
+                    self.external_drop = file_drop::State::default();
+                    self.notify(
+                        self.language.pick(
+                            "无法确定放置位置，请重新拖入页面导航栏或页面编排视图",
+                            "Could not determine drop position; drop onto the Pages sidebar or Page Organizer",
+                        ),
+                        Tone::Error,
+                    );
+                    return Task::none();
+                }
+                self.external_drop.path = Some(path.clone());
+                self.update_drop_target(point, false);
+                self.external_drop.hovering = false;
+                if let Some(target) = self.external_drop.target {
+                    if !file_drop::supported(&path) {
+                        self.external_drop = file_drop::State::default();
+                        self.notify(
+                            self.language.pick(
+                                "支持拖入 PDF、PNG、JPG、WebP、BMP、GIF 和 TIFF 文件",
+                                "Supported drop formats: PDF, PNG, JPG, WebP, BMP, GIF, and TIFF",
+                            ),
+                            Tone::Error,
+                        );
+                        return Task::none();
+                    }
+                    let doc = self.document().unwrap().clone();
+                    self.external_drop.importing = true;
+                    let request = self.engine.import_pages(engine::ImportRequest {
+                        edit: engine::EditRequest {
+                            doc: doc.id,
+                            sources: self.edits.current().order.as_sources().to_vec(),
+                            rotations: self.edits.current().rotations().collect(),
+                        },
+                        source: engine::ImportSource::File(path),
+                        slot: target.slot,
+                    });
+                    self.pending_edit = Some(PendingEdit {
+                        request,
+                        doc: doc.id,
+                        imported: true,
+                        previous: self.edits.clone(),
+                        animation: None,
+                        focus: None,
+                        selection: Vec::new(),
+                    });
+                    self.toast = Some(Toast {
+                        text: self
+                            .language
+                            .pick("正在插入页面…", "Inserting pages…")
+                            .into(),
+                        tone: Tone::Info,
+                        expires: None,
+                        progress: None,
+                    });
+                } else {
+                    self.external_drop = file_drop::State::default();
+                    if file_drop::supported(&path) {
+                        self.recent_drop_batch_at = Some(Instant::now());
+                        if in_drop_batch {
+                            if !cfg!(test) && crate::instance::try_activate_existing_document(&path)
+                            {
+                                return Task::none();
+                            }
+                            self.open_in_background_tab(path);
+                            return Task::none();
+                        }
+                        return self.request_open(path);
+                    } else {
+                        self.notify(
+                            self.language.pick(
+                                "不支持此文件格式，请打开 PDF 或常见图片",
+                                "Unsupported format. Open a PDF or supported image",
+                            ),
+                            Tone::Info,
+                        );
+                    }
+                }
+            }
+            Message::ScaleFactor(scale_factor) => {
+                self.set_scale_factor(scale_factor);
+                return self.shape_or_prepare_window_task();
+            }
+            Message::Tick(now) => {
+                if !cfg!(test) {
+                    if crate::instance::take_merge_close_request() {
+                        return self.request_leave(LeaveAction::Close);
+                    }
+                    let pending_opens = crate::instance::take_pending_open_requests();
+                    if !pending_opens.is_empty() {
+                        let mut tasks = Vec::new();
+                        for (idx, path) in pending_opens.into_iter().enumerate() {
+                            if idx == 0 && self.opening.is_none() {
+                                tasks.push(self.open_in_tab(path));
+                            } else {
+                                self.open_in_background_tab(path);
+                            }
+                        }
+                        tasks.push(native_window::activate_foreground_task());
+                        return Task::batch(tasks);
+                    }
+                }
+
+                self.presentation_cursor_tick(now);
+
+                if self
+                    .toast
+                    .as_ref()
+                    .and_then(|toast| toast.expires)
+                    .is_some_and(|expires| now >= expires)
+                {
+                    self.toast = None;
+                }
+
+                if self
+                    .resting_since
+                    .is_some_and(|since| now.duration_since(since) >= SCROLL_TEST_REST)
+                {
+                    trace::memory("at rest");
+                    return iced::exit();
+                }
+
+                match self.screenshot_countdown {
+                    Some(0) => {
+                        self.screenshot_countdown = Some(u8::MAX);
+                        trace::memory("settled");
+                        trace::note(|| self.viewer.cache_report());
+
+                        return window::oldest()
+                            .and_then(window::screenshot)
+                            .map(|shot| Message::Screenshot(Once::new(shot)));
+                    }
+                    Some(u8::MAX) => {}
+                    Some(frames) => self.screenshot_countdown = Some(frames - 1),
+                    None => {}
+                }
+            }
+            Message::Frame(now) => return self.scroll_test_frame(now),
+            Message::DismissToast => self.toast = None,
+            Message::SelectTab(index) => return self.select_tab(index),
+            Message::CloseTab(index) => return self.request_close_tab(index),
+            Message::StepTab(delta) => return self.step_tab(delta),
+            Message::TabHover { index, hovered } => {
+                if hovered {
+                    self.hovered_tab = Some(index);
+                } else if self.hovered_tab == Some(index) {
+                    self.hovered_tab = None;
+                }
+            }
+            Message::TabPress(index) => return self.tab_press(index),
+            Message::TabDragMove(position) => self.tab_drag_move(position),
+            Message::TabDragRelease => return self.tab_drag_release(),
+            Message::MergeAllWindows => return self.merge_all_windows(),
+            Message::Screenshot(shot) => {
+                if let (Some(shot), Some(path)) = (shot.take(), self.options.screenshot.clone()) {
+                    let saved = image::save_buffer(
+                        &path,
+                        &shot.rgba,
+                        shot.size.width,
+                        shot.size.height,
+                        image::ColorType::Rgba8,
+                    );
+
+                    if let Err(error) = saved {
+                        eprintln!("screenshot failed: {error}");
+                    }
+                }
+
+                return iced::exit();
+            }
+        }
+
+        Task::none()
+    }
+
+}

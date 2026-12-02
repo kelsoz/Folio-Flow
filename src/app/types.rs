@@ -1,0 +1,579 @@
+//! Application message enum, CLI options, transient state structs, and edit animations.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use iced::advanced::image as iced_image;
+use iced::keyboard;
+use iced::widget::{canvas, scrollable};
+use iced::window;
+use iced::{Point, Rectangle, Size, Vector};
+
+use crate::annotation::AnnotationMessage;
+use crate::engine::{JobKind, print};
+use crate::i18n::Language;
+use crate::motion::Tween;
+use crate::preferences::{AccentStyle, FontRendering, ThemeMode, WheelBehavior};
+use crate::ui::order::EditHistory;
+use crate::ui::theme;
+use crate::ui::viewer::{Fit, Interaction, PageSnapshot};
+use crate::ui::{dialog, sidebar};
+
+use super::macos_menu;
+
+/// Options taken from the command line.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub file: Option<PathBuf>,
+    /// Additional files passed on the command line, opened as extra tabs after `file`.
+    pub extra_files: Vec<PathBuf>,
+    pub light: bool,
+    /// Development aid: once the first view has rendered, save it as a PNG
+    /// and quit.
+    pub screenshot: Option<PathBuf>,
+    pub page: Option<u32>,
+    pub zoom: Option<f32>,
+    /// `outline`, `pages` or `hidden`.
+    pub sidebar: Option<String>,
+    /// Development aid: start with the whole document selected.
+    pub select_all: bool,
+    /// Show the print dialog as soon as the document has loaded.
+    pub print: bool,
+    /// Development aid: start with the find bar open on this query.
+    pub find: Option<String>,
+    /// Development aid: once the first view has rendered, scroll down for
+    /// this many frames, report how they went to the trace, and quit.
+    pub scroll_test: Option<u32>,
+    /// Device pixels per logical pixel on the display the window is likely
+    /// to open on, when that can be told before there is a window.
+    pub scale_factor: Option<f32>,
+    /// Development aid: start in the thumbnail organizer.
+    pub organizer: bool,
+    /// Development aid: open at a specific logical window size.
+    pub window_size: Option<Size>,
+    /// Development aid: override the platform window chrome layout (`win` / `mac`).
+    pub chrome: Option<theme::ChromeStyle>,
+    /// Development aid: populate sample tabs to preview the multi-tab bar UI.
+    pub demo_tabs: bool,
+    /// Open in a fresh independent window instead of activating an existing instance.
+    pub new_window: bool,
+}
+
+impl Options {
+    /// Interactive file launches reuse an existing window holding the same PDF;
+    /// automated print/benchmark/screenshot CLI modes and explicit `--new-window`
+    /// launches stay isolated.
+    pub fn should_reuse_existing_window(&self) -> bool {
+        self.file.is_some()
+            && !self.new_window
+            && !self.print
+            && self.screenshot.is_none()
+            && self.scroll_test.is_none()
+    }
+}
+
+/// Carries a value that cannot be cloned through a message, which must be.
+pub struct Once<T>(Arc<Mutex<Option<T>>>);
+
+impl<T> Once<T> {
+    pub fn new(value: T) -> Self {
+        Self(Arc::new(Mutex::new(Some(value))))
+    }
+
+    pub fn take(&self) -> Option<T> {
+        self.0.lock().ok()?.take()
+    }
+}
+
+impl<T> Clone for Once<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> std::fmt::Debug for Once<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Once")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UndoEntry {
+    PageEdit,
+    Annotation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewMode {
+    #[default]
+    Reader,
+    Organizer,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum WindowAction {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum LeaveAction {
+    CloseDocument,
+    CloseTab(usize),
+    Close,
+}
+
+pub(crate) struct Opening {
+    pub(super) request: u64,
+    pub(super) path: PathBuf,
+}
+
+pub(super) struct PendingEdit {
+    pub(super) request: u64,
+    pub(super) doc: u64,
+    pub(super) imported: bool,
+    pub(super) previous: EditHistory,
+    pub(super) animation: Option<EditAnimation>,
+    pub(super) focus: Option<u32>,
+    pub(super) selection: Vec<u32>,
+}
+
+pub(super) struct PendingJob {
+    pub(super) request: u64,
+    pub(super) doc: u64,
+    pub(super) kind: JobKind,
+    pub(super) path: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum LeaveChoice {
+    Save,
+    Discard,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolbarControl {
+    Open,
+    Undo,
+    Redo,
+    Sidebar,
+    Reader,
+    DoublePage,
+    Organizer,
+    Zoom,
+    FitWidth,
+    FitPage,
+    Grid,
+    RotateLeft,
+    RotateRight,
+    Extract,
+    Delete,
+    Annotate,
+    Search,
+    Print,
+    Compress,
+    Export,
+    Theme,
+    Minimize,
+    Maximize,
+    Close,
+    NavBack,
+    NavForward,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    /// The engine has events waiting.
+    Engine,
+    /// Another launch asked this window to focus an already-open document.
+    ExternalActivate(crate::instance::ActivationCommand),
+    /// Native macOS application menu bar action.
+    MenuCommand(macos_menu::MenuCommand),
+    Viewer(Interaction),
+    Annotation(AnnotationMessage),
+    SetView(ViewMode),
+    SetReadingLayout(bool),
+    ToggleImmersive,
+    PresentationMouseMoved,
+    OrganizerFrame {
+        size: Size,
+        bounds: Rectangle,
+        animating: bool,
+    },
+    OrganizerScrolled(f32),
+    OrganizerScrolledTo(f32),
+    OrganizerClicked {
+        slot: u32,
+        modifiers: keyboard::Modifiers,
+        double_click: bool,
+    },
+    OrganizerDrag {
+        source: u32,
+        slot: u32,
+        scroll: f32,
+        commit: bool,
+    },
+    SidebarPagesFrame {
+        size: Size,
+        bounds: Rectangle,
+        animating: bool,
+    },
+    SidebarPageClicked {
+        source: u32,
+    },
+    SidebarPageDrag {
+        source: u32,
+        slot: u32,
+        scroll: f32,
+        commit: bool,
+    },
+    SidebarPagesScrolled(f32),
+    SidebarWheel(f32),
+    SidebarStopWheel,
+    SidebarResize(sidebar::Resize),
+    GridSize(f32),
+    DragWindow,
+    WindowSize(Size),
+    WindowAction(WindowAction),
+    WindowMaximized {
+        revision: u64,
+        maximized: bool,
+    },
+    OpenDialog,
+    Open(Option<PathBuf>),
+    ToggleSidebar,
+    ShowTab(sidebar::Tab),
+    ToggleOutline(usize),
+    GoTo(u32),
+    NavigateBack,
+    NavigateForward,
+    SidebarScrolled(scrollable::Viewport),
+    PageInput(String),
+    PageSubmit,
+    ZoomTo(f32),
+    ZoomReset,
+    Fit(Fit),
+    Undo,
+    Redo,
+    Rotate(i8),
+    InsertBlankPage,
+    DeletePages,
+    Extract,
+    ExtractTo {
+        doc: u64,
+        serial: u64,
+        path: Option<PathBuf>,
+        pages: Vec<u32>,
+    },
+    Save,
+    SaveAs,
+    CloseDocument,
+    SaveTo {
+        doc: u64,
+        serial: u64,
+        path: Option<PathBuf>,
+    },
+    Compact,
+    DialogClose,
+    LeaveChoice(LeaveChoice),
+    DialogIgnore,
+    DialogConfirm,
+    DialogFormat(dialog::ExportFormat),
+    DialogScope(dialog::ExportScope),
+    DialogScale(f32),
+    DialogImagePdf(bool),
+    DialogDpi(f32),
+    DialogQuality(u8),
+    DialogDestination {
+        doc: u64,
+        serial: u64,
+        operation: dialog::Operation,
+        pages: Option<Vec<u32>>,
+        path: Option<PathBuf>,
+    },
+    ToggleMore,
+    SetRecentMenu(bool),
+    OpenRecent(PathBuf),
+    ClearRecentFiles,
+    Export,
+    Print,
+    PrintOwner {
+        owner: isize,
+        doc: u64,
+        serial: u64,
+    },
+    PrintTarget {
+        doc: u64,
+        serial: u64,
+        target: Once<Result<Option<print::Target>, String>>,
+    },
+    SetTheme(ThemeMode),
+    SystemThemeChanged(iced::theme::Mode),
+    SetLanguage(Language),
+    ShowSettings,
+    ShowAbout,
+    ShowHiddenOptions,
+    SetChromeStyle(theme::ChromeStyle),
+    SetFontRendering(FontRendering),
+    SetWheelBehavior(WheelBehavior),
+    SetAccentStyle(AccentStyle),
+    ToggleRemember,
+    ToggleOpenInTabs,
+    WindowFocus(bool),
+    OpenExternal(PathBuf),
+    ClearReading,
+    OpenProject(bool),
+    DefaultPdf,
+    DefaultPdfResult(Result<(), String>),
+    Find,
+    FindInput(String),
+    /// Enter in the find field.
+    FindSubmit,
+    FindStep(i8),
+    Escape,
+    Key(keyboard::Event),
+    FileDropped(PathBuf),
+    FileHovered(PathBuf),
+    FileHoverLeft,
+    ExternalPoll,
+    ExternalPosition(Option<Point>),
+    DropAt {
+        path: PathBuf,
+        point: Option<Point>,
+    },
+    ScaleFactor(f32),
+    ToolbarHover {
+        control: ToolbarControl,
+        hovered: bool,
+    },
+    Tick(Instant),
+    Animate(Instant),
+    /// A frame of the scroll test.
+    Frame(Instant),
+    DismissToast,
+    /// UI-agnostic direct tab selection (available for future non-drag tab layouts).
+    #[allow(dead_code)]
+    SelectTab(usize),
+    CloseTab(usize),
+    StepTab(i8),
+    TabHover {
+        index: usize,
+        hovered: bool,
+    },
+    TabPress(usize),
+    TabDragMove(Point),
+    TabDragRelease,
+    MergeAllWindows,
+    Screenshot(Once<window::Screenshot>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Info,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct Toast {
+    pub text: String,
+    pub tone: Tone,
+    /// `None` while the work it reports on is still running.
+    pub expires: Option<Instant>,
+    pub progress: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditKind {
+    Rotate,
+    Delete,
+}
+
+pub(crate) struct PageEditAnimation {
+    pub from_slot: u32,
+    pub to_slot: Option<u32>,
+    pub turns: i8,
+    pub snapshot: PageSnapshot,
+}
+
+pub(crate) struct EditTransform {
+    pub center: Point,
+    pub angle: f32,
+    pub scale: f32,
+    pub opacity: f32,
+}
+
+pub(crate) struct EditAnimation {
+    pub kind: EditKind,
+    pub pages: Vec<PageEditAnimation>,
+    pub sidebar_offset: f32,
+    pub sidebar_tops: Vec<f32>,
+    pub(super) reader_rects: Vec<Rectangle>,
+    pub(super) old_page_count: u32,
+    pub(super) progress: Tween,
+}
+
+impl EditAnimation {
+    pub(super) fn new(
+        kind: EditKind,
+        pages: Vec<PageEditAnimation>,
+        old_page_count: u32,
+        sidebar_offset: f32,
+        sidebar_tops: Vec<f32>,
+        reader_rects: Vec<Rectangle>,
+    ) -> Self {
+        Self {
+            kind,
+            pages,
+            sidebar_offset,
+            sidebar_tops,
+            reader_rects,
+            old_page_count,
+            progress: Tween::new(0.0),
+        }
+    }
+
+    pub(super) fn restart(&mut self) {
+        let duration = match self.kind {
+            EditKind::Rotate => crate::motion::duration::EDIT_ROTATE,
+            EditKind::Delete => crate::motion::duration::EDIT_DELETE,
+        };
+        self.progress.start(1.0, duration);
+    }
+
+    pub(super) fn advance(&mut self, now: Instant) {
+        self.progress.advance(now);
+    }
+
+    pub(super) fn is_active(&self, now: Instant) -> bool {
+        self.progress.value < self.progress.to || self.progress.is_active(now)
+    }
+
+    pub(crate) fn rotation(&self, slot: u32) -> Option<&PageEditAnimation> {
+        (self.kind == EditKind::Rotate)
+            .then(|| self.pages.iter().find(|page| page.to_slot == Some(slot)))
+            .flatten()
+    }
+
+    pub(crate) fn previous_slot(&self, slot: u32) -> Option<u32> {
+        if self.kind != EditKind::Delete {
+            return None;
+        }
+
+        let mut previous = slot;
+        for page in &self.pages {
+            if page.from_slot <= previous {
+                previous += 1;
+            }
+        }
+        (previous < self.old_page_count).then_some(previous)
+    }
+
+    pub(crate) fn reader_rect(&self, slot: u32, target: Rectangle) -> Rectangle {
+        let previous = match self.kind {
+            EditKind::Rotate => slot,
+            EditKind::Delete => self.previous_slot(slot).unwrap_or(slot),
+        };
+        let Some(old) = self.reader_rects.get(previous as usize) else {
+            return target;
+        };
+        let progress = self.progress.value;
+
+        Rectangle {
+            x: old.x + (target.x - old.x) * progress,
+            y: old.y + (target.y - old.y) * progress,
+            width: old.width + (target.width - old.width) * progress,
+            height: old.height + (target.height - old.height) * progress,
+        }
+    }
+
+    pub(crate) fn transform(&self, page: &PageEditAnimation, target: Rectangle) -> EditTransform {
+        self.transform_from(page, page.snapshot.rect, target)
+    }
+
+    pub(super) fn transform_from(
+        &self,
+        page: &PageEditAnimation,
+        old: Rectangle,
+        target: Rectangle,
+    ) -> EditTransform {
+        let progress = self.progress.value;
+        let center = Point::new(
+            old.center_x() + (target.center_x() - old.center_x()) * progress,
+            old.center_y() + (target.center_y() - old.center_y()) * progress,
+        );
+
+        let (angle, scale, opacity) = match self.kind {
+            EditKind::Rotate => {
+                let angle = page.turns as f32 * std::f32::consts::FRAC_PI_2 * progress;
+                let sin = angle.sin().abs();
+                let cos = angle.cos().abs();
+                let width = old.width * cos + old.height * sin;
+                let height = old.width * sin + old.height * cos;
+                let fit = (target.width / width.max(0.001)).min(target.height / height.max(0.001));
+                (
+                    angle,
+                    1.0 + (fit - 1.0) * progress,
+                    1.0 - 0.06 * (progress * std::f32::consts::PI).sin(),
+                )
+            }
+            EditKind::Delete => (0.0, 1.0 - 0.08 * progress, 1.0 - progress),
+        };
+
+        EditTransform {
+            center,
+            angle,
+            scale,
+            opacity,
+        }
+    }
+
+    pub(crate) fn draw_thumbnail(
+        &self,
+        frame: &mut canvas::Frame,
+        page: &PageEditAnimation,
+        old: Rectangle,
+        target: Rectangle,
+    ) {
+        let Some(handle) = &page.snapshot.thumbnail else {
+            return;
+        };
+        let transform = self.transform_from(page, old, target);
+
+        frame.with_save(|frame| {
+            frame.translate(Vector::new(transform.center.x, transform.center.y));
+            frame.rotate(iced::Radians(transform.angle));
+            frame.scale(transform.scale);
+            frame.translate(Vector::new(-old.center_x(), -old.center_y()));
+            frame.draw_image(
+                old,
+                iced_image::Image::new(handle.clone()).opacity(transform.opacity),
+            );
+        });
+    }
+}
+
+impl PageEditAnimation {
+    pub(crate) fn has_image(&self) -> bool {
+        !self.snapshot.tiles.is_empty() || self.snapshot.thumbnail.is_some()
+    }
+}
+
+/// The find bar.
+#[derive(Debug, Default)]
+pub struct Find {
+    pub open: bool,
+    pub query: String,
+    /// Identifies the latest search, so results of earlier ones are dropped.
+    pub(super) id: u64,
+    pub searching: bool,
+    /// The search stopped at the engine's limit: there are more matches.
+    pub capped: bool,
+}
+
+impl Find {
+    /// Identifies the find field for focus operations.
+    pub const FIELD: &'static str = "find";
+}
+

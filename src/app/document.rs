@@ -334,6 +334,7 @@ impl App {
                     self.leave_action = Some(LeaveAction::Close);
                     return switch_task;
                 }
+                self.flush_window_preferences();
                 self.save_reading();
                 crate::instance::unregister_current_window();
                 window::oldest()

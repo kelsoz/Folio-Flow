@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use iced::widget::{button, container, mouse_area, row, scrollable, slider, space, text, tooltip};
+use iced::widget::{button, container, mouse_area, row, slider, space, text, tooltip};
 use iced::{Center, Color, Element, Fill, Length};
 
 use crate::annotation::AnnotationMessage;
@@ -17,10 +17,6 @@ use super::{
     CAPSULE_PADDING_X, CenterLevel, DIVIDER_WIDTH, SLIDER_LABEL_WIDTH, SLIDER_WIDTH, TOOL_GAP,
     TOOL_SIZE, WINDOW_WIDTH,
 };
-
-pub(super) fn capsule_scroller(palette: Palette, status: scrollable::Status) -> scrollable::Style {
-    theme::hidden_scroller(palette, status)
-}
 
 /// Fixed leading width inside the Windows left capsule: outer padding (20) +
 /// Open folder button (30) + gap (2) + divider (1) + gap (2).
@@ -139,14 +135,6 @@ pub(super) fn file_capsule_for(
     }
 
     content.into()
-}
-
-pub(super) fn read_tools(
-    app: &App,
-    include_open: bool,
-    include_sidebar: bool,
-) -> Element<'_, Message> {
-    read_tools_at(app, include_open, include_sidebar, CenterLevel::Full)
 }
 
 pub(super) fn read_tools_at(
@@ -755,7 +743,7 @@ pub(super) fn labeled_slider<'a>(
         )
         .gap(8)
         .delay(Duration::from_millis(450)),
-        slider,
+        block_window_drag(slider),
     ]
     .spacing(4)
     .align_y(Center)

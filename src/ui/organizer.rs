@@ -418,7 +418,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .external_drop
         .slot(file_drop::Zone::Organizer)
         .or(clone_slot);
-    crate::ui::tactile::redraw_pump(
+    let base = crate::ui::tactile::redraw_pump(
         canvas::Canvas::new(Canvas {
             viewer: &app.viewer,
             state: &app.organizer,
@@ -437,7 +437,75 @@ pub fn view(app: &App) -> Element<'_, Message> {
         })
         .width(Fill)
         .height(Fill),
-    )
+    );
+
+    crate::ui::with_overlay_layer(base, move |renderer, bounds| {
+        if !app.annotation.visible || !app.annotation.has_any_annotations() {
+            return;
+        }
+        let Some(doc) = app.viewer.document() else {
+            return;
+        };
+        let page_count = app.viewer.page_count();
+        if page_count == 0 {
+            return;
+        }
+        let geometry = app.organizer.geometry();
+        let viewport_local = Rectangle::with_size(bounds.size());
+        let edits = app.edits.current();
+
+        for visible_slot in geometry.visible_range(page_count + u32::from(external_slot.is_some()))
+        {
+            let visible_slot = visible_slot as u32;
+            if external_slot == Some(visible_slot) {
+                continue;
+            }
+            let slot =
+                visible_slot - u32::from(external_slot.is_some_and(|target| visible_slot > target));
+            let source = app.order.source_at(slot);
+            let rotating = app
+                .edit_animation
+                .as_ref()
+                .and_then(|animation| animation.rotation(slot))
+                .filter(|page| page.snapshot.thumbnail.is_some());
+            if rotating.is_some() {
+                continue;
+            }
+            if app
+                .annotation
+                .page_annotations(source)
+                .is_none_or(|list| list.is_empty())
+            {
+                continue;
+            }
+            let max_picture = geometry.thumbnail_rect(visible_slot);
+            let document_slot = app.viewer_order.slot_of(source).unwrap_or(slot);
+            let page_size = doc.pages[document_slot as usize];
+            let fitted = fit_page(page_size, max_picture.width, max_picture.height);
+            let picture = Rectangle {
+                x: (max_picture.x + (max_picture.width - fitted.0) / 2.0).round(),
+                y: (max_picture.y - app.organizer.offset + (max_picture.height - fitted.1) / 2.0)
+                    .round(),
+                width: fitted.0.round(),
+                height: fitted.1.round(),
+            };
+            if picture.intersection(&viewport_local).is_none() {
+                continue;
+            }
+            let mut ann_frame = canvas::Frame::new(renderer, bounds.size());
+            if crate::annotation::render::draw_thumbnail_annotations(
+                &mut ann_frame,
+                &app.annotation,
+                source,
+                picture,
+                edits.rotation_of(source),
+                Size::new(page_size.width, page_size.height),
+            ) {
+                use iced::advanced::graphics::geometry::Renderer as _;
+                renderer.draw_geometry(ann_frame.into_geometry());
+            }
+        }
+    })
 }
 
 struct Canvas<'a> {

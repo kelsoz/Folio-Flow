@@ -18,7 +18,7 @@ use crate::ui::theme::{self, ChromeStyle, Palette};
 
 use controls::{
     WIN_LEFT_LEADING, WIN_LEFT_UNDO_REDO, action_capsule_limited, action_capsule_width,
-    action_tools, capsule_scroller, file_capsule_for, read_tools, read_tools_at,
+    action_tools, file_capsule_for, read_tools_at,
 };
 use drag::{block_window_drag, drag_area};
 
@@ -58,6 +58,7 @@ fn compact_read_width(width: f32) -> f32 {
     (width - theme::edge(width) * 2.0 - WINDOW_WIDTH - COMPACT_GAP).clamp(1.0, READ_WIDTH)
 }
 
+#[cfg(test)]
 fn read_tools_content_width(app: &App, include_open: bool, include_sidebar: bool) -> f32 {
     read_tools_width_at(app, include_open, include_sidebar, CenterLevel::Full)
 }

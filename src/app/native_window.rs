@@ -483,12 +483,44 @@ mod macos {
         }
     }
 
-    pub fn set_movable(window: &dyn window::Window, movable: bool) {
+    pub fn set_movable(window: &dyn window::Window, _movable: bool) {
+        // Keep blind native titlebar dragging disabled; explicit blank-chrome
+        // dragging is handled by `drag_window()` via `WindowDragArea`.
         let Some(ns_window) = (unsafe { ns_window_from(window) }) else {
             return;
         };
         unsafe {
-            let _: () = msg_send![ns_window, setMovable: Bool::new(movable)];
+            let _: () = msg_send![ns_window, setMovable: Bool::NO];
+        }
+    }
+
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn drag_window(window: &dyn window::Window) {
+        let Some(ns_window) = (unsafe { ns_window_from(window) }) else {
+            return;
+        };
+        let Some(ns_app) = (unsafe { shared_ns_app() }) else {
+            return;
+        };
+        unsafe {
+            let event: *mut AnyObject = msg_send![ns_app, currentEvent];
+            if event.is_null() {
+                return;
+            }
+            let _: () = msg_send![ns_window, setMovable: Bool::YES];
+            let _: () = msg_send![ns_window, performWindowDragWithEvent: event];
+            let _: () = msg_send![ns_window, setMovable: Bool::NO];
+        }
+    }
+
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn maximize_if_needed(window: &dyn window::Window) {
+        let Some(ns_window) = (unsafe { ns_window_from(window) }) else {
+            return;
+        };
+        let zoomed: Bool = unsafe { msg_send![ns_window, isZoomed] };
+        if !zoomed.as_bool() {
+            toggle_zoom_programmatic(window);
         }
     }
 
@@ -549,6 +581,10 @@ mod macos {
             let _: () = msg_send![ns_window, setToolbarStyle: NS_WINDOW_TOOLBAR_STYLE_UNIFIED];
             let _: () = msg_send![ns_window, setTitlebarAppearsTransparent: Bool::YES];
             let _: () = msg_send![ns_window, setTitleVisibility: NS_WINDOW_TITLE_HIDDEN];
+            // Disable AppKit's blind native titlebar drag over the 52pt unified toolbar
+            // band so dragging Iced controls (e.g. zoom/grid sliders) never drags the
+            // window. Blank-space dragging is routed explicitly via `drag_window()`.
+            let _: () = msg_send![ns_window, setMovable: Bool::NO];
         }
     }
 
@@ -1012,10 +1048,18 @@ pub(crate) enum CustomCursor {
     TypeWidget = 9,
     /// Pointing hand + `+` badge (Alt-dragging/cloning a page thumbnail).
     PointerCopy = 10,
+    /// Figma-style curved double-arrow rotate cursor for the top-left corner.
+    RotateTopLeft = 11,
+    /// Figma-style curved double-arrow rotate cursor for the top-right corner.
+    RotateTopRight = 12,
+    /// Figma-style curved double-arrow rotate cursor for the bottom-right corner.
+    RotateBottomRight = 13,
+    /// Figma-style curved double-arrow rotate cursor for the bottom-left corner.
+    RotateBottomLeft = 14,
 }
 
 impl CustomCursor {
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "macos", not(test))))]
     fn from_u8(value: u8) -> Self {
         match value {
             1 => Self::Grabbing,
@@ -1028,12 +1072,27 @@ impl CustomCursor {
             8 => Self::SelectionCopy,
             9 => Self::TypeWidget,
             10 => Self::PointerCopy,
+            11 => Self::RotateTopLeft,
+            12 => Self::RotateTopRight,
+            13 => Self::RotateBottomRight,
+            14 => Self::RotateBottomLeft,
             _ => Self::None,
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn is_rotate(self) -> bool {
+        matches!(
+            self,
+            Self::RotateTopLeft
+                | Self::RotateTopRight
+                | Self::RotateBottomRight
+                | Self::RotateBottomLeft
+        )
+    }
+
     /// SVG markup and hotspot in 32×32 viewBox coordinates.
-    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
     fn spec(self) -> Option<(&'static [u8], (f32, f32))> {
         match self {
             Self::None => None,
@@ -1047,6 +1106,10 @@ impl CustomCursor {
             Self::SelectionCopy => Some((SELECTION_COPY_SVG, (5.0, 3.0))),
             Self::TypeWidget => Some((TYPE_WIDGET_SVG, (5.0, 3.0))),
             Self::PointerCopy => Some((POINTER_COPY_SVG, (11.5, 4.0))),
+            Self::RotateTopLeft => Some((ROTATE_TL_SVG, (16.0, 16.0))),
+            Self::RotateTopRight => Some((ROTATE_TR_SVG, (16.0, 16.0))),
+            Self::RotateBottomRight => Some((ROTATE_BR_SVG, (16.0, 16.0))),
+            Self::RotateBottomLeft => Some((ROTATE_BL_SVG, (16.0, 16.0))),
         }
     }
 }
@@ -1182,6 +1245,140 @@ const POINTER_COPY_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" vie
   <path d="M24.2 20.6 V28.0 M20.5 24.3 H27.9" fill="none" stroke="#111111" stroke-width="1.85" stroke-linecap="round"/>
 </svg>"##;
 
+/// Figma-style curved double-headed rotate cursor (top-left quadrant).
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+const ROTATE_TL_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <g>
+    <path d="M9.5 19.8 A10.8 10.8 0 0 1 19.8 9.5" fill="none" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round"/>
+    <path d="M6.4 18.8 L9.5 24.4 L12.6 18.8 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2.0" stroke-linejoin="round"/>
+    <path d="M18.8 6.4 L24.4 9.5 L18.8 12.6 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2.0" stroke-linejoin="round"/>
+    <path d="M9.5 19.8 A10.8 10.8 0 0 1 19.8 9.5" fill="none" stroke="#111111" stroke-width="2.0" stroke-linecap="round"/>
+    <path d="M6.6 19.0 L9.5 24.2 L12.4 19.0 Z" fill="#111111"/>
+    <path d="M19.0 6.6 L24.2 9.5 L19.0 12.4 Z" fill="#111111"/>
+  </g>
+</svg>"##;
+
+/// Figma-style curved double-headed rotate cursor (top-right quadrant).
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+const ROTATE_TR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <g transform="rotate(90 16 16)">
+    <path d="M9.5 19.8 A10.8 10.8 0 0 1 19.8 9.5" fill="none" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round"/>
+    <path d="M6.4 18.8 L9.5 24.4 L12.6 18.8 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2.0" stroke-linejoin="round"/>
+    <path d="M18.8 6.4 L24.4 9.5 L18.8 12.6 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2.0" stroke-linejoin="round"/>
+    <path d="M9.5 19.8 A10.8 10.8 0 0 1 19.8 9.5" fill="none" stroke="#111111" stroke-width="2.0" stroke-linecap="round"/>
+    <path d="M6.6 19.0 L9.5 24.2 L12.4 19.0 Z" fill="#111111"/>
+    <path d="M19.0 6.6 L24.2 9.5 L19.0 12.4 Z" fill="#111111"/>
+  </g>
+</svg>"##;
+
+/// Figma-style curved double-headed rotate cursor (bottom-right quadrant).
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+const ROTATE_BR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <g transform="rotate(180 16 16)">
+    <path d="M9.5 19.8 A10.8 10.8 0 0 1 19.8 9.5" fill="none" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round"/>
+    <path d="M6.4 18.8 L9.5 24.4 L12.6 18.8 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2.0" stroke-linejoin="round"/>
+    <path d="M18.8 6.4 L24.4 9.5 L18.8 12.6 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2.0" stroke-linejoin="round"/>
+    <path d="M9.5 19.8 A10.8 10.8 0 0 1 19.8 9.5" fill="none" stroke="#111111" stroke-width="2.0" stroke-linecap="round"/>
+    <path d="M6.6 19.0 L9.5 24.2 L12.4 19.0 Z" fill="#111111"/>
+    <path d="M19.0 6.6 L24.2 9.5 L19.0 12.4 Z" fill="#111111"/>
+  </g>
+</svg>"##;
+
+/// Figma-style curved double-headed rotate cursor (bottom-left quadrant).
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+const ROTATE_BL_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <g transform="rotate(270 16 16)">
+    <path d="M9.5 19.8 A10.8 10.8 0 0 1 19.8 9.5" fill="none" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round"/>
+    <path d="M6.4 18.8 L9.5 24.4 L12.6 18.8 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2.0" stroke-linejoin="round"/>
+    <path d="M18.8 6.4 L24.4 9.5 L18.8 12.6 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2.0" stroke-linejoin="round"/>
+    <path d="M9.5 19.8 A10.8 10.8 0 0 1 19.8 9.5" fill="none" stroke="#111111" stroke-width="2.0" stroke-linecap="round"/>
+    <path d="M6.6 19.0 L9.5 24.2 L12.4 19.0 Z" fill="#111111"/>
+    <path d="M19.0 6.6 L24.2 9.5 L19.0 12.4 Z" fill="#111111"/>
+  </g>
+</svg>"##;
+
+#[cfg(target_os = "macos")]
+static MACOS_PENDING_CURSOR: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[cfg(all(target_os = "macos", not(test)))]
+static MACOS_ACTIVE_CURSOR: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[cfg(all(target_os = "macos", not(test)))]
+static MACOS_CURSORS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u8, usize>>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(all(target_os = "macos", not(test)))]
+fn macos_cursor_for(cursor: CustomCursor) -> Option<*mut objc2::runtime::AnyObject> {
+    use std::ffi::c_void;
+
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+
+    use self::macos::{CGPoint, CGSize};
+
+    let mut cache = MACOS_CURSORS.lock().ok()?;
+    let key = cursor as u8;
+    if let Some(&ptr) = cache.get(&key) {
+        return Some(ptr as *mut AnyObject);
+    }
+
+    let (_, (hx, hy)) = cursor.spec()?;
+    let pixmap = rasterize_custom_cursor(cursor, 64)?;
+    let png = pixmap.encode_png().ok()?;
+
+    let nsdata_cls = AnyClass::get(c"NSData")?;
+    let nsimage_cls = AnyClass::get(c"NSImage")?;
+    let nscursor_cls = AnyClass::get(c"NSCursor")?;
+
+    unsafe {
+        let data: *mut AnyObject = msg_send![
+            nsdata_cls,
+            dataWithBytes: png.as_ptr().cast::<c_void>(),
+            length: png.len()
+        ];
+        if data.is_null() {
+            return None;
+        }
+        let img_alloc: *mut AnyObject = msg_send![nsimage_cls, alloc];
+        let img: *mut AnyObject = msg_send![img_alloc, initWithData: data];
+        if img.is_null() {
+            return None;
+        }
+        let pt_size = CGSize {
+            width: 24.0,
+            height: 24.0,
+        };
+        let _: () = msg_send![img, setSize: pt_size];
+        let hotspot = CGPoint {
+            x: f64::from(hx) * (24.0 / 32.0),
+            y: f64::from(hy) * (24.0 / 32.0),
+        };
+        let cur_alloc: *mut AnyObject = msg_send![nscursor_cls, alloc];
+        let cur: *mut AnyObject = msg_send![cur_alloc, initWithImage: img, hotSpot: hotspot];
+        let _: () = msg_send![img, release];
+        if cur.is_null() {
+            return None;
+        }
+        cache.insert(key, cur as usize);
+        Some(cur)
+    }
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+unsafe extern "C" fn macos_apply_active_cursor(_ctx: *mut std::ffi::c_void) {
+    use std::sync::atomic::Ordering;
+
+    use objc2::msg_send;
+
+    let raw = MACOS_ACTIVE_CURSOR.load(Ordering::Acquire);
+    let cursor = CustomCursor::from_u8(raw);
+    if cursor.is_rotate()
+        && let Some(cur) = macos_cursor_for(cursor)
+    {
+        unsafe {
+            let _: () = msg_send![cur, set];
+        }
+    }
+}
+
 #[cfg(windows)]
 static CUSTOM_CURSORS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<(CustomCursor, u32), isize>>,
@@ -1201,18 +1398,27 @@ pub(crate) fn begin_cursor_pass() {
         CustomCursor::None as u8,
         std::sync::atomic::Ordering::Relaxed,
     );
+    #[cfg(target_os = "macos")]
+    MACOS_PENDING_CURSOR.store(
+        CustomCursor::None as u8,
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 /// Records the desired custom tool cursor during `Viewer::mouse_interaction`.
 pub(crate) fn request_tool_cursor(cursor: CustomCursor) {
     #[cfg(windows)]
     PENDING_TOOL_CURSOR.store(cursor as u8, std::sync::atomic::Ordering::Relaxed);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    if cursor.is_rotate() {
+        MACOS_PENDING_CURSOR.store(cursor as u8, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = cursor;
 }
 
 /// Commits the resolved tool cursor after `mouse_interaction` traversal and posts
-/// a non-blocking Win32 cursor sync message whenever the custom cursor changed.
+/// a non-blocking cursor sync message whenever the custom cursor changed.
 pub(crate) fn end_cursor_pass() {
     #[cfg(all(windows, not(test)))]
     {
@@ -1235,6 +1441,45 @@ pub(crate) fn end_cursor_pass() {
             }
         }
     }
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        use std::ffi::c_void;
+        use std::sync::atomic::Ordering;
+
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject};
+
+        unsafe extern "C" {
+            static _dispatch_main_q: c_void;
+            fn dispatch_async_f(
+                queue: *const c_void,
+                context: *mut c_void,
+                work: unsafe extern "C" fn(*mut c_void),
+            );
+        }
+
+        let next_raw = MACOS_PENDING_CURSOR.load(Ordering::Relaxed);
+        let prev_raw = MACOS_ACTIVE_CURSOR.swap(next_raw, Ordering::AcqRel);
+        let next = CustomCursor::from_u8(next_raw);
+        if next.is_rotate() {
+            unsafe {
+                dispatch_async_f(
+                    std::ptr::addr_of!(_dispatch_main_q),
+                    std::ptr::null_mut(),
+                    macos_apply_active_cursor,
+                );
+            }
+        } else if prev_raw != 0
+            && let Some(cls) = AnyClass::get(c"NSCursor")
+        {
+            unsafe {
+                let arrow: *mut AnyObject = msg_send![cls, arrowCursor];
+                if !arrow.is_null() {
+                    let _: () = msg_send![arrow, set];
+                }
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -1245,6 +1490,37 @@ fn active_custom_cursor() -> CustomCursor {
         CustomCursor::Grabbing
     } else {
         CustomCursor::from_u8(TOOL_CURSOR_ACTIVE.load(Ordering::Acquire))
+    }
+}
+
+pub(super) fn maximize_on_boot_task() -> Task<Message> {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        window::oldest()
+            .and_then(|id| window::run(id, macos::maximize_if_needed))
+            .discard()
+    }
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    {
+        if cfg!(test) {
+            return Task::none();
+        }
+        window::oldest()
+            .and_then(|id| window::maximize::<Message>(id, true))
+            .discard()
+    }
+}
+
+pub(super) fn drag_window_task() -> Task<Message> {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        window::oldest()
+            .and_then(|id| window::run(id, macos::drag_window))
+            .discard()
+    }
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    {
+        window::oldest().and_then(window::drag::<Message>).discard()
     }
 }
 
@@ -1443,9 +1719,49 @@ unsafe extern "system" fn frame_subclass(
     use windows::Win32::UI::Shell::DefSubclassProc;
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongW, GetWindowRect, HTCLIENT, IsZoomed,
-        NCCALCSIZE_PARAMS, SetCursor, WM_COPYDATA, WM_ERASEBKGND, WM_KILLFOCUS, WM_NCCALCSIZE,
-        WM_NCDESTROY, WM_NCHITTEST, WM_SETCURSOR, WindowFromPoint,
+        NCCALCSIZE_PARAMS, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetWindowPos, WM_COPYDATA,
+        WM_DPICHANGED, WM_ERASEBKGND, WM_KILLFOCUS, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
+        WM_SETCURSOR, WindowFromPoint,
     };
+
+    if message == WM_DPICHANGED {
+        let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+        // Guard against `winit` scaling a window larger than the target monitor's
+        // work area when dragged across monitors with different resolutions/DPIs.
+        unsafe {
+            if !IsZoomed(hwnd).as_bool() {
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect).is_ok()
+                    && let Some(work) = work_area_for(&rect)
+                {
+                    let w = rect.right - rect.left;
+                    let h = rect.bottom - rect.top;
+                    let max_w = (work.right - work.left).max(560);
+                    let max_h = (work.bottom - work.top).max(380);
+                    if w > max_w || h > max_h {
+                        let clamped_w = w.min(max_w);
+                        let clamped_h = h.min(max_h);
+                        let x = rect
+                            .left
+                            .clamp(work.left, (work.right - clamped_w).max(work.left));
+                        let y = rect
+                            .top
+                            .clamp(work.top, (work.bottom - clamped_h).max(work.top));
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            x,
+                            y,
+                            clamped_w,
+                            clamped_h,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            }
+        }
+        return result;
+    }
 
     if message == WM_ERASEBKGND {
         let hdc = HDC(wparam.0 as *mut c_void);
@@ -1692,6 +2008,29 @@ pub(super) fn frame_hit_test(
         HTBOTTOM
     } else {
         HTCLIENT
+    }
+}
+
+#[cfg(windows)]
+fn work_area_for(
+    rect: &windows::Win32::Foundation::RECT,
+) -> Option<windows::Win32::Foundation::RECT> {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+    };
+
+    unsafe {
+        let monitor = MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_invalid() {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        GetMonitorInfoW(monitor, &mut info)
+            .as_bool()
+            .then_some(info.rcWork)
     }
 }
 

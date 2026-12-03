@@ -494,8 +494,8 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                             }),
                         space().width(Fill),
                         secondary(
-                            lang.pick("检查更新 ↗", "Check for Updates ↗"),
-                            Message::OpenProject(true),
+                            lang.pick("检查更新", "Check for Updates"),
+                            Message::CheckUpdates,
                         )
                     ]
                     .align_y(Center),
@@ -1332,7 +1332,7 @@ fn shell<'a>(
             ..container::Style::default()
         }
     }))
-    .on_press(Message::DialogClose)
+    .on_press(Message::DialogIgnore)
     .on_scroll(|_| Message::DialogIgnore);
     stack![
         opaque(backdrop),
@@ -1414,16 +1414,16 @@ mod tests {
                     }
                     ui.click(match (app.language, variant) {
                         (Language::Zh, 6) => "完成",
-                        (Language::Zh, 7) => "检查更新 ↗",
+                        (Language::Zh, 7) => "检查更新",
                         (Language::Zh, _) => "取消",
                         (Language::En, 6) => "Done",
-                        (Language::En, 7) => "Check for Updates ↗",
+                        (Language::En, 7) => "Check for Updates",
                         (Language::En, _) => "Cancel",
                     })
                     .unwrap();
                     let messages: Vec<_> = ui.into_messages().collect();
                     assert!(messages.iter().any(|message| if variant == 7 {
-                        matches!(message, Message::OpenProject(true))
+                        matches!(message, Message::CheckUpdates)
                     } else {
                         matches!(message, Message::DialogClose)
                     }));
@@ -1482,13 +1482,13 @@ mod tests {
                 }
                 ui.click(match variant {
                     6 => "Done",
-                    7 => "Check for Updates ↗",
+                    7 => "Check for Updates",
                     _ => "Cancel",
                 })
                 .unwrap();
                 let messages: Vec<_> = ui.into_messages().collect();
                 assert!(messages.iter().any(|message| if variant == 7 {
-                    matches!(message, Message::OpenProject(true))
+                    matches!(message, Message::CheckUpdates)
                 } else {
                     matches!(message, Message::DialogClose)
                 }));

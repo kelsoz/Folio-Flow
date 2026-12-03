@@ -807,3 +807,272 @@ fn double_click_active_tool_toggles_properties_across_tools_and_resets_on_exit()
     assert!(!state.properties_collapsed);
     assert!(state.should_show_properties());
 }
+
+#[test]
+fn scale_tool_scales_stroke_corner_radius_font_size_and_arrow_with_undo() {
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+    let tf = PageTransform::new(page_rect(), 0);
+    let page_pts = Size::new(612.0, 792.0);
+
+    // 1. Draw a rounded Rect (stroke_width = 4.0, corner_radius = 10.0) from (100,100) to (200,200).
+    state.update(AnnotationMessage::SelectTool(ToolId::Rect));
+    state.update(AnnotationMessage::SetStrokeWidth(4.0));
+    state.update(AnnotationMessage::SetCornerRadius(10.0));
+    assert!(state.pointer_down(hit_at(100.0, 100.0), false).consumed);
+    let h_br = hit_at(200.0, 200.0);
+    state.pointer_drag(h_br.point_vis, h_br.transform, PointerMods::default());
+    assert!(state.pointer_up().recorded_edit);
+
+    // Select it with Scale tool and drag BottomRight handle to (300, 300) -> 2x scale.
+    state.update(AnnotationMessage::SelectTool(ToolId::Scale));
+    assert!(state.pointer_down(hit_at(100.0, 100.0), false).consumed);
+    let _ = state.pointer_up();
+    assert!(state.selected().is_some());
+
+    assert!(state.pointer_down(hit_at(200.0, 200.0), false).consumed);
+    let h_2x = hit_at(300.0, 300.0);
+    state.pointer_drag(h_2x.point_vis, h_2x.transform, PointerMods::default());
+    assert!(state.pointer_up().recorded_edit);
+    let scaled_rect = state.selected_annotation().unwrap().clone();
+    assert!(
+        (scaled_rect.style.stroke_width - 8.0).abs() < 0.05,
+        "expected stroke_width ~8.0, got {}",
+        scaled_rect.style.stroke_width
+    );
+    assert!(
+        (scaled_rect.style.corner_radius - 20.0).abs() < 0.1,
+        "expected corner_radius ~20.0, got {}",
+        scaled_rect.style.corner_radius
+    );
+
+    // Undo restores original stroke_width and corner_radius.
+    assert!(state.undo());
+    let restored_rect = state.selected_annotation().unwrap().clone();
+    assert!((restored_rect.style.stroke_width - 4.0).abs() < 0.05);
+    assert!((restored_rect.style.corner_radius - 10.0).abs() < 0.1);
+
+    // 2. Create Point Text ("Hello", font_size = 18.0); Scale tool exposes 8 handles and scales font_size.
+    state.update(AnnotationMessage::SelectTool(ToolId::Text));
+    assert!(state.pointer_down(hit_at(100.0, 350.0), false).consumed);
+    let _ = state.pointer_up();
+    state.update(AnnotationMessage::TextEditAction(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('H')),
+    ));
+    state.update(AnnotationMessage::TextEditAction(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('i')),
+    ));
+    assert!(
+        state
+            .update(AnnotationMessage::TextEditSubmit)
+            .recorded_edit
+    );
+
+    let text_ann = state.page_annotations(0).unwrap()[1].clone();
+    let orig_font = text_ann.style.font_size;
+    let text_bounds = text_ann.visual_bounds(tf, page_pts);
+    let text_center = tf.vis_to_screen(text_bounds.center());
+    let text_br = tf.vis_to_screen(VisPoint::new(text_bounds.x1, text_bounds.y1));
+    let text_tl = tf.vis_to_screen(VisPoint::new(text_bounds.x0, text_bounds.y0));
+
+    state.update(AnnotationMessage::SelectTool(ToolId::Scale));
+    assert!(
+        state
+            .pointer_down(hit_at(text_center.x, text_center.y), false)
+            .consumed
+    );
+    let _ = state.pointer_up();
+    assert_eq!(state.selected(), Some((0, text_ann.id)));
+
+    // Drag BottomRight handle to 2x size -> font_size doubles while remaining TextKind::Point.
+    let target_2x = Point::new(
+        text_tl.x + (text_br.x - text_tl.x) * 2.0,
+        text_tl.y + (text_br.y - text_tl.y) * 2.0,
+    );
+    assert!(
+        state
+            .pointer_down(hit_at(text_br.x, text_br.y), false)
+            .consumed
+    );
+    let h_text_2x = hit_at(target_2x.x, target_2x.y);
+    state.pointer_drag(
+        h_text_2x.point_vis,
+        h_text_2x.transform,
+        PointerMods::default(),
+    );
+    assert!(state.pointer_up().recorded_edit);
+    let scaled_text = state.selected_annotation().unwrap().clone();
+    assert!(matches!(
+        scaled_text.shape,
+        Shape::Text {
+            kind: TextKind::Point,
+            ..
+        }
+    ));
+    assert!(
+        (scaled_text.style.font_size - orig_font * 2.0).abs() < 0.2,
+        "expected font_size ~{}, got {}",
+        orig_font * 2.0,
+        scaled_text.style.font_size
+    );
+
+    // 3. Draw an Arrow (stroke_width = 3.0) from (100, 500) to (200, 500);
+    //    dragging end to (300, 500) in Scale mode doubles stroke_width to 6.0.
+    state.update(AnnotationMessage::SelectTool(ToolId::Arrow));
+    state.update(AnnotationMessage::SetStrokeWidth(3.0));
+    assert!(state.pointer_down(hit_at(100.0, 500.0), false).consumed);
+    let h_arrow_end = hit_at(200.0, 500.0);
+    state.pointer_drag(
+        h_arrow_end.point_vis,
+        h_arrow_end.transform,
+        PointerMods::default(),
+    );
+    assert!(state.pointer_up().recorded_edit);
+
+    state.update(AnnotationMessage::SelectTool(ToolId::Scale));
+    assert!(state.pointer_down(hit_at(150.0, 500.0), false).consumed);
+    let _ = state.pointer_up();
+    assert!(state.pointer_down(hit_at(200.0, 500.0), false).consumed);
+    let h_arrow_2x = hit_at(300.0, 500.0);
+    state.pointer_drag(
+        h_arrow_2x.point_vis,
+        h_arrow_2x.transform,
+        PointerMods::default(),
+    );
+    assert!(state.pointer_up().recorded_edit);
+    let scaled_arrow = state.selected_annotation().unwrap().clone();
+    assert!(
+        (scaled_arrow.style.stroke_width - 6.0).abs() < 0.05,
+        "expected arrow stroke_width ~6.0, got {}",
+        scaled_arrow.style.stroke_width
+    );
+}
+
+#[test]
+fn figma_corner_rotation_shows_directional_cursors_snaps_with_shift_and_undoes() {
+    use crate::app::native_window::CustomCursor;
+
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+
+    // Draw a 100x100 Rect from (200, 200) to (300, 300), center (250, 250).
+    state.update(AnnotationMessage::SelectTool(ToolId::Rect));
+    assert!(state.pointer_down(hit_at(200.0, 200.0), false).consumed);
+    let h_br = hit_at(300.0, 300.0);
+    state.pointer_drag(h_br.point_vis, h_br.transform, PointerMods::default());
+    assert!(state.pointer_up().recorded_edit);
+
+    // Select it (works identically in both Select and Scale tools).
+    state.update(AnnotationMessage::SelectTool(ToolId::Select));
+    assert!(state.pointer_down(hit_at(200.0, 200.0), false).consumed);
+    let _ = state.pointer_up();
+    assert!(state.selected().is_some());
+
+    // Hovering ~10 px outside each of the 4 corners yields the 4 directional rotate cursors.
+    let mods = iced::keyboard::Modifiers::default();
+    assert_eq!(
+        state
+            .hover_cursor_with_mods(Some(hit_at(190.0, 190.0)), mods)
+            .unwrap()
+            .custom,
+        CustomCursor::RotateTopLeft
+    );
+    assert_eq!(
+        state
+            .hover_cursor_with_mods(Some(hit_at(310.0, 190.0)), mods)
+            .unwrap()
+            .custom,
+        CustomCursor::RotateTopRight
+    );
+    assert_eq!(
+        state
+            .hover_cursor_with_mods(Some(hit_at(310.0, 310.0)), mods)
+            .unwrap()
+            .custom,
+        CustomCursor::RotateBottomRight
+    );
+    assert_eq!(
+        state
+            .hover_cursor_with_mods(Some(hit_at(190.0, 310.0)), mods)
+            .unwrap()
+            .custom,
+        CustomCursor::RotateBottomLeft
+    );
+
+    // Drag from outside TopRight (310, 190) around center (250, 250) to (310, 310) -> +90 deg clockwise.
+    assert!(state.pointer_down(hit_at(310.0, 190.0), false).consumed);
+    let h_rot = hit_at(310.0, 310.0);
+    state.pointer_drag(
+        h_rot.point_vis,
+        h_rot.transform,
+        PointerMods {
+            shift: true,
+            ..PointerMods::default()
+        },
+    );
+    assert!(state.pointer_up().recorded_edit);
+    let rot = state.selected_annotation().unwrap().rotation;
+    assert!(
+        (rot - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
+        "expected +PI/2 rotation, got {rot}"
+    );
+
+    // After +90 deg rotation, the original TopLeft corner is now visually at TopRight -> cursor rotates too!
+    assert_eq!(
+        state
+            .hover_cursor_with_mods(Some(hit_at(310.0, 190.0)), mods)
+            .unwrap()
+            .custom,
+        CustomCursor::RotateTopRight
+    );
+
+    // Undo restores rotation back to 0.0.
+    assert!(state.undo());
+    assert!(state.selected_annotation().unwrap().rotation.abs() < 1e-6);
+}
+
+#[test]
+fn rotated_bubble_tail_drag_tracks_pointer_in_local_frame() {
+    use crate::annotation::bubble::{BubbleMetrics, BubbleSide, BubbleTail, tail_tip_screen};
+    use crate::annotation::interaction::drag_bubble_tail;
+
+    let body = Rectangle::new(Point::new(200.0, 200.0), Size::new(160.0, 80.0));
+    let metrics = BubbleMetrics::for_font(14.0);
+    let mut bubble = Annotation {
+        id: AnnotationId(42),
+        shape: Shape::Bubble {
+            anchor: NormPoint::new(0.2, 0.2),
+            kind: TextKind::Area {
+                end: NormPoint::new(0.5, 0.3),
+            },
+            tail: BubbleTail::default(),
+            content: "Hello".to_string(),
+        },
+        style: AnnotationStyle::default_bubble(),
+        rotation: std::f32::consts::FRAC_PI_2, // +90° clockwise: local Right edge is visual Bottom
+    };
+
+    // Drag toward visual bottom-center of the rotated bubble -> in local coords that is the Right edge.
+    let c = body.center();
+    let drag_target = Point::new(c.x, c.y + 140.0);
+    bubble = drag_bubble_tail(&bubble, body, metrics, drag_target);
+    let Shape::Bubble { tail, .. } = &bubble.shape else {
+        panic!("expected bubble");
+    };
+    assert_eq!(
+        tail.side,
+        BubbleSide::Right,
+        "dragging toward visual bottom on +90° rotated bubble should snap tail to local Right edge"
+    );
+
+    // Rotating the resulting local tail tip forward by +90° should point directly toward visual bottom (+y).
+    let local_tip = tail_tip_screen(body, *tail, metrics);
+    let (sin, cos) = bubble.rotation.sin_cos();
+    let dx = local_tip.x - c.x;
+    let dy = local_tip.y - c.y;
+    let world_tip = Point::new(c.x + dx * cos - dy * sin, c.y + dx * sin + dy * cos);
+    assert!(
+        world_tip.y > c.y + 60.0 && (world_tip.x - c.x).abs() < 20.0,
+        "expected rotated world tip below center ({c:?}), got {world_tip:?}"
+    );
+}

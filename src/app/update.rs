@@ -616,7 +616,7 @@ impl App {
                 }
             }
             Message::DragWindow => {
-                return window::oldest().and_then(window::drag::<Message>).discard();
+                return native_window::drag_window_task();
             }
             Message::WindowSize(size) => {
                 self.reset_presentation_cursor();
@@ -642,6 +642,38 @@ impl App {
             } => {
                 if revision == self.window_state_revision {
                     self.window_maximized = maximized;
+                    let now = Instant::now();
+                    if let Some(until) = self.pending_initial_maximize_until {
+                        if maximized || now >= until {
+                            self.pending_initial_maximize_until = None;
+                        }
+                        if self.pending_initial_maximize_until.is_some() {
+                            return Task::none();
+                        }
+                    }
+                    if !cfg!(test)
+                        && self.options.window_size.is_none()
+                        && !self.presenting()
+                        && !self.immersive
+                    {
+                        let next = if maximized {
+                            crate::preferences::WindowPreferences {
+                                maximized: true,
+                                ..self.saved_window
+                            }
+                        } else {
+                            crate::preferences::WindowPreferences {
+                                width: self.window_size.width,
+                                height: self.window_size.height,
+                                maximized: false,
+                            }
+                        }
+                        .sanitized();
+                        if next != self.saved_window {
+                            self.saved_window = next;
+                            self.window_prefs_save_at = Some(now + Duration::from_millis(350));
+                        }
+                    }
                 }
             }
             Message::WindowAction(action) => {
@@ -1330,6 +1362,33 @@ impl App {
                     address.open();
                 }
             }
+            Message::CheckUpdates => {
+                let (channel, cmd) = if cfg!(windows) {
+                    (
+                        "Scoop",
+                        "scoop bucket add kelsoz https://github.com/kelsoz/scoop-bucket; scoop install kelsoz/folio-flow; scoop update folio-flow",
+                    )
+                } else {
+                    (
+                        "Homebrew",
+                        "brew list --cask folio-flow >/dev/null 2>&1 && brew upgrade --cask folio-flow || brew install --cask --force kelsoz/tap/folio-flow",
+                    )
+                };
+                let notice = match self.language {
+                    Language::Zh => {
+                        format!(
+                            "已复制 {channel} 更新命令，请在终端粘贴运行（未安装 {channel} 可点「更新说明」手动下载）"
+                        )
+                    }
+                    Language::En => {
+                        format!(
+                            "Copied {channel} update command — paste in Terminal (or use Release Notes)"
+                        )
+                    }
+                };
+                self.notify(notice, Tone::Info);
+                return iced::clipboard::write(cmd.to_string());
+            }
             Message::DefaultPdf => {
                 return Task::perform(
                     async { crate::web::default_pdf().map_err(|e| e.to_string()) },
@@ -1723,6 +1782,16 @@ impl App {
                 }
 
                 self.presentation_cursor_tick(now);
+
+                if self
+                    .pending_initial_maximize_until
+                    .is_some_and(|until| now >= until)
+                {
+                    self.pending_initial_maximize_until = None;
+                }
+                if self.window_prefs_save_at.is_some_and(|at| now >= at) {
+                    self.flush_window_preferences();
+                }
 
                 if self
                     .toast

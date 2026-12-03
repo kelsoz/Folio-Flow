@@ -408,7 +408,12 @@ impl App {
                 }
                 self.pending_print = None;
                 self.notify(
-                    self.language.pick("已发送至打印机", "Sent to printer"),
+                    if cfg!(target_os = "macos") {
+                        self.language
+                            .pick("已打开系统打印窗口", "Opened print dialog")
+                    } else {
+                        self.language.pick("已发送至打印机", "Sent to printer")
+                    },
                     Tone::Info,
                 );
             }

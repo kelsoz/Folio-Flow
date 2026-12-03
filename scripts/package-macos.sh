@@ -48,6 +48,7 @@ cp "$ROOT/assets/icon/ImageTiffIcon.icns" "$APP/Contents/Resources/ImageTiffIcon
 cp "$ROOT/assets/icon/ImageWebpIcon.icns" "$APP/Contents/Resources/ImageWebpIcon.icns"
 cp "$ROOT/assets/icon/ImageGifIcon.icns" "$APP/Contents/Resources/ImageGifIcon.icns"
 cp "$ROOT/assets/icon/ImageBmpIcon.icns" "$APP/Contents/Resources/ImageBmpIcon.icns"
+mkdir -p "$APP/Contents/Resources/zh-Hans.lproj" "$APP/Contents/Resources/en.lproj"
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -56,6 +57,14 @@ cat > "$APP/Contents/Info.plist" <<EOF
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
+    <key>CFBundleAllowMixedLocalizations</key>
+    <true/>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>zh-Hans</string>
+        <string>zh_CN</string>
+        <string>en</string>
+    </array>
     <key>CFBundleDisplayName</key>
     <string>Folio Flow</string>
     <key>CFBundleDocumentTypes</key>

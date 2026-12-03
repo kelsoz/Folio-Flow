@@ -347,7 +347,8 @@ impl AnnotationState {
                 | ActiveDrag::Move { source, .. }
                 | ActiveDrag::ResizeBox { source, .. }
                 | ActiveDrag::ResizeEndpoint { source, .. }
-                | ActiveDrag::ResizeBubbleTail { source, .. },
+                | ActiveDrag::ResizeBubbleTail { source, .. }
+                | ActiveDrag::Rotate { source, .. },
             ) => Some(*source),
             Some(ActiveDrag::TextHighlight { .. }) | None => None,
         }
@@ -387,7 +388,7 @@ impl AnnotationState {
             return edit.style;
         }
         if let Some(selected) = self.selected_annotation()
-            && (self.active_tool == ToolId::Select || selected.tool_id() == self.active_tool)
+            && (self.active_tool.is_pointer() || selected.tool_id() == self.active_tool)
         {
             return selected.style;
         }
@@ -603,6 +604,7 @@ impl AnnotationState {
                 png,
             },
             style: AnnotationStyle::default_shape(),
+            rotation: 0.0,
         };
         self.annotations
             .entry(source)
@@ -684,7 +686,12 @@ impl AnnotationState {
         };
 
         let id = self.allocate_id();
-        let ann = Annotation { id, shape, style };
+        let ann = Annotation {
+            id,
+            shape,
+            style,
+            rotation: 0.0,
+        };
         self.annotations
             .entry(source)
             .or_default()
@@ -717,7 +724,7 @@ impl AnnotationState {
                 let anchor = if matches!(edit.kind, TextKind::Point)
                     && let Some(tip) = pinned_tip
                 {
-                    let font_px = tf.stroke_px(edit.style.font_size, page_points).max(8.0);
+                    let font_px = tf.stroke_px(edit.style.font_size, page_points).max(1.0);
                     let m = BubbleMetrics::for_font(font_px);
                     let layout = layout_bubble_cached(&content, font_px, None, 0.0);
                     let tl_screen =
@@ -760,6 +767,7 @@ impl AnnotationState {
                             id,
                             shape: build_shape(raw),
                             style: edit.style,
+                            rotation: before.rotation,
                         };
                         if before == after {
                             self.selected = Some((edit.source, id));
@@ -786,6 +794,7 @@ impl AnnotationState {
                     id,
                     shape: build_shape(raw),
                     style: edit.style,
+                    rotation: 0.0,
                 };
                 self.annotations
                     .entry(edit.source)
@@ -957,7 +966,7 @@ impl AnnotationState {
             return false;
         }
 
-        let tool_to_update = if self.active_tool == ToolId::Select {
+        let tool_to_update = if self.active_tool.is_pointer() {
             self.selected_annotation().map(Annotation::tool_id)
         } else {
             Some(self.active_tool)
@@ -975,7 +984,7 @@ impl AnnotationState {
         if let Some((source, id)) = self.selected
             && let Some(list) = self.annotations.get_mut(&source)
             && let Some(slot) = list.iter_mut().find(|a| a.id == id)
-            && (active_tool == ToolId::Select || slot.tool_id() == active_tool)
+            && (active_tool.is_pointer() || slot.tool_id() == active_tool)
         {
             let before = slot.clone();
             apply(&mut slot.style);

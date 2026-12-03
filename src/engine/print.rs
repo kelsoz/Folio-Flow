@@ -440,6 +440,7 @@ mod platform {
 #[cfg(not(windows))]
 mod platform {
     use std::path::PathBuf;
+    #[cfg(not(target_os = "macos"))]
     use std::process::Command;
 
     use super::{DocInfo, Selection};
@@ -512,24 +513,34 @@ mod platform {
                 return Ok(None);
             }
 
-            let status = Command::new("lp")
-                .arg("--")
-                .arg(&self.path)
-                .status()
-                .map_err(|_| {
-                    crate::i18n::pick(
-                        "打印需要 lp 命令（CUPS），当前未找到。",
-                        "Printing requires the lp command (CUPS), which was not found.",
-                    )
-                    .to_owned()
-                })?;
+            #[cfg(target_os = "macos")]
+            {
+                let path = self.path.clone();
+                let temporary = std::mem::take(&mut self.temporary);
+                macos_show_print_dialog(path, temporary)?;
+            }
 
-            if !status.success() {
-                return Err(crate::i18n::pick(
-                    "打印后台程序拒绝了此文档。",
-                    "The print spooler rejected this document.",
-                )
-                .into());
+            #[cfg(not(target_os = "macos"))]
+            {
+                let status = Command::new("lp")
+                    .arg("--")
+                    .arg(&self.path)
+                    .status()
+                    .map_err(|_| {
+                        crate::i18n::pick(
+                            "打印需要 lp 命令（CUPS），当前未找到。",
+                            "Printing requires the lp command (CUPS), which was not found.",
+                        )
+                        .to_owned()
+                    })?;
+
+                if !status.success() {
+                    return Err(crate::i18n::pick(
+                        "打印后台程序拒绝了此文档。",
+                        "The print spooler rejected this document.",
+                    )
+                    .into());
+                }
             }
 
             self.sent = true;
@@ -537,6 +548,119 @@ mod platform {
             let total = self.pages.len() as u32;
             Ok(Some((total, total)))
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    struct MacPrintPayload {
+        path: PathBuf,
+        temporary: bool,
+    }
+
+    #[cfg(target_os = "macos")]
+    unsafe extern "C" fn macos_run_print_panel(ctx: *mut std::ffi::c_void) {
+        use std::ffi::CString;
+
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject, Bool};
+
+        let payload = unsafe { Box::from_raw(ctx.cast::<MacPrintPayload>()) };
+
+        unsafe {
+            let load_pdfkit = || -> Option<()> {
+                let nsstring_cls = AnyClass::get(c"NSString")?;
+                let nsbundle_cls = AnyClass::get(c"NSBundle")?;
+                let fw_cstr = CString::new("/System/Library/Frameworks/PDFKit.framework").ok()?;
+                let fw_path: *mut AnyObject =
+                    msg_send![nsstring_cls, stringWithUTF8String: fw_cstr.as_ptr()];
+                if fw_path.is_null() {
+                    return None;
+                }
+                let bundle: *mut AnyObject = msg_send![nsbundle_cls, bundleWithPath: fw_path];
+                if !bundle.is_null() {
+                    let _: Bool = msg_send![bundle, load];
+                }
+                Some(())
+            };
+            let _ = load_pdfkit();
+
+            let open_panel = || -> Option<()> {
+                let nsstring_cls = AnyClass::get(c"NSString")?;
+                let nsurl_cls = AnyClass::get(c"NSURL")?;
+                let pdfdoc_cls = AnyClass::get(c"PDFDocument")?;
+                let print_info_cls = AnyClass::get(c"NSPrintInfo")?;
+
+                let path_str = payload.path.to_str()?;
+                let cpath = CString::new(path_str).ok()?;
+                let nspath: *mut AnyObject =
+                    msg_send![nsstring_cls, stringWithUTF8String: cpath.as_ptr()];
+                if nspath.is_null() {
+                    return None;
+                }
+                let url: *mut AnyObject = msg_send![nsurl_cls, fileURLWithPath: nspath];
+                if url.is_null() {
+                    return None;
+                }
+                let doc_alloc: *mut AnyObject = msg_send![pdfdoc_cls, alloc];
+                let pdf_doc: *mut AnyObject = msg_send![doc_alloc, initWithURL: url];
+                if pdf_doc.is_null() {
+                    return None;
+                }
+
+                let shared_info: *mut AnyObject = msg_send![print_info_cls, sharedPrintInfo];
+                let print_info: *mut AnyObject = msg_send![shared_info, copy];
+                if print_info.is_null() {
+                    let _: () = msg_send![pdf_doc, release];
+                    return None;
+                }
+                let _: () = msg_send![print_info, setHorizontallyCentered: Bool::YES];
+                let _: () = msg_send![print_info, setVerticallyCentered: Bool::YES];
+
+                // `PDFPrintScalingMode::PageScaleToFit = 1`
+                let op: *mut AnyObject = msg_send![
+                    pdf_doc,
+                    printOperationForPrintInfo: print_info,
+                    scalingMode: 1isize,
+                    autoRotate: Bool::YES
+                ];
+                if !op.is_null() {
+                    let _: () = msg_send![op, setShowsPrintPanel: Bool::YES];
+                    let _: () = msg_send![op, setShowsProgressPanel: Bool::YES];
+                    let _: Bool = msg_send![op, runOperation];
+                }
+                let _: () = msg_send![print_info, release];
+                let _: () = msg_send![pdf_doc, release];
+                Some(())
+            };
+            let _ = open_panel();
+        }
+
+        if payload.temporary {
+            let _ = std::fs::remove_file(&payload.path);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_show_print_dialog(path: PathBuf, temporary: bool) -> Result<(), String> {
+        use std::ffi::c_void;
+
+        unsafe extern "C" {
+            static _dispatch_main_q: c_void;
+            fn dispatch_async_f(
+                queue: *const c_void,
+                context: *mut c_void,
+                work: unsafe extern "C" fn(*mut c_void),
+            );
+        }
+
+        let payload = Box::into_raw(Box::new(MacPrintPayload { path, temporary }));
+        unsafe {
+            dispatch_async_f(
+                std::ptr::addr_of!(_dispatch_main_q),
+                payload.cast::<c_void>(),
+                macos_run_print_panel,
+            );
+        }
+        Ok(())
     }
     impl Drop for Session {
         fn drop(&mut self) {

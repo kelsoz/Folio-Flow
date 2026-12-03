@@ -127,6 +127,14 @@ fn embed_macos_info_plist(pkg_version: &str, display_version: &str) {
   <key>CFBundleShortVersionString</key><string>{pkg_version}</string>
   <key>CFBundleVersion</key><string>{display_version}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+  <key>CFBundleAllowMixedLocalizations</key><true/>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh-Hans</string>
+    <string>zh_CN</string>
+    <string>en</string>
+  </array>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

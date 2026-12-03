@@ -8,7 +8,7 @@
 //! Right: two right-aligned full-pill floating toolbars (reading/edit tools +
 //! document actions/settings).
 
-use iced::widget::{button, column, container, row, scrollable, space, text, tooltip};
+use iced::widget::{button, column, container, row, space, text, tooltip};
 use iced::{Center, Element, Fill, Length, Padding};
 
 use crate::app::{App, Message};
@@ -16,16 +16,23 @@ use crate::ui::icon::Icon;
 use crate::ui::theme::{self, Palette};
 
 use super::{
-    MAC_CAPSULE_PADDING, action_tools, capsule, capsule_scroller, drag_area, drag_space,
-    read_tools, read_tools_content_width,
+    CenterLevel, MAC_CAPSULE_PADDING, action_tools, capsule, drag_area, drag_space, read_tools_at,
+    read_tools_width_at,
 };
+
+const CENTER_LEVELS: [CenterLevel; 5] = [
+    CenterLevel::Full,
+    CenterLevel::NoFit,
+    CenterLevel::NoSlider,
+    CenterLevel::NoEdit,
+    CenterLevel::AnchorsOnly,
+];
 
 const COLLAPSED_LEFT_WIDTH: f32 = 114.0;
 const TRAFFIC_LIGHTS_WIDTH: f32 = 62.0;
 const CAPSULE_GAP: f32 = 8.0;
 const MIN_TITLE_WIDTH: f32 = 156.0;
 const MAC_ACTION_WIDTH: f32 = 172.0;
-#[cfg(not(target_os = "macos"))]
 const TITLE_BUTTON_PAD_X: f32 = 8.0;
 
 /// Horizontal anchor (`x`) of the document title area in macOS chrome so the
@@ -80,7 +87,6 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
     } else {
         theme::MAC_SIDEBAR_GAP
     };
-    let ideal_read_width = read_tools_content_width(app, false, false) + MAC_CAPSULE_PADDING * 2.0;
     let max_read_width = (width
         - edge
         - left_width
@@ -89,8 +95,16 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
         - CAPSULE_GAP
         - edge
         - 24.0)
-        .max(120.0);
-    let actual_read_width = ideal_read_width.min(max_read_width);
+        .max(40.0);
+    let read_level = CENTER_LEVELS
+        .into_iter()
+        .find(|&level| {
+            read_tools_width_at(app, false, false, level) + MAC_CAPSULE_PADDING * 2.0
+                <= max_read_width
+        })
+        .unwrap_or(CenterLevel::AnchorsOnly);
+    let actual_read_width =
+        read_tools_width_at(app, false, false, read_level) + MAC_CAPSULE_PADDING * 2.0;
     let title_available_width = (width
         - edge
         - left_width
@@ -115,28 +129,12 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
         .align_y(Center)
         .clip(true);
 
-    let read_capsule: Element<'_, Message> = if ideal_read_width <= max_read_width {
-        capsule(
-            read_tools(app, false, false),
-            Length::Shrink,
-            capsule_height,
-            palette,
-        )
-    } else {
-        let inner_height = (capsule_height - MAC_CAPSULE_PADDING * 2.0).max(1.0);
-        let tools = container(read_tools(app, false, false))
-            .width((max_read_width - MAC_CAPSULE_PADDING * 2.0).max(1.0))
-            .height(inner_height)
-            .align_y(Center);
-        let scroll = scrollable(tools)
-            .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::hidden(),
-            ))
-            .width(Fill)
-            .height(inner_height)
-            .style(move |_, status| capsule_scroller(palette, status));
-        capsule(scroll, max_read_width, capsule_height, palette)
-    };
+    let read_capsule: Element<'_, Message> = capsule(
+        read_tools_at(app, false, false, read_level),
+        Length::Shrink,
+        capsule_height,
+        palette,
+    );
 
     let actions_capsule = capsule(action_tools(app), Length::Shrink, capsule_height, palette);
 
@@ -416,5 +414,30 @@ fn traffic_lights(_palette: Palette) -> Element<'static, Message> {
         .width(TRAFFIC_LIGHTS_WIDTH)
         .align_y(Center)
         .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{App, Options};
+
+    #[test]
+    fn macos_read_tools_collapse_monotonically_without_partial_clipping() {
+        let (app, _) = App::boot(Options::default());
+        let widths: Vec<f32> = CENTER_LEVELS
+            .iter()
+            .map(|&level| read_tools_width_at(&app, false, false, level))
+            .collect();
+        for pair in widths.windows(2) {
+            assert!(
+                pair[0] >= pair[1],
+                "expected non-increasing capsule widths across collapse levels, got {widths:?}"
+            );
+        }
+        assert!(
+            widths.first().unwrap() > widths.last().unwrap(),
+            "expected Full level to be wider than AnchorsOnly, got {widths:?}"
+        );
     }
 }

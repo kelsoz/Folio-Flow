@@ -14,6 +14,7 @@ use super::model::AnnotationStyle;
 pub enum ToolId {
     #[default]
     Select,
+    Scale,
     Highlight,
     Freehand,
     Rect,
@@ -108,6 +109,17 @@ pub const TOOL_REGISTRY: &[ToolDescriptor] = &[
         label_zh: "选择（标注 / 原文）",
         label_en: "Select (annotations / text)",
         shortcut: Some('v'),
+        status: ToolStatus::Ready,
+        capabilities: ToolCapabilities::NONE,
+        default_style: AnnotationStyle::default_shape,
+    },
+    ToolDescriptor {
+        id: ToolId::Scale,
+        group: ToolGroup::Pointer,
+        icon: Icon::Scale,
+        label_zh: "缩放（同步缩放描边与字号）",
+        label_en: "Scale (scales stroke & font)",
+        shortcut: Some('s'),
         status: ToolStatus::Ready,
         capabilities: ToolCapabilities::NONE,
         default_style: AnnotationStyle::default_shape,
@@ -268,6 +280,11 @@ pub fn tool_by_shortcut(ch: char) -> Option<ToolId> {
 }
 
 impl ToolId {
+    /// Returns `true` for pointer/selection tools (`Select` and `Scale`).
+    pub const fn is_pointer(self) -> bool {
+        matches!(self, Self::Select | Self::Scale)
+    }
+
     pub fn descriptor(self) -> &'static ToolDescriptor {
         TOOL_REGISTRY
             .iter()
@@ -303,6 +320,7 @@ mod tests {
                 assert!(min < max, "{:?}: invalid font size range", entry.id);
             }
         }
+        assert_eq!(tool_by_shortcut('s'), Some(ToolId::Scale));
         assert_eq!(tool_by_shortcut('R'), Some(ToolId::Rect));
         assert_eq!(tool_by_shortcut('b'), Some(ToolId::Freehand));
         assert_eq!(tool_by_shortcut('o'), Some(ToolId::Ellipse));
@@ -311,6 +329,7 @@ mod tests {
         assert_eq!(tool_by_shortcut('t'), Some(ToolId::Text));
         assert_eq!(tool_by_shortcut('c'), Some(ToolId::Bubble));
         assert!(!ToolId::Select.descriptor().capabilities.has_any());
+        assert!(!ToolId::Scale.descriptor().capabilities.has_any());
         assert!(ToolId::Highlight.descriptor().capabilities.has_any());
         assert!(ToolId::Rect.descriptor().capabilities.fill);
         assert!(!ToolId::Line.descriptor().capabilities.fill);

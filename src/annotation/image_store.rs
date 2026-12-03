@@ -169,15 +169,15 @@ const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvw
 
 fn base64_encode(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    let mut chunks = input.chunks_exact(3);
-    for chunk in chunks.by_ref() {
+    let (chunks, remainder) = input.as_chunks::<3>();
+    for chunk in chunks {
         let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
         out.push(B64_TABLE[((n >> 18) & 63) as usize] as char);
         out.push(B64_TABLE[((n >> 12) & 63) as usize] as char);
         out.push(B64_TABLE[((n >> 6) & 63) as usize] as char);
         out.push(B64_TABLE[(n & 63) as usize] as char);
     }
-    match chunks.remainder() {
+    match remainder {
         [a] => {
             let n = u32::from(*a) << 16;
             out.push(B64_TABLE[((n >> 18) & 63) as usize] as char);
@@ -217,7 +217,7 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
         return Err("invalid base64 length".into());
     }
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for chunk in bytes.chunks_exact(4) {
+    for chunk in bytes.as_chunks::<4>().0 {
         let a = base64_val(chunk[0]).ok_or("invalid base64 byte")?;
         let b = base64_val(chunk[1]).ok_or("invalid base64 byte")?;
         let c = if chunk[2] == b'=' {

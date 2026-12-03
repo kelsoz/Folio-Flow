@@ -11,6 +11,7 @@ use super::bubble::{
 };
 use super::geometry::{
     NormPoint, PageTransform, VisPoint, VisRect, constrain_angle_45, drag_line, drag_rect,
+    rotate_vis,
 };
 use super::hit_test::hit_annotation;
 use super::model::{
@@ -20,6 +21,8 @@ use super::tool::ToolId;
 
 /// Handle hit radius in logical screen pixels (matches VectorCraft `select.rs`).
 pub const HANDLE_HIT_PX: f32 = 6.0;
+/// Outer reach (logical screen pixels) outside each of the 4 corners for Figma-style rotation.
+pub const ROTATE_HIT_PX: f32 = 18.0;
 /// Minimum drag distance (logical px) before a move begins.
 const MOVE_THRESHOLD_PX: f32 = 3.0;
 /// Minimum shape size (logical px) to commit a newly drawn annotation.
@@ -54,6 +57,8 @@ pub struct PageHit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionHandle {
     Box(Handle),
+    /// Figma-style rotation hotspot just outside one of the 4 corner handles.
+    Rotate(Handle),
     LineStart,
     LineEnd,
     BubbleTail,
@@ -63,6 +68,7 @@ impl SelectionHandle {
     pub fn cursor(self) -> mouse::Interaction {
         match self {
             Self::Box(h) => h.cursor(),
+            Self::Rotate(_) => mouse::Interaction::Grab,
             Self::LineStart | Self::LineEnd => mouse::Interaction::Crosshair,
             Self::BubbleTail => mouse::Interaction::Pointer,
         }
@@ -111,7 +117,7 @@ pub fn live_bubble_edit_rect(
     else {
         return None;
     };
-    let font_px = tf.stroke_px(edit.style.font_size, page_points).max(8.0);
+    let font_px = tf.stroke_px(edit.style.font_size, page_points).max(1.0);
     let m = BubbleMetrics::for_font(font_px);
     let raw_text = edit.content.text();
 
@@ -212,12 +218,16 @@ pub enum ActiveDrag {
         scale_base: Annotation,
         handle: Handle,
         orig_bounds: VisRect,
+        /// When `true` (`ToolId::Scale`), dimensional style properties scale with the box.
+        scale_properties: bool,
     },
     ResizeEndpoint {
         source: PageSourceId,
         id: AnnotationId,
         original: Annotation,
         is_end: bool,
+        /// When `true` (`ToolId::Scale`), stroke width scales with segment length.
+        scale_properties: bool,
     },
     ResizeBubbleTail {
         source: PageSourceId,
@@ -225,6 +235,14 @@ pub enum ActiveDrag {
         original: Annotation,
         body_rect_screen: Rectangle,
         metrics: BubbleMetrics,
+    },
+    Rotate {
+        source: PageSourceId,
+        id: AnnotationId,
+        original: Annotation,
+        center_vis: VisPoint,
+        start_angle: f32,
+        corner: Handle,
     },
 }
 
@@ -256,7 +274,13 @@ pub fn hit_type_widget(
     let Some((center, _)) = type_widget_info(ann, tf, page_points) else {
         return false;
     };
-    point.distance(center) <= tf.px_to_vis(TYPE_WIDGET_HIT_PX)
+    let local_point = if ann.rotation.abs() > 1e-5 && ann.supports_rotation() {
+        let box_center = ann.visual_bounds(tf, page_points).center();
+        rotate_vis(point, box_center, -ann.rotation)
+    } else {
+        point
+    };
+    local_point.distance(center) <= tf.px_to_vis(TYPE_WIDGET_HIT_PX)
 }
 
 /// Returns the screen body rectangle, tail tip in visual coordinates, and metrics
@@ -276,13 +300,15 @@ pub fn bubble_tail_info(
         tl,
         Size::new((br.x - tl.x).max(1.0), (br.y - tl.y).max(1.0)),
     );
-    let font_px = tf.stroke_px(ann.style.font_size, page_points).max(8.0);
+    let font_px = tf.stroke_px(ann.style.font_size, page_points).max(1.0);
     let m = BubbleMetrics::for_font(font_px);
     let tip_screen = tail_tip_screen(body, *tail, m);
     Some((body, tf.screen_to_vis(tip_screen), m))
 }
 
 /// Applies an interactive tail-handle drag to a `Shape::Bubble` annotation.
+/// When the bubble is rotated, `target_screen` is first un-rotated into the
+/// bubble's local (unrotated) screen coordinate frame around `body_rect_screen.center()`.
 pub fn drag_bubble_tail(
     original: &Annotation,
     body_rect_screen: Rectangle,
@@ -290,35 +316,56 @@ pub fn drag_bubble_tail(
     target_screen: Point,
 ) -> Annotation {
     let mut updated = original.clone();
+    let local_target = if original.rotation.abs() > 1e-5 && original.supports_rotation() {
+        let center = body_rect_screen.center();
+        let (sin, cos) = (-original.rotation).sin_cos();
+        let dx = target_screen.x - center.x;
+        let dy = target_screen.y - center.y;
+        Point::new(
+            center.x + dx * cos - dy * sin,
+            center.y + dx * sin + dy * cos,
+        )
+    } else {
+        target_screen
+    };
     if let Shape::Bubble { tail, .. } = &mut updated.shape {
-        *tail = project_tail_from_point(body_rect_screen, target_screen, metrics);
+        *tail = project_tail_from_point(body_rect_screen, local_target, metrics);
     }
     updated
 }
 
 /// Hit-tests the active selection's handles (`Line`/`Arrow` endpoints, bubble tail handle,
-/// or 8-point box). Area Type and Bubble expose all 8 handles; Point Type and Highlight stay
-/// undistorted.
+/// 8-point box, or Figma-style outer corner rotation zones). Area Type and Bubble expose all
+/// 8 handles; Point Type also exposes all 8 handles when `allow_point_text_box` is `true`
+/// (`ToolId::Scale`).
 pub fn hit_selection_handle(
     ann: &Annotation,
     point: VisPoint,
     tf: PageTransform,
     page_points: Size,
+    allow_point_text_box: bool,
 ) -> Option<SelectionHandle> {
     let tol = tf.px_to_vis(HANDLE_HIT_PX);
+    let bounds = ann.visual_bounds(tf, page_points);
+    let local_point = if ann.rotation.abs() > 1e-5 && ann.supports_rotation() {
+        rotate_vis(point, bounds.center(), -ann.rotation)
+    } else {
+        point
+    };
     if let Some((_, tip_vis, _)) = bubble_tail_info(ann, tf, page_points)
-        && point.distance(tip_vis) <= tf.px_to_vis(HANDLE_HIT_PX + 2.5)
+        && local_point.distance(tip_vis) <= tf.px_to_vis(HANDLE_HIT_PX + 2.5)
     {
         return Some(SelectionHandle::BubbleTail);
     }
-    match &ann.shape {
+    let direct = match &ann.shape {
         Shape::Line { start, end } | Shape::Arrow { start, end } => {
             let p_end = tf.norm_to_vis(*end);
-            if (p_end.x - point.x).abs() <= tol && (p_end.y - point.y).abs() <= tol {
+            if (p_end.x - local_point.x).abs() <= tol && (p_end.y - local_point.y).abs() <= tol {
                 return Some(SelectionHandle::LineEnd);
             }
             let p_start = tf.norm_to_vis(*start);
-            if (p_start.x - point.x).abs() <= tol && (p_start.y - point.y).abs() <= tol {
+            if (p_start.x - local_point.x).abs() <= tol && (p_start.y - local_point.y).abs() <= tol
+            {
                 return Some(SelectionHandle::LineStart);
             }
             None
@@ -331,16 +378,41 @@ pub fn hit_selection_handle(
         | Shape::Text {
             kind: TextKind::Area { .. },
             ..
-        } => {
-            let bounds = ann.visual_bounds(tf, page_points);
-            bbox::hit_handle(bounds, point, tol).map(SelectionHandle::Box)
+        } => bbox::hit_handle(bounds, local_point, tol).map(SelectionHandle::Box),
+        Shape::Text {
+            kind: TextKind::Point,
+            ..
+        } if allow_point_text_box => {
+            bbox::hit_handle(bounds, local_point, tol).map(SelectionHandle::Box)
         }
         Shape::Highlight { .. }
         | Shape::Text {
             kind: TextKind::Point,
             ..
         } => None,
+    };
+    if direct.is_some() {
+        return direct;
     }
+
+    // Figma-style outer corner rotation zone: outside the bounding box, within
+    // `ROTATE_HIT_PX` of any of the 4 corners.
+    if ann.supports_rotation() && !bounds.contains(local_point) {
+        let outer = tf.px_to_vis(ROTATE_HIT_PX);
+        let corners = [
+            Handle::TopLeft,
+            Handle::TopRight,
+            Handle::BottomRight,
+            Handle::BottomLeft,
+        ];
+        if let Some(corner) = corners
+            .into_iter()
+            .find(|h| local_point.distance(h.pos(bounds)) <= outer)
+        {
+            return Some(SelectionHandle::Rotate(corner));
+        }
+    }
+    None
 }
 
 /// Finds the topmost annotation on a page hit by `point`.
@@ -433,21 +505,32 @@ pub fn build_draw_annotation(
         _ => return None,
     };
 
-    Some(Annotation { id, shape, style })
+    Some(Annotation {
+        id,
+        shape,
+        style,
+        rotation: 0.0,
+    })
 }
 
 /// Applies an endpoint drag to a `Line` or `Arrow` annotation.
+/// When `scale_properties` is `true` (`ToolId::Scale`), scales `stroke_width`
+/// proportionally to the length ratio.
 pub fn drag_endpoint(
     original: &Annotation,
     is_end: bool,
     target_vis: VisPoint,
     tf: PageTransform,
     shift: bool,
+    scale_properties: bool,
 ) -> Annotation {
     let mut updated = original.clone();
     match &mut updated.shape {
         Shape::Line { start, end } | Shape::Arrow { start, end } => {
-            let anchor_vis = tf.norm_to_vis(if is_end { *start } else { *end });
+            let orig_start_vis = tf.norm_to_vis(*start);
+            let orig_end_vis = tf.norm_to_vis(*end);
+            let orig_len = orig_start_vis.distance(orig_end_vis);
+            let anchor_vis = if is_end { orig_start_vis } else { orig_end_vis };
             let moved_vis = if shift {
                 let (dx, dy) =
                     constrain_angle_45(target_vis.x - anchor_vis.x, target_vis.y - anchor_vis.y);
@@ -460,6 +543,14 @@ pub fn drag_endpoint(
                 *end = moved_norm;
             } else {
                 *start = moved_norm;
+            }
+            if scale_properties && orig_len > 1e-6 && original.style.stroke_width > 0.0 {
+                let new_len = anchor_vis.distance(moved_vis);
+                let factor = new_len / orig_len;
+                if factor.is_finite() && factor > 1e-4 {
+                    updated.style.stroke_width =
+                        (original.style.stroke_width * factor).clamp(0.5, 64.0);
+                }
             }
         }
         _ => {}

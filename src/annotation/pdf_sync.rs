@@ -478,6 +478,7 @@ mod tests {
                     stroke_width: 0.0,
                     ..AnnotationStyle::default_shape()
                 },
+                rotation: 0.0,
             },
             Annotation {
                 id: AnnotationId(2),
@@ -488,6 +489,7 @@ mod tests {
                     content: "核对数据 [关键] [[已完成]]".into(),
                 },
                 style: AnnotationStyle::default_bubble(),
+                rotation: 0.0,
             },
         ];
 
@@ -609,6 +611,7 @@ mod tests {
                     stroke_width: 0.0,
                     ..AnnotationStyle::default_shape()
                 },
+                rotation: 0.0,
             };
             let mut pages = HashMap::new();
             pages.insert(0, vec![rect_ann.clone()]);
@@ -684,6 +687,7 @@ mod tests {
                 fill_enabled: true,
                 ..AnnotationStyle::default_shape()
             },
+            rotation: 0.0,
         };
         let mut pages = HashMap::new();
         pages.insert(0, vec![ann.clone()]);
@@ -763,6 +767,7 @@ mod tests {
                 stroke_width: 0.0,
                 ..AnnotationStyle::default_shape()
             },
+            rotation: 0.0,
         };
         let mut pages = HashMap::new();
         pages.insert(0, vec![ann.clone()]);
@@ -826,6 +831,7 @@ mod tests {
                 png,
             },
             style: AnnotationStyle::default_shape(),
+            rotation: 0.35,
         };
         let mut pages = HashMap::new();
         pages.insert(0, vec![ann.clone()]);

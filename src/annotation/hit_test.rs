@@ -21,6 +21,12 @@ pub fn hit_annotation(
     tf: PageTransform,
     page_points: Size,
 ) -> bool {
+    let point = if ann.rotation.abs() > 1e-5 && ann.supports_rotation() {
+        let center = ann.visual_bounds(tf, page_points).center();
+        super::geometry::rotate_vis(point, center, -ann.rotation)
+    } else {
+        point
+    };
     let stroke_px = tf.stroke_px(ann.style.stroke_width, page_points);
     let tol = tf.px_to_vis(stroke_px * 0.5 + HIT_TOLERANCE_PX);
 
@@ -142,6 +148,7 @@ mod tests {
                 b: NormPoint::new(0.8, 0.8),
             },
             style: AnnotationStyle::default_shape(),
+            rotation: 0.0,
         };
 
         // Edge hit succeeds.
@@ -181,6 +188,7 @@ mod tests {
                 end: NormPoint::new(0.9, 0.9),
             },
             style: AnnotationStyle::default_shape(),
+            rotation: 0.0,
         };
         assert!(hit_annotation(
             &line,

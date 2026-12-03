@@ -70,6 +70,13 @@ impl Handle {
             Handle::Left | Handle::Right => mouse::Interaction::ResizingHorizontally,
         }
     }
+
+    /// Platform resize cursor adjusted for an annotation's clockwise `rotation` (radians).
+    pub fn cursor_rotated(self, rotation: f32) -> mouse::Interaction {
+        let step = (rotation / std::f32::consts::FRAC_PI_4).round() as i32;
+        let idx = (self as i32 + step).rem_euclid(8) as usize;
+        Handle::ALL[idx].cursor()
+    }
 }
 
 /// Handle under `p` within `tol` visual-space units.

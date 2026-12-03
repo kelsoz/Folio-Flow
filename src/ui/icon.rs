@@ -73,6 +73,7 @@ icons! {
     Compress => "file-archive",
     Annotate => "pen-line",
     Select => "mouse-pointer-2",
+    Scale => "scaling",
     Highlight => "highlighter",
     Freehand => "pencil",
     Rect => "square",

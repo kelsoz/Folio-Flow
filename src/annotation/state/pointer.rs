@@ -71,6 +71,7 @@ impl AnnotationState {
                 content: content.clone(),
             },
             style: before.style,
+            rotation: before.rotation,
         };
         *slot = after.clone();
         self.selected = Some((source, id));
@@ -140,6 +141,12 @@ impl AnnotationState {
                 id,
                 original,
                 ..
+            }
+            | ActiveDrag::Rotate {
+                source,
+                id,
+                original,
+                ..
             } => {
                 if let Some(list) = self.annotations.get_mut(&source)
                     && let Some(slot) = list.iter_mut().find(|a| a.id == id)
@@ -174,6 +181,7 @@ impl AnnotationState {
                         id: AnnotationId(0),
                         shape: Shape::Highlight { quads },
                         style,
+                        rotation: 0.0,
                     },
                 )
             })
@@ -206,6 +214,7 @@ impl AnnotationState {
                             id: AnnotationId(0),
                             shape: Shape::Highlight { quads },
                             style,
+                            rotation: 0.0,
                         },
                     )
                 })
@@ -254,6 +263,7 @@ impl AnnotationState {
                             content: content.clone(),
                         },
                         style: ann.style,
+                        rotation: ann.rotation,
                     };
                     bubble_tail_info(&temp, tf, page_points)
                         .map(|(_, tip_vis, _)| tf.vis_to_norm(tip_vis))
@@ -284,7 +294,12 @@ impl AnnotationState {
     /// into account. Disabled while inline text editing or mid-drag so editing
     /// shortcuts (`Ctrl+C/V/A/Z`) and in-flight gestures are never disrupted.
     pub fn effective_tool(&self, temp_select: bool) -> ToolId {
-        if temp_select && self.mode_open && !self.is_text_editing() && !self.is_dragging() {
+        if temp_select
+            && self.mode_open
+            && !self.is_text_editing()
+            && !self.is_dragging()
+            && !self.active_tool.is_pointer()
+        {
             ToolId::Select
         } else {
             self.active_tool
@@ -339,6 +354,7 @@ impl AnnotationState {
         // 1. If an annotation on this page is already selected and visible, check its
         //    bounding-box / endpoint / bubble-tail handles first across ALL tools
         //    (matching `hover_cursor` and VectorCraft #5477).
+        let scale_properties = tool == ToolId::Scale;
         if self.visible
             && let Some(sel_id) = self.selected_on(hit.source)
             && let Some(selected_ann) = self
@@ -346,20 +362,27 @@ impl AnnotationState {
                 .get(&hit.source)
                 .and_then(|list| list.iter().find(|a| a.id == sel_id))
                 .cloned()
-            && let Some(handle) =
-                hit_selection_handle(&selected_ann, hit.point_vis, hit.transform, hit.page_points)
+            && let Some(handle) = hit_selection_handle(
+                &selected_ann,
+                hit.point_vis,
+                hit.transform,
+                hit.page_points,
+                scale_properties,
+            )
         {
             self.drag = match handle {
                 SelectionHandle::Box(h) => {
                     let orig_bounds = selected_ann.visual_bounds(hit.transform, hit.page_points);
                     let mut scale_base = selected_ann.clone();
-                    // Dragging any resize handle on an Auto bubble smoothly upgrades it
-                    // to a fixed-width wrapping bubble while keeping `original` for Undo.
-                    if let Shape::Bubble {
-                        anchor,
-                        kind: kind @ TextKind::Point,
-                        ..
-                    } = &mut scale_base.shape
+                    // In Select mode, dragging a resize handle on an Auto bubble upgrades it
+                    // to a fixed-width wrapping bubble. In Scale mode, keep `TextKind::Point`
+                    // so the auto-fit bubble scales uniformly with its font size.
+                    if !scale_properties
+                        && let Shape::Bubble {
+                            anchor,
+                            kind: kind @ TextKind::Point,
+                            ..
+                        } = &mut scale_base.shape
                     {
                         *anchor = hit
                             .transform
@@ -377,6 +400,7 @@ impl AnnotationState {
                         scale_base,
                         handle: h,
                         orig_bounds,
+                        scale_properties,
                     })
                 }
                 SelectionHandle::LineStart => Some(ActiveDrag::ResizeEndpoint {
@@ -384,13 +408,30 @@ impl AnnotationState {
                     id: sel_id,
                     original: selected_ann,
                     is_end: false,
+                    scale_properties,
                 }),
                 SelectionHandle::LineEnd => Some(ActiveDrag::ResizeEndpoint {
                     source: hit.source,
                     id: sel_id,
                     original: selected_ann,
                     is_end: true,
+                    scale_properties,
                 }),
+                SelectionHandle::Rotate(corner) => {
+                    let center_vis = selected_ann
+                        .visual_bounds(hit.transform, hit.page_points)
+                        .center();
+                    let start_angle =
+                        (hit.point_vis.y - center_vis.y).atan2(hit.point_vis.x - center_vis.x);
+                    Some(ActiveDrag::Rotate {
+                        source: hit.source,
+                        id: sel_id,
+                        original: selected_ann,
+                        center_vis,
+                        start_angle,
+                        corner,
+                    })
+                }
                 SelectionHandle::BubbleTail => {
                     bubble_tail_info(&selected_ann, hit.transform, hit.page_points).map(
                         |(body_rect_screen, _, metrics)| ActiveDrag::ResizeBubbleTail {
@@ -487,11 +528,11 @@ impl AnnotationState {
             };
         }
 
-        // 3. Select tool (1B Smart Unified Select, also lent temporarily via Ctrl/Cmd):
+        // 3. Pointer tools (`Select` and `Scale`, also lent temporarily via Ctrl/Cmd):
         //    Double-clicking a text or bubble annotation opens inline IME editor.
         //    Clicking an annotation selects it (and starts Move drag for movable shapes).
         //    Clicking empty space clears selection and passes through to PDF text/links!
-        if tool == ToolId::Select {
+        if tool.is_pointer() {
             if self.visible
                 && let Some(list) = self.annotations.get(&hit.source)
                 && let Some(hit_id) =
@@ -769,15 +810,92 @@ impl AnnotationState {
                 scale_base,
                 handle,
                 orig_bounds,
+                scale_properties,
                 ..
             } => {
+                let rot = if scale_base.supports_rotation() {
+                    scale_base.rotation
+                } else {
+                    0.0
+                };
+                let orig_center = orig_bounds.center();
+                let local_pt = if rot.abs() > 1e-5 {
+                    super::super::geometry::rotate_vis(point_vis, orig_center, -rot)
+                } else {
+                    point_vis
+                };
+                let proportional = mods.shift
+                    || (*scale_properties
+                        && matches!(
+                            scale_base.shape,
+                            Shape::Text {
+                                kind: TextKind::Point,
+                                ..
+                            } | Shape::Bubble {
+                                kind: TextKind::Point,
+                                ..
+                            }
+                        ));
                 let scale =
-                    bbox::scale_for_drag(*orig_bounds, *handle, point_vis, mods.shift, mods.alt);
-                let resized = scale_base.scaled(tf, scale);
+                    bbox::scale_for_drag(*orig_bounds, *handle, local_pt, proportional, mods.alt);
+                let mut resized = if *scale_properties {
+                    let (ax, ay) = handle.axes();
+                    let factor = if ax && ay {
+                        (scale.sx.abs() * scale.sy.abs()).sqrt()
+                    } else if ax {
+                        scale.sx.abs()
+                    } else {
+                        scale.sy.abs()
+                    };
+                    scale_base.scaled_with_properties(tf, scale, *orig_bounds, factor)
+                } else {
+                    scale_base.scaled(tf, scale)
+                };
+                if rot.abs() > 1e-5 {
+                    // Keep the world-space anchor (opposite handle or center) pinned
+                    // even though the resized box rotates around its new center.
+                    let local_anchor = scale.origin;
+                    let world_before =
+                        super::super::geometry::rotate_vis(local_anchor, orig_center, rot);
+                    let new_bounds = VisRect::from_points(
+                        scale.apply(VisPoint::new(orig_bounds.x0, orig_bounds.y0)),
+                        scale.apply(VisPoint::new(orig_bounds.x1, orig_bounds.y1)),
+                    );
+                    let world_after =
+                        super::super::geometry::rotate_vis(local_anchor, new_bounds.center(), rot);
+                    let dx = world_before.x - world_after.x;
+                    let dy = world_before.y - world_after.y;
+                    if dx.abs() > 1e-6 || dy.abs() > 1e-6 {
+                        resized = resized.translated(tf, dx, dy);
+                    }
+                }
                 if let Some(list) = self.annotations.get_mut(source)
                     && let Some(slot) = list.iter_mut().find(|a| a.id == *id)
                 {
                     *slot = resized;
+                }
+            }
+            ActiveDrag::Rotate {
+                source,
+                id,
+                original,
+                center_vis,
+                start_angle,
+                ..
+            } => {
+                let angle = (point_vis.y - center_vis.y).atan2(point_vis.x - center_vis.x);
+                let raw = original.rotation + (angle - *start_angle);
+                let next_rot = if mods.shift {
+                    super::super::geometry::snap_angle_15(raw)
+                } else {
+                    super::super::geometry::normalize_radians(raw)
+                };
+                if let Some(list) = self.annotations.get_mut(source)
+                    && let Some(slot) = list.iter_mut().find(|a| a.id == *id)
+                {
+                    let mut updated = original.clone();
+                    updated.rotation = next_rot;
+                    *slot = updated;
                 }
             }
             ActiveDrag::ResizeEndpoint {
@@ -785,8 +903,16 @@ impl AnnotationState {
                 id,
                 original,
                 is_end,
+                scale_properties,
             } => {
-                let resized = drag_endpoint(original, *is_end, point_vis, tf, mods.shift);
+                let resized = drag_endpoint(
+                    original,
+                    *is_end,
+                    point_vis,
+                    tf,
+                    mods.shift,
+                    *scale_properties,
+                );
                 if let Some(list) = self.annotations.get_mut(source)
                     && let Some(slot) = list.iter_mut().find(|a| a.id == *id)
                 {
@@ -1008,6 +1134,12 @@ impl AnnotationState {
                 id,
                 original,
                 ..
+            }
+            | ActiveDrag::Rotate {
+                source,
+                id,
+                original,
+                ..
             } => {
                 if let Some(after) = self
                     .annotations
@@ -1084,7 +1216,22 @@ impl AnnotationState {
                 ActiveDrag::ResizeBubbleTail { .. } => {
                     custom(mouse::Interaction::Grabbing, CustomCursor::Grabbing)
                 }
-                ActiveDrag::ResizeBox { handle, .. } => standard(handle.cursor()),
+                ActiveDrag::ResizeBox {
+                    handle, scale_base, ..
+                } => standard(handle.cursor_rotated(scale_base.rotation)),
+                ActiveDrag::Rotate {
+                    source, id, corner, ..
+                } => {
+                    let rot = self
+                        .annotations
+                        .get(source)
+                        .and_then(|list| list.iter().find(|a| a.id == *id))
+                        .map_or(0.0, |a| a.rotation);
+                    custom(
+                        mouse::Interaction::Grabbing,
+                        rotate_cursor_for(*corner, rot),
+                    )
+                }
                 ActiveDrag::ResizeEndpoint { .. } => {
                     custom(mouse::Interaction::Crosshair, CustomCursor::OpenCrosshair)
                 }
@@ -1108,19 +1255,24 @@ impl AnnotationState {
                         CustomCursor::TypeWidget,
                     ));
                 }
-                if let Some(handle) =
-                    hit_selection_handle(ann, hit.point_vis, hit.transform, hit.page_points)
-                {
-                    return Some(ResolvedCursor {
-                        interaction: handle.cursor(),
-                        custom: match handle {
-                            SelectionHandle::LineStart | SelectionHandle::LineEnd => {
-                                CustomCursor::OpenCrosshair
-                            }
-                            SelectionHandle::Box(_) | SelectionHandle::BubbleTail => {
-                                CustomCursor::None
-                            }
+                if let Some(handle) = hit_selection_handle(
+                    ann,
+                    hit.point_vis,
+                    hit.transform,
+                    hit.page_points,
+                    tool == ToolId::Scale,
+                ) {
+                    return Some(match handle {
+                        SelectionHandle::Box(h) => standard(h.cursor_rotated(ann.rotation)),
+                        SelectionHandle::Rotate(corner) => custom(
+                            mouse::Interaction::Grab,
+                            rotate_cursor_for(corner, ann.rotation),
+                        ),
+                        SelectionHandle::LineStart | SelectionHandle::LineEnd => ResolvedCursor {
+                            interaction: handle.cursor(),
+                            custom: CustomCursor::OpenCrosshair,
                         },
+                        SelectionHandle::BubbleTail => standard(handle.cursor()),
                     });
                 }
                 if ((tool == ToolId::Text && matches!(ann.shape, Shape::Text { .. }))
@@ -1140,7 +1292,7 @@ impl AnnotationState {
                 }
             }
 
-            if tool == ToolId::Select
+            if tool.is_pointer()
                 && self.visible
                 && let Some(list) = self.annotations.get(&hit.source)
                 && let Some(hit_id) =
@@ -1160,14 +1312,14 @@ impl AnnotationState {
             }
         }
 
-        if tool == ToolId::Select {
-            if temp_select && self.active_tool != ToolId::Select {
+        if tool.is_pointer() {
+            if temp_select && !self.active_tool.is_pointer() {
                 return Some(custom(
                     mouse::Interaction::Idle,
                     CustomCursor::SelectionArrow,
                 ));
             }
-            // Permanent Select over empty page/canvas: let the viewer check PDF
+            // Permanent Select/Scale over empty page/canvas: let the viewer check PDF
             // links/text first, then fall back to `CustomCursor::SelectionArrow`.
             None
         } else {
@@ -1186,9 +1338,28 @@ impl AnnotationState {
                     mouse::Interaction::Crosshair,
                     CustomCursor::OpenCrosshair,
                 )),
-                ToolId::Select => None,
+                ToolId::Select | ToolId::Scale => None,
             }
         }
+    }
+}
+
+/// Maps a corner handle plus the annotation's current clockwise `rotation` to one
+/// of the 4 Figma-style directional curved rotate cursors.
+fn rotate_cursor_for(corner: bbox::Handle, rotation: f32) -> CustomCursor {
+    let base = match corner {
+        bbox::Handle::TopLeft => 0,
+        bbox::Handle::TopRight => 1,
+        bbox::Handle::BottomRight => 2,
+        bbox::Handle::BottomLeft => 3,
+        _ => 0,
+    };
+    let step = (rotation / std::f32::consts::FRAC_PI_2).round() as i32;
+    match (base + step).rem_euclid(4) {
+        0 => CustomCursor::RotateTopLeft,
+        1 => CustomCursor::RotateTopRight,
+        2 => CustomCursor::RotateBottomRight,
+        _ => CustomCursor::RotateBottomLeft,
     }
 }
 

@@ -631,7 +631,12 @@ fn launch(address: &str) -> std::io::Result<()> {
 fn launch(address: &str) -> std::io::Result<()> {
     use std::process::{Command, Stdio};
 
-    let status = Command::new("xdg-open")
+    let program = if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "xdg-open"
+    };
+    let status = Command::new(program)
         .arg(address)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

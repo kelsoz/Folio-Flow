@@ -3626,8 +3626,17 @@ fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edi
     app.annotation
         .pointer_drag(hit1.point_vis, hit1.transform, PointerMods::default());
     assert!(app.annotation.pointer_up().recorded_edit);
+    assert!(app.annotation.selected().is_none());
     app.record_annotation_undo();
     assert_eq!(app.undo_timeline.len(), 1);
+
+    // Select the drawn rectangle before adjusting its stroke width and opacity sliders.
+    let _ = app.update(Message::Annotation(AnnotationMessage::SelectTool(
+        ToolId::Select,
+    )));
+    assert!(app.annotation.pointer_down(hit0, false).consumed);
+    let _ = app.annotation.pointer_up();
+    assert!(app.annotation.selected().is_some());
 
     // 2. Drag StrokeWidth slider across 8 ticks -> App::undo_timeline grows by only 1!
     for w in [3.0, 4.0, 5.5, 7.0, 8.5, 9.5, 11.0, 12.0] {
@@ -4187,4 +4196,25 @@ fn annotation_mode_image_drop_inserts_on_canvas_and_opens_outside_canvas() {
     assert!(app.opening.is_some());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_updates_keeps_about_dialog_open_and_shows_toast() {
+    let (mut app, _) = App::boot(Options::default());
+    let _ = app.update(Message::ShowAbout);
+    assert_eq!(
+        app.dialog.as_ref().map(|dialog| dialog.kind),
+        Some(dialog::Kind::About)
+    );
+
+    let _ = app.update(Message::CheckUpdates);
+    assert_eq!(
+        app.dialog.as_ref().map(|dialog| dialog.kind),
+        Some(dialog::Kind::About),
+        "CheckUpdates should keep the About dialog open"
+    );
+    assert!(
+        app.toast.is_some(),
+        "CheckUpdates should surface a toast confirming the copied update command"
+    );
 }

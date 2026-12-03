@@ -328,6 +328,7 @@ pub enum Message {
     OpenExternal(PathBuf),
     ClearReading,
     OpenProject(bool),
+    CheckUpdates,
     DefaultPdf,
     DefaultPdfResult(Result<(), String>),
     Find,

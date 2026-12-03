@@ -67,7 +67,7 @@ const AUTO_SCROLL_EDGE: f32 = 26.0;
 const AUTO_SCROLL_STEP: f32 = 20.0;
 const EXTERNAL_GAP: f32 = 48.0;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct PageLayout {
     rows: Vec<f32>,
     tops: Vec<f32>,
@@ -1080,7 +1080,8 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
         layout.height += EXTERNAL_GAP;
     }
 
-    crate::ui::tactile::redraw_pump(
+    let overlay_layout = layout.clone();
+    let base = crate::ui::tactile::redraw_pump(
         canvas::Canvas::new(Canvas {
             external_slot,
             external_label: app.external_drop.label(app.language),
@@ -1108,7 +1109,73 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
         })
         .width(Fill)
         .height(Fill),
-    )
+    );
+
+    crate::ui::with_overlay_layer(base, move |renderer, bounds| {
+        if !app.annotation.visible || !app.annotation.has_any_annotations() {
+            return;
+        }
+        let Some(doc) = app.viewer.document() else {
+            return;
+        };
+        let page_count = app.viewer.page_count();
+        if page_count == 0 {
+            return;
+        }
+        let first = (overlay_layout.slot_at(app.sidebar.offset) as usize).saturating_sub(OVERSCAN);
+        let last =
+            (overlay_layout.slot_at(app.sidebar.offset + bounds.height) as usize + OVERSCAN + 2)
+                .min(page_count as usize);
+        let max_width = (bounds.width - 36.0).clamp(88.0, PAGE_MAX_WIDTH);
+        let center_x = bounds.width / 2.0;
+        let viewport_local = Rectangle::with_size(bounds.size());
+        let edits = app.edits.current();
+
+        for slot in first.saturating_sub(1)..last.min(page_count as usize) {
+            let slot = slot as u32;
+            let source = app.order.source_at(slot);
+            let rotating = app
+                .edit_animation
+                .as_ref()
+                .and_then(|animation| animation.rotation(slot))
+                .filter(|page| page.snapshot.thumbnail.is_some());
+            if rotating.is_some() {
+                continue;
+            }
+            if app
+                .annotation
+                .page_annotations(source)
+                .is_none_or(|list| list.is_empty())
+            {
+                continue;
+            }
+            let y = overlay_layout.slot_top(slot) - app.sidebar.offset;
+            let document_slot = app.viewer_order.slot_of(source).unwrap_or(slot);
+            let size = doc.pages[document_slot as usize];
+            let (width, height) = fit_page(size, max_width, PAGE_MAX_HEIGHT);
+            let picture = Rectangle {
+                x: (center_x - width / 2.0).round(),
+                y: (y + CARD_PAD_TOP).round(),
+                width,
+                height,
+            };
+            if picture.intersection(&viewport_local).is_none() {
+                continue;
+            }
+            let mut ann_frame = canvas::Frame::new(renderer, bounds.size());
+            if crate::annotation::render::draw_thumbnail_annotations(
+                &mut ann_frame,
+                &app.annotation,
+                source,
+                picture,
+                edits.rotation_of(source),
+                Size::new(size.width, size.height),
+            ) {
+                use iced::advanced::graphics::geometry::Renderer as _;
+                renderer.draw_geometry(ann_frame.into_geometry());
+            }
+        }
+    })
 }
 
 struct Canvas<'a> {

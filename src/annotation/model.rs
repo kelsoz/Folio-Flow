@@ -233,7 +233,7 @@ pub fn layout_text_paragraphs<'a>(
     line_height: f32,
     paragraph_spacing: f32,
 ) -> (Vec<PositionedParagraph<'a>>, Size) {
-    let font_px = font_px.max(6.0);
+    let font_px = font_px.max(1.0);
     let line_h = line_height.max(1.0);
     let key = TextLayoutKey {
         content: content.to_owned(),
@@ -344,9 +344,43 @@ pub struct Annotation {
     pub id: AnnotationId,
     pub shape: Shape,
     pub style: AnnotationStyle,
+    /// Clockwise rotation in radians around the annotation's visual bounding-box center.
+    #[serde(default)]
+    pub rotation: f32,
 }
 
 impl Annotation {
+    /// Whether this annotation supports interactive corner rotation (Figma-style).
+    pub fn supports_rotation(&self) -> bool {
+        !matches!(
+            self.shape,
+            Shape::Line { .. } | Shape::Arrow { .. } | Shape::Highlight { .. }
+        )
+    }
+
+    /// Axis-aligned bounding box in visual page space that encloses this
+    /// annotation after applying [`Self::rotation`] around its unrotated center.
+    pub fn rotated_visual_bounds(&self, tf: PageTransform, page_points: Size) -> VisRect {
+        let local = self.visual_bounds(tf, page_points);
+        if self.rotation.abs() <= 1e-5 || !self.supports_rotation() {
+            return local;
+        }
+        let center = local.center();
+        let corners = [
+            super::geometry::rotate_vis(VisPoint::new(local.x0, local.y0), center, self.rotation),
+            super::geometry::rotate_vis(VisPoint::new(local.x1, local.y0), center, self.rotation),
+            super::geometry::rotate_vis(VisPoint::new(local.x1, local.y1), center, self.rotation),
+            super::geometry::rotate_vis(VisPoint::new(local.x0, local.y1), center, self.rotation),
+        ];
+        let mut r = VisRect::new(corners[0].x, corners[0].y, corners[0].x, corners[0].y);
+        for c in &corners[1..] {
+            r.x0 = r.x0.min(c.x);
+            r.y0 = r.y0.min(c.y);
+            r.x1 = r.x1.max(c.x);
+            r.y1 = r.y1.max(c.y);
+        }
+        r
+    }
     pub fn tool_id(&self) -> ToolId {
         match &self.shape {
             Shape::Rect { .. } => ToolId::Rect,
@@ -432,7 +466,7 @@ impl Annotation {
                 content,
                 ..
             } => {
-                let font_px = tf.stroke_px(self.style.font_size, page_points).max(8.0);
+                let font_px = tf.stroke_px(self.style.font_size, page_points).max(1.0);
                 match *kind {
                     TextKind::Point => {
                         let tl = tf.norm_to_vis(*anchor);
@@ -491,7 +525,7 @@ impl Annotation {
     /// Ensures at least a grabbable portion of this annotation stays inside the
     /// visible page bounds `[0, aspect] x [0, 1]` so it can never be lost off-page.
     pub fn clamped_visible_on_page(&self, tf: PageTransform, page_points: Size) -> Self {
-        let bounds = self.visual_bounds(tf, page_points);
+        let bounds = self.rotated_visual_bounds(tf, page_points);
         let aspect = tf.aspect();
         let min_x = tf
             .px_to_vis(16.0)
@@ -592,6 +626,7 @@ impl Annotation {
             id: self.id,
             shape,
             style: self.style,
+            rotation: self.rotation,
         }
     }
 
@@ -693,7 +728,67 @@ impl Annotation {
             id: self.id,
             shape,
             style: self.style,
+            rotation: self.rotation,
         }
+    }
+
+    /// Returns a scaled copy transformed by `scale` in visual page space that
+    /// also scales dimensional style properties (`stroke_width`, `corner_radius`,
+    /// `font_size`) by `factor` (used by `ToolId::Scale`).
+    pub fn scaled_with_properties(
+        &self,
+        tf: PageTransform,
+        scale: ScaleTransform,
+        orig_bounds: VisRect,
+        factor: f32,
+    ) -> Self {
+        let mut out = self.scaled(tf, scale);
+        match &mut out.shape {
+            Shape::Text {
+                anchor,
+                kind: TextKind::Point,
+                ..
+            }
+            | Shape::Bubble {
+                anchor,
+                kind: TextKind::Point,
+                ..
+            } => {
+                let p0 = scale.apply(VisPoint::new(orig_bounds.x0, orig_bounds.y0));
+                let p1 = scale.apply(VisPoint::new(orig_bounds.x1, orig_bounds.y1));
+                let r = VisRect::from_points(p0, p1);
+                *anchor = tf.vis_to_norm(VisPoint::new(r.x0, r.y0));
+            }
+            _ => {}
+        }
+
+        let factor = factor.abs();
+        if factor.is_finite() && factor > 1e-4 {
+            match &out.shape {
+                Shape::Rect { .. } => {
+                    if out.style.stroke_width > 0.0 {
+                        out.style.stroke_width = (out.style.stroke_width * factor).clamp(0.5, 64.0);
+                    }
+                    if out.style.corner_radius > 0.0 {
+                        out.style.corner_radius =
+                            (out.style.corner_radius * factor).clamp(0.0, 256.0);
+                    }
+                }
+                Shape::Ellipse { .. }
+                | Shape::Line { .. }
+                | Shape::Arrow { .. }
+                | Shape::Freehand { .. } => {
+                    if out.style.stroke_width > 0.0 {
+                        out.style.stroke_width = (out.style.stroke_width * factor).clamp(0.5, 64.0);
+                    }
+                }
+                Shape::Text { .. } | Shape::Bubble { .. } => {
+                    out.style.font_size = (out.style.font_size * factor).clamp(6.0, 240.0);
+                }
+                Shape::Highlight { .. } | Shape::Image { .. } => {}
+            }
+        }
+        out
     }
 
     /// Returns a copy whose normalized coordinates are baked into a page rotated
@@ -800,6 +895,7 @@ impl Annotation {
             id: self.id,
             shape,
             style: self.style,
+            rotation: self.rotation,
         }
     }
 }
@@ -842,6 +938,7 @@ mod tests {
                     b: NormPoint::new(0.45, 0.42),
                 },
                 style: AnnotationStyle::default_shape(),
+                rotation: 0.0,
             },
             Annotation {
                 id: AnnotationId(2),
@@ -850,6 +947,7 @@ mod tests {
                     b: NormPoint::new(0.55, 0.60),
                 },
                 style: AnnotationStyle::default_shape(),
+                rotation: 0.0,
             },
             Annotation {
                 id: AnnotationId(3),
@@ -858,6 +956,7 @@ mod tests {
                     end: NormPoint::new(0.65, 0.70),
                 },
                 style: AnnotationStyle::default_shape(),
+                rotation: 0.0,
             },
             Annotation {
                 id: AnnotationId(4),
@@ -865,6 +964,7 @@ mod tests {
                     quads: vec![(NormPoint::new(0.10, 0.30), NormPoint::new(0.60, 0.34))],
                 },
                 style: AnnotationStyle::default_highlight(),
+                rotation: 0.0,
             },
             Annotation {
                 id: AnnotationId(5),
@@ -876,6 +976,7 @@ mod tests {
                     ],
                 },
                 style: AnnotationStyle::default_freehand(),
+                rotation: 0.0,
             },
             Annotation {
                 id: AnnotationId(6),
@@ -885,6 +986,7 @@ mod tests {
                     content: "旋转对齐测试".into(),
                 },
                 style: AnnotationStyle::default_text(),
+                rotation: 0.0,
             },
             Annotation {
                 id: AnnotationId(7),
@@ -896,6 +998,7 @@ mod tests {
                     content: "区域文字旋转后仍与实时预览一致".into(),
                 },
                 style: AnnotationStyle::default_text(),
+                rotation: 0.0,
             },
             Annotation {
                 id: AnnotationId(8),
@@ -906,6 +1009,7 @@ mod tests {
                     content: "气泡批注 [标签] [[重点]]".into(),
                 },
                 style: AnnotationStyle::default_bubble(),
+                rotation: 0.0,
             },
         ];
 

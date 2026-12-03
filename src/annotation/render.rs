@@ -106,13 +106,221 @@ pub fn draw_page_annotations<'a>(
     selected_ann
 }
 
+/// Draws committed annotations for `source` directly in thumbnail `picture`
+/// coordinates, clipped strictly to `picture` (used by Sidebar & Organizer).
+///
+/// Must be submitted inside a dedicated `renderer.with_layer` above the base
+/// PDF thumbnail images so vector meshes render on top of `draw_image`.
+pub fn draw_thumbnail_annotations(
+    frame: &mut Frame,
+    state: &AnnotationState,
+    source: PageSourceId,
+    picture: Rectangle,
+    rotation: u8,
+    page_points: Size,
+) -> bool {
+    if !state.visible
+        || picture.width < 1.0
+        || picture.height < 1.0
+        || page_points.width <= 0.0
+        || page_points.height <= 0.0
+    {
+        return false;
+    }
+    let Some(list) = state.page_annotations(source) else {
+        return false;
+    };
+    if list.is_empty() {
+        return false;
+    }
+    let tf = PageTransform::new(picture, rotation);
+    frame.with_clip(picture, |frame| {
+        for ann in list {
+            draw_thumbnail_annotation(frame, ann, tf, picture, page_points);
+        }
+    });
+    true
+}
+
+fn draw_thumbnail_annotation(
+    frame: &mut Frame,
+    ann: &Annotation,
+    tf: PageTransform,
+    picture: Rectangle,
+    page_points: Size,
+) {
+    if ann.rotation.abs() > 1e-5 && ann.supports_rotation() {
+        let center = if matches!(ann.shape, Shape::Bubble { .. }) {
+            let page_tf =
+                PageTransform::new(Rectangle::new(Point::ORIGIN, page_points), tf.rotation);
+            let b = ann.visual_bounds(page_tf, page_points);
+            let sx = picture.width / page_points.width;
+            let sy = picture.height / page_points.height;
+            let c = page_tf.vis_to_screen(b.center());
+            Point::new(picture.x + c.x * sx, picture.y + c.y * sy)
+        } else {
+            tf.vis_to_screen(ann.visual_bounds(tf, page_points).center())
+        };
+        frame.with_save(|frame| {
+            frame.translate(iced::Vector::new(center.x, center.y));
+            frame.rotate(ann.rotation);
+            frame.translate(iced::Vector::new(-center.x, -center.y));
+            draw_thumbnail_annotation_local(frame, ann, tf, picture, page_points);
+        });
+    } else {
+        draw_thumbnail_annotation_local(frame, ann, tf, picture, page_points);
+    }
+}
+
+fn draw_thumbnail_annotation_local(
+    frame: &mut Frame,
+    ann: &Annotation,
+    tf: PageTransform,
+    picture: Rectangle,
+    page_points: Size,
+) {
+    let style = ann.style;
+    match &ann.shape {
+        Shape::Text {
+            anchor,
+            kind,
+            content,
+        } => {
+            if content.is_empty() {
+                return;
+            }
+            let stroke_color = rgba_with_opacity(style.color, style.opacity);
+            let font_px = tf.stroke_px(style.font_size, page_points).max(2.0);
+            let line_h = style.line_height.max(1.0);
+            match *kind {
+                TextKind::Point => {
+                    let pos = tf.norm_to_screen(*anchor);
+                    let max_w = (picture.x + picture.width - pos.x).max(font_px);
+                    frame.fill_text(CanvasText {
+                        content: content.clone(),
+                        position: pos,
+                        max_width: max_w,
+                        color: stroke_color,
+                        size: font_px.into(),
+                        line_height: iced::widget::text::LineHeight::Relative(line_h),
+                        font: crate::ui::font(),
+                        shaping: iced::widget::text::Shaping::Advanced,
+                        ..CanvasText::default()
+                    });
+                }
+                TextKind::Area { end } => {
+                    let p0 = tf.norm_to_screen(*anchor);
+                    let p1 = tf.norm_to_screen(end);
+                    let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
+                    let size = Size::new(
+                        (p1.x - p0.x).abs().max(font_px),
+                        (p1.y - p0.y).abs().max(font_px * line_h),
+                    );
+                    let Some(clip) = Rectangle::new(tl, size).intersection(&picture) else {
+                        return;
+                    };
+                    frame.with_clip(clip, |frame| {
+                        frame.fill_text(CanvasText {
+                            content: content.clone(),
+                            position: tl,
+                            max_width: size.width,
+                            color: stroke_color,
+                            size: font_px.into(),
+                            line_height: iced::widget::text::LineHeight::Relative(line_h),
+                            font: crate::ui::font(),
+                            shaping: iced::widget::text::Shaping::Advanced,
+                            ..CanvasText::default()
+                        });
+                    });
+                }
+            }
+        }
+        Shape::Bubble { content, .. } => {
+            // Measure bubble at 1.0x page points so BubbleMetrics::for_font(font_px)
+            // never hits its 8px minimum clamp, then map cleanly into `picture`.
+            let page_tf =
+                PageTransform::new(Rectangle::new(Point::ORIGIN, page_points), tf.rotation);
+            let b = ann.visual_bounds(page_tf, page_points);
+            let p0 = page_tf.vis_to_screen(VisPoint::new(b.x0, b.y0));
+            let p1 = page_tf.vis_to_screen(VisPoint::new(b.x1, b.y1));
+            let sx = picture.width / page_points.width;
+            let sy = picture.height / page_points.height;
+            let body = Rectangle::new(
+                Point::new(picture.x + p0.x * sx, picture.y + p0.y * sy),
+                Size::new(((p1.x - p0.x) * sx).max(4.0), ((p1.y - p0.y) * sy).max(4.0)),
+            );
+            let bp = bubble::BubblePalette::from_style(style);
+            let radius = (body.height * 0.28).min(body.width * 0.28).clamp(1.5, 6.0);
+            let path = rounded_rect_path(body, radius);
+            frame.fill(&path, bp.bg);
+            frame.stroke(
+                &path,
+                Stroke::default().with_width(0.75).with_color(bp.border),
+            );
+            let font_px = tf.stroke_px(style.font_size, page_points);
+            if !content.is_empty() && font_px >= 2.0 && body.width > 6.0 && body.height > 4.0 {
+                let pad_x = (body.width * 0.12).min(4.0);
+                let pad_y = (body.height * 0.14).min(3.0);
+                let text_rect = Rectangle::new(
+                    Point::new(body.x + pad_x, body.y + pad_y),
+                    Size::new(
+                        (body.width - pad_x * 2.0).max(1.0),
+                        (body.height - pad_y * 2.0).max(1.0),
+                    ),
+                );
+                if let Some(clip) = text_rect.intersection(&picture) {
+                    frame.with_clip(clip, |frame| {
+                        frame.fill_text(CanvasText {
+                            content: content.clone(),
+                            position: text_rect.position(),
+                            max_width: text_rect.width,
+                            color: bp.text,
+                            size: font_px.into(),
+                            line_height: iced::widget::text::LineHeight::Relative(1.35),
+                            font: crate::ui::font(),
+                            shaping: iced::widget::text::Shaping::Advanced,
+                            ..CanvasText::default()
+                        });
+                    });
+                }
+            }
+        }
+        _ => {
+            draw_annotation_local(frame, ann, tf, page_points);
+        }
+    }
+}
+
 /// Draws the Illustrator selection bounding box, 8 handles, and VectorCraft's
 /// Point/Area Type conversion widget circle unclipped over the page.
+/// When `allow_point_text_box` is `true` (`ToolId::Scale`), Point Type also
+/// displays its 8 resize handles so its font size can be scaled interactively.
 pub fn draw_selection_overlay(
     frame: &mut Frame,
     ann: &Annotation,
     tf: PageTransform,
     page_points: Size,
+    allow_point_text_box: bool,
+) {
+    if ann.rotation.abs() > 1e-5 && ann.supports_rotation() {
+        let center = tf.vis_to_screen(ann.visual_bounds(tf, page_points).center());
+        frame.with_save(|frame| {
+            frame.translate(iced::Vector::new(center.x, center.y));
+            frame.rotate(ann.rotation);
+            frame.translate(iced::Vector::new(-center.x, -center.y));
+            draw_selection_overlay_local(frame, ann, tf, page_points, allow_point_text_box);
+        });
+    } else {
+        draw_selection_overlay_local(frame, ann, tf, page_points, allow_point_text_box);
+    }
+}
+
+fn draw_selection_overlay_local(
+    frame: &mut Frame,
+    ann: &Annotation,
+    tf: PageTransform,
+    page_points: Size,
+    allow_point_text_box: bool,
 ) {
     let outline_stroke = Stroke::default().with_width(1.0).with_color(SELECTION_BLUE);
 
@@ -142,6 +350,9 @@ pub fn draw_selection_overlay(
             let bounds = ann.visual_bounds(tf, page_points);
             match kind {
                 TextKind::Area { .. } => {
+                    draw_eight_handle_box(frame, bounds, tf, outline_stroke);
+                }
+                TextKind::Point if allow_point_text_box => {
                     draw_eight_handle_box(frame, bounds, tf, outline_stroke);
                 }
                 TextKind::Point => {
@@ -238,6 +449,25 @@ fn draw_handle_square(frame: &mut Frame, center: Point) {
 }
 
 fn draw_annotation(frame: &mut Frame, ann: &Annotation, tf: PageTransform, page_points: Size) {
+    if ann.rotation.abs() > 1e-5 && ann.supports_rotation() {
+        let center = tf.vis_to_screen(ann.visual_bounds(tf, page_points).center());
+        frame.with_save(|frame| {
+            frame.translate(iced::Vector::new(center.x, center.y));
+            frame.rotate(ann.rotation);
+            frame.translate(iced::Vector::new(-center.x, -center.y));
+            draw_annotation_local(frame, ann, tf, page_points);
+        });
+    } else {
+        draw_annotation_local(frame, ann, tf, page_points);
+    }
+}
+
+fn draw_annotation_local(
+    frame: &mut Frame,
+    ann: &Annotation,
+    tf: PageTransform,
+    page_points: Size,
+) {
     let style = ann.style;
     let stroke_color = rgba_with_opacity(style.color, style.opacity);
     let fill_color = rgba_with_opacity(style.fill_color, style.opacity);
@@ -394,7 +624,7 @@ fn draw_annotation(frame: &mut Frame, ann: &Annotation, tf: PageTransform, page_
             if content.is_empty() {
                 return;
             }
-            let font_px = tf.stroke_px(style.font_size, page_points).max(6.0);
+            let font_px = tf.stroke_px(style.font_size, page_points).max(1.0);
             let line_h = style.line_height.max(1.0);
             match *kind {
                 TextKind::Point => {
@@ -466,7 +696,7 @@ fn draw_annotation(frame: &mut Frame, ann: &Annotation, tf: PageTransform, page_
             tail,
             content,
         } => {
-            let font_px = tf.stroke_px(style.font_size, page_points).max(8.0);
+            let font_px = tf.stroke_px(style.font_size, page_points).max(1.0);
             let bounds = ann.visual_bounds(tf, page_points);
             let tl = tf.vis_to_screen(VisPoint::new(bounds.x0, bounds.y0));
             let br = tf.vis_to_screen(VisPoint::new(bounds.x1, bounds.y1));

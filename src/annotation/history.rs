@@ -291,6 +291,7 @@ mod tests {
                 b: NormPoint::new(x + 0.2, 0.3),
             },
             style: AnnotationStyle::default_shape(),
+            rotation: 0.0,
         }
     }
 

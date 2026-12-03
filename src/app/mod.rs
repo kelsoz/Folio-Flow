@@ -86,6 +86,9 @@ pub struct App {
     pub toolbar_hover_amount: Tween,
     pub window_maximized: bool,
     window_state_revision: u64,
+    saved_window: crate::preferences::WindowPreferences,
+    pending_initial_maximize_until: Option<Instant>,
+    window_prefs_save_at: Option<Instant>,
     window_shown: bool,
     last_menu_state: Option<macos_menu::MenuState>,
     pub page_input: String,
@@ -234,6 +237,17 @@ impl App {
         } else {
             Vec::new()
         };
+        let saved_window = if cfg!(test) {
+            crate::preferences::WindowPreferences::default()
+        } else {
+            crate::preferences::load_window_preferences()
+        };
+        let pending_initial_maximize_until =
+            (!cfg!(test) && options.window_size.is_none() && saved_window.maximized)
+                .then(|| Instant::now() + Duration::from_secs(2));
+        let initial_window_size = options
+            .window_size
+            .unwrap_or_else(|| Size::new(saved_window.width, saved_window.height));
         let mut app = Self {
             engine,
             events,
@@ -241,7 +255,7 @@ impl App {
             pending,
             viewer,
             view_mode: ViewMode::Reader,
-            window_size: options.window_size.unwrap_or(WINDOW),
+            window_size: initial_window_size,
             view_transition: None,
             order: PageOrder::default(),
             edits: EditHistory::default(),
@@ -270,6 +284,9 @@ impl App {
             toolbar_hover_amount: Tween::new(0.0),
             window_maximized: false,
             window_state_revision: 0,
+            saved_window,
+            pending_initial_maximize_until,
+            window_prefs_save_at: None,
             window_shown: !cfg!(windows) || cfg!(test),
             last_menu_state: None,
             page_input: String::new(),
@@ -424,6 +441,11 @@ impl App {
                 app.open_in_background_tab(path);
             }
         }
+        let restore_maximized = if app.pending_initial_maximize_until.is_some() {
+            native_window::maximize_on_boot_task()
+        } else {
+            Task::none()
+        };
         let bring_to_front = if app.options.new_window {
             native_window::activate_foreground_task()
         } else {
@@ -439,6 +461,7 @@ impl App {
                 open_file_events,
                 scale,
                 maximized,
+                restore_maximized,
                 system_theme,
                 bring_to_front,
             ]),
@@ -889,6 +912,12 @@ impl App {
         Subscription::batch(subscriptions)
     }
 
+    pub(super) fn flush_window_preferences(&mut self) {
+        if self.window_prefs_save_at.take().is_some() && !cfg!(test) {
+            let _ = crate::preferences::save_window_preferences(self.saved_window);
+        }
+    }
+
     pub(crate) fn has_pending_engine_events(&self) -> bool {
         self.pending.load(Ordering::Acquire)
     }
@@ -1198,7 +1227,10 @@ fn window_icon() -> Option<window::Icon> {
 }
 
 pub fn run(options: Options) -> iced::Result {
-    let size = options.window_size.unwrap_or(WINDOW);
+    let saved = crate::preferences::load_window_preferences();
+    let size = options
+        .window_size
+        .unwrap_or_else(|| Size::new(saved.width, saved.height));
 
     iced::application(move || App::boot(options.clone()), App::update, App::view)
         .executor::<Executor>()

@@ -179,6 +179,39 @@ pub fn unrotate_norm(x: f32, y: f32, turns: u8) -> (f32, f32) {
     rotate_norm(x, y, (4 - (turns % 4)) % 4)
 }
 
+/// Rotates `point` clockwise around `center` by `radians` in visual space (y-down).
+pub fn rotate_vis(point: VisPoint, center: VisPoint, radians: f32) -> VisPoint {
+    if radians.abs() <= 1e-6 {
+        return point;
+    }
+    let (sin, cos) = radians.sin_cos();
+    let dx = point.x - center.x;
+    let dy = point.y - center.y;
+    VisPoint::new(
+        center.x + dx * cos - dy * sin,
+        center.y + dx * sin + dy * cos,
+    )
+}
+
+/// Normalizes an angle in radians to `(-PI, PI]`, clamping near-zero values to `0.0`.
+pub fn normalize_radians(radians: f32) -> f32 {
+    if !radians.is_finite() {
+        return 0.0;
+    }
+    let tau = std::f32::consts::TAU;
+    let mut r = (radians + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI;
+    if r <= -std::f32::consts::PI {
+        r = std::f32::consts::PI;
+    }
+    if r.abs() < 1e-4 { 0.0 } else { r }
+}
+
+/// Snaps an angle in radians to the nearest 15° increment (Figma / Illustrator Shift-rotate).
+pub fn snap_angle_15(radians: f32) -> f32 {
+    let step = std::f32::consts::FRAC_PI_6 * 0.5; // 15 deg
+    normalize_radians((radians / step).round() * step)
+}
+
 /// Snaps vector `(dx, dy)` to the nearest multiple of 45° (VectorCraft `constrain_angle`).
 pub fn constrain_angle_45(dx: f32, dy: f32) -> (f32, f32) {
     let len = dx.hypot(dy);

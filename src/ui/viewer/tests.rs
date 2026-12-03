@@ -1904,6 +1904,7 @@ fn offscreen_previous_page_annotations_do_not_corrupt_next_page_freehand_or_hand
             id: AnnotationId(1),
             shape: Shape::Freehand { points: p0_pts },
             style: AnnotationStyle::default_freehand(),
+            rotation: 0.0,
         }],
     );
     pages.insert(
@@ -1912,6 +1913,7 @@ fn offscreen_previous_page_annotations_do_not_corrupt_next_page_freehand_or_hand
             id: AnnotationId(2),
             shape: Shape::Freehand { points: p1_pts },
             style: AnnotationStyle::default_freehand(),
+            rotation: 0.0,
         }],
     );
 

@@ -123,7 +123,7 @@ pub fn render_annotations_tight_pixmap(
     let mut max_y = f32::NEG_INFINITY;
 
     for ann in annotations {
-        let bounds = ann.visual_bounds(pt_tf, page_points);
+        let bounds = ann.rotated_visual_bounds(pt_tf, page_points);
         let tl = pt_tf.vis_to_screen(VisPoint::new(bounds.x0, bounds.y0));
         let br = pt_tf.vis_to_screen(VisPoint::new(bounds.x1, bounds.y1));
         let pad = match &ann.shape {
@@ -222,12 +222,74 @@ fn draw_single_annotation(
     ox: f32,
     oy: f32,
 ) {
+    let has_rot = ann.rotation.abs() > 1e-5 && ann.supports_rotation();
+    let rot_center = has_rot.then(|| tf.vis_to_screen(ann.visual_bounds(tf, page_points).center()));
+
+    // Text and Bubble draw glyphs directly into pixmap pixels; when rotated,
+    // render unrotated into a tight temporary pixmap and blit with rotation.
+    if let Some(center) = rot_center
+        && matches!(ann.shape, Shape::Text { .. } | Shape::Bubble { .. })
+    {
+        let local = ann.visual_bounds(tf, page_points);
+        let tl = tf.vis_to_screen(VisPoint::new(local.x0, local.y0));
+        let br = tf.vis_to_screen(VisPoint::new(local.x1, local.y1));
+        let pad = match &ann.shape {
+            Shape::Bubble { .. } => {
+                tf.stroke_px(ann.style.font_size.max(8.0), page_points) * 1.6 + 12.0
+            }
+            _ => 10.0,
+        };
+        let tmp_x = (tl.x - pad).floor();
+        let tmp_y = (tl.y - pad).floor();
+        let tmp_w = ((br.x + pad).ceil() - tmp_x).max(1.0) as u32;
+        let tmp_h = ((br.y + pad).ceil() - tmp_y).max(1.0) as u32;
+        if let Some(mut tmp) = Pixmap::new(tmp_w, tmp_h) {
+            let mut unrotated = ann.clone();
+            unrotated.rotation = 0.0;
+            draw_single_annotation(
+                &mut tmp,
+                swash_cache,
+                &unrotated,
+                tf,
+                page_points,
+                tmp_x,
+                tmp_y,
+            );
+            let blit_xform = Transform::from_translate(tmp_x - ox, tmp_y - oy).post_rotate_at(
+                ann.rotation.to_degrees(),
+                center.x - ox,
+                center.y - oy,
+            );
+            pixmap.draw_pixmap(
+                0,
+                0,
+                tmp.as_ref(),
+                &tiny_skia::PixmapPaint {
+                    opacity: 1.0,
+                    blend_mode: tiny_skia::BlendMode::SourceOver,
+                    quality: tiny_skia::FilterQuality::Bilinear,
+                },
+                blit_xform,
+                None,
+            );
+        }
+        return;
+    }
+
     let style = ann.style;
     let stroke_color = rgba_with_opacity(style.color, style.opacity);
     let fill_color = rgba_with_opacity(style.fill_color, style.opacity);
     let stroke_px = tf.stroke_px(style.stroke_width, page_points);
     let unit_px = tf.stroke_px(1.0, page_points);
-    let xform = Transform::from_translate(-ox, -oy);
+    let xform = if let Some(center) = rot_center {
+        Transform::from_translate(-ox, -oy).post_rotate_at(
+            ann.rotation.to_degrees(),
+            center.x - ox,
+            center.y - oy,
+        )
+    } else {
+        Transform::from_translate(-ox, -oy)
+    };
 
     match &ann.shape {
         Shape::Image { a, b, png, .. } => {
@@ -264,7 +326,9 @@ fn draw_single_annotation(
                 }
                 let sx = dst_w / cached.width as f32;
                 let sy = dst_h / cached.height as f32;
-                let img_xform = Transform::from_scale(sx, sy).post_translate(tl.x - ox, tl.y - oy);
+                let img_xform = Transform::from_scale(sx, sy)
+                    .post_translate(tl.x, tl.y)
+                    .post_concat(xform);
                 pixmap.draw_pixmap(
                     0,
                     0,
@@ -442,7 +506,7 @@ fn draw_single_annotation(
             if content.is_empty() {
                 return;
             }
-            let font_px = tf.stroke_px(style.font_size, page_points).max(6.0);
+            let font_px = tf.stroke_px(style.font_size, page_points).max(1.0);
             let line_h = style.line_height.max(1.0);
             let font = crate::ui::font();
             match *kind {
@@ -515,7 +579,7 @@ fn draw_single_annotation(
             content,
             ..
         } => {
-            let font_px = tf.stroke_px(style.font_size, page_points).max(8.0);
+            let font_px = tf.stroke_px(style.font_size, page_points).max(1.0);
             let bounds = ann.visual_bounds(tf, page_points);
             let tl = tf.vis_to_screen(VisPoint::new(bounds.x0, bounds.y0));
             let br = tf.vis_to_screen(VisPoint::new(bounds.x1, bounds.y1));
@@ -675,7 +739,7 @@ fn draw_text_to_pixmap(
     if content.is_empty() || color.a <= 0.001 {
         return;
     }
-    let font_px = font_px.max(6.0);
+    let font_px = font_px.max(1.0);
     let metrics = cosmic_text::Metrics::new(font_px, font_px * line_height.max(1.0));
     let Ok(mut font_system) = iced_graphics_text::font_system().write() else {
         return;
@@ -807,6 +871,7 @@ mod tests {
                     stroke_width: 0.0,
                     ..AnnotationStyle::default_shape()
                 },
+                rotation: 0.0,
             },
             Annotation {
                 id: AnnotationId(2),
@@ -817,6 +882,7 @@ mod tests {
                     content: "核心批注 [注意] [[P0]]".into(),
                 },
                 style: AnnotationStyle::default_bubble(),
+                rotation: 0.0,
             },
         ];
 

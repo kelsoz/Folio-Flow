@@ -89,7 +89,7 @@ pub struct BubbleMetrics {
 
 impl BubbleMetrics {
     pub fn for_font(font_px: f32) -> Self {
-        let f = font_px.max(8.0);
+        let f = font_px.max(1.0);
         let pill_h = f * 1.42;
         Self {
             font_px: f,
@@ -97,7 +97,7 @@ impl BubbleMetrics {
             pad_y: f * 0.56,
             row_h: f * 1.56,
             para_extra: f * 0.52,
-            pill_font_px: (f * 0.90).max(7.0),
+            pill_font_px: (f * 0.90).max(0.9),
             pill_pad_x: f * 0.50,
             pill_h,
             pill_radius: (pill_h * 0.38).min(f * 0.58),
@@ -323,7 +323,7 @@ pub fn layout_bubble_cached(
 ) -> Arc<BubbleLayout> {
     let key = BubbleLayoutKey {
         content: content.to_owned(),
-        font_q: (font_px.max(8.0) * 32.0).round() as i32,
+        font_q: (font_px.max(1.0) * 32.0).round() as i32,
         max_w_q: max_body_width
             .filter(|w| w.is_finite())
             .map(|w| (w * 16.0).round() as i32),
@@ -673,7 +673,7 @@ pub fn draw_bubble_backdrop(
     }
 
     let main_path = build_bubble_path(body, tail, m, 0.0);
-    let border_w = 1.0 * (m.font_px / 14.0).max(0.8);
+    let border_w = (m.font_px / 14.0).clamp(0.4, 2.5);
     frame.fill(&main_path, pal.bg);
     frame.stroke(
         &main_path,
@@ -830,5 +830,23 @@ mod tests {
         assert!((light.border.a - 0.78).abs() < 1e-4);
         assert!(light.solid_pill_bg.r < 0.2);
         assert!(light.solid_pill_text.r > 0.9);
+    }
+
+    #[test]
+    fn bubble_scales_linearly_down_at_low_zoom() {
+        let m_full = BubbleMetrics::for_font(14.0);
+        let m_quarter = BubbleMetrics::for_font(3.5);
+        assert!((m_quarter.font_px / m_full.font_px - 0.25).abs() < 1e-4);
+        assert!((m_quarter.row_h / m_full.row_h - 0.25).abs() < 1e-4);
+        assert!((m_quarter.pad_x / m_full.pad_x - 0.25).abs() < 1e-4);
+        assert!((m_quarter.beak_h / m_full.beak_h - 0.25).abs() < 1e-4);
+
+        let full = layout_bubble_cached("核对数据 [关键]", 14.0, None, 0.0);
+        let quarter = layout_bubble_cached("核对数据 [关键]", 3.5, None, 0.0);
+        let ratio_h = quarter.body_size.height / full.body_size.height;
+        assert!(
+            (ratio_h - 0.25).abs() < 0.04,
+            "expected ~0.25 height ratio at 25% zoom, got {ratio_h}"
+        );
     }
 }

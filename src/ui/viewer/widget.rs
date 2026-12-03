@@ -801,6 +801,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                             selected,
                             tf,
                             page_points,
+                            overlay.state.active_tool == crate::annotation::tool::ToolId::Scale,
                         );
                         renderer.draw_geometry(selection_frame.into_geometry());
                     }

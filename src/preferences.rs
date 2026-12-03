@@ -48,6 +48,53 @@ pub enum AccentStyle {
     Blue,
 }
 
+/// Default initial window size when no previous window geometry is saved.
+pub const DEFAULT_WINDOW_WIDTH: f32 = 1360.0;
+pub const DEFAULT_WINDOW_HEIGHT: f32 = 870.0;
+const MIN_SAVED_WINDOW_WIDTH: f32 = 560.0;
+const MIN_SAVED_WINDOW_HEIGHT: f32 = 380.0;
+const MAX_SAVED_WINDOW_WIDTH: f32 = 3840.0;
+const MAX_SAVED_WINDOW_HEIGHT: f32 = 2400.0;
+
+/// Persisted window restore size and maximized state (OS handles window position).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowPreferences {
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
+impl Default for WindowPreferences {
+    fn default() -> Self {
+        Self {
+            width: DEFAULT_WINDOW_WIDTH,
+            height: DEFAULT_WINDOW_HEIGHT,
+            maximized: false,
+        }
+    }
+}
+
+impl WindowPreferences {
+    pub fn sanitized(mut self) -> Self {
+        if !self.width.is_finite() {
+            self.width = DEFAULT_WINDOW_WIDTH;
+        }
+        if !self.height.is_finite() {
+            self.height = DEFAULT_WINDOW_HEIGHT;
+        }
+        self.width = self
+            .width
+            .round()
+            .clamp(MIN_SAVED_WINDOW_WIDTH, MAX_SAVED_WINDOW_WIDTH);
+        self.height = self
+            .height
+            .round()
+            .clamp(MIN_SAVED_WINDOW_HEIGHT, MAX_SAVED_WINDOW_HEIGHT);
+        self
+    }
+}
+
 /// Persisted hidden / advanced options toggled from About -> Hidden Options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -258,6 +305,24 @@ pub fn load_open_in_tabs() -> bool {
 
 pub fn save_open_in_tabs(open_in_tabs: bool) -> io::Result<()> {
     write_bool_flag("open-in-tabs.txt", open_in_tabs)
+}
+
+pub fn load_window_preferences() -> WindowPreferences {
+    let Some(raw) =
+        directory().and_then(|dir| std::fs::read_to_string(dir.join("window.json")).ok())
+    else {
+        return WindowPreferences::default();
+    };
+    serde_json::from_str::<WindowPreferences>(&raw)
+        .map(WindowPreferences::sanitized)
+        .unwrap_or_default()
+}
+
+pub fn save_window_preferences(prefs: WindowPreferences) -> io::Result<()> {
+    let path = config_path("window.json")?;
+    let json = serde_json::to_vec(&prefs.sanitized())
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    write_bytes_atomic(&path, &json)
 }
 
 pub fn load_sidebar_width() -> Option<f32> {
@@ -731,5 +796,42 @@ mod tests {
                 "slides.pdf".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn window_preferences_sanitize_and_roundtrip() {
+        let defaults = super::WindowPreferences::default();
+        let bad = super::WindowPreferences {
+            width: f32::NAN,
+            height: f32::INFINITY,
+            maximized: true,
+        }
+        .sanitized();
+        assert_eq!(bad.width, defaults.width);
+        assert_eq!(bad.height, defaults.height);
+        assert!(bad.maximized);
+
+        let tiny = super::WindowPreferences {
+            width: 100.0,
+            height: 80.0,
+            maximized: false,
+        }
+        .sanitized();
+        assert_eq!(tiny.width, super::MIN_SAVED_WINDOW_WIDTH);
+        assert_eq!(tiny.height, super::MIN_SAVED_WINDOW_HEIGHT);
+
+        let root = std::env::temp_dir().join(format!("folio-window-prefs-{}", std::process::id()));
+        let path = root.join("window.json");
+        let saved = super::WindowPreferences {
+            width: 1440.0,
+            height: 920.0,
+            maximized: true,
+        };
+        super::write_json_file(&path, &saved).unwrap();
+        let loaded = super::read_json_file::<super::WindowPreferences>(&path)
+            .map(super::WindowPreferences::sanitized)
+            .unwrap();
+        assert_eq!(loaded, saved);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -205,19 +205,35 @@ mod windows_impl {
 
 #[cfg(target_os = "macos")]
 mod macos_impl {
-    use std::ffi::{CStr, c_char};
+    use std::ffi::{CStr, c_char, c_void};
+    use std::path::PathBuf;
 
+    use objc2::msg_send;
     use objc2::runtime::{AnyClass, AnyObject};
-    use objc2::{msg_send, sel};
 
     use super::ClipboardContent;
-    use crate::annotation::image_store::decode_image_memory;
+    use crate::annotation::image_store::{decode_image_file, decode_image_memory};
 
     unsafe fn nsstring_from_str(s: &str) -> Option<*mut AnyObject> {
         let cls = AnyClass::get(c"NSString")?;
         let cstr = std::ffi::CString::new(s).ok()?;
         let obj: *mut AnyObject = unsafe { msg_send![cls, stringWithUTF8String: cstr.as_ptr()] };
         (!obj.is_null()).then_some(obj)
+    }
+
+    unsafe fn nsstring_to_rust(obj: *mut AnyObject) -> Option<String> {
+        if obj.is_null() {
+            return None;
+        }
+        let cptr: *const c_char = unsafe { msg_send![obj, UTF8String] };
+        if cptr.is_null() {
+            return None;
+        }
+        Some(
+            unsafe { CStr::from_ptr(cptr) }
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
 
     unsafe fn read_data_for_type(pb: *mut AnyObject, uti: &str) -> Option<Vec<u8>> {
@@ -227,11 +243,29 @@ mod macos_impl {
             return None;
         }
         let len: usize = unsafe { msg_send![data, length] };
-        let ptr: *const u8 = unsafe { msg_send![data, bytes] };
+        let ptr: *const c_void = unsafe { msg_send![data, bytes] };
         if len == 0 || ptr.is_null() {
             return None;
         }
-        Some(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec())
+        Some(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) }.to_vec())
+    }
+
+    unsafe fn read_copied_image_file(pb: *mut AnyObject) -> Option<PathBuf> {
+        let ty = unsafe { nsstring_from_str("public.file-url")? };
+        let url_str: *mut AnyObject = unsafe { msg_send![pb, stringForType: ty] };
+        if url_str.is_null() {
+            return None;
+        }
+        let nsurl_cls = AnyClass::get(c"NSURL")?;
+        let url: *mut AnyObject = unsafe { msg_send![nsurl_cls, URLWithString: url_str] };
+        if url.is_null() {
+            return None;
+        }
+        let file_url: *mut AnyObject = unsafe { msg_send![url, filePathURL] };
+        let resolved = if file_url.is_null() { url } else { file_url };
+        let path_obj: *mut AnyObject = unsafe { msg_send![resolved, path] };
+        let path = PathBuf::from(unsafe { nsstring_to_rust(path_obj)? });
+        (crate::formats::is_image(&path) && path.is_file()).then_some(path)
     }
 
     pub(super) fn read() -> Option<ClipboardContent> {
@@ -240,7 +274,14 @@ mod macos_impl {
         if pb.is_null() {
             return None;
         }
-        for uti in ["public.png", "public.tiff"] {
+        // Check Finder-copied image files before TIFF so we decode the actual
+        // image instead of Finder's low-resolution file icon.
+        if let Some(path) = unsafe { read_copied_image_file(pb) }
+            && let Ok((width, height, png)) = decode_image_file(&path)
+        {
+            return Some(ClipboardContent::Image { width, height, png });
+        }
+        for uti in ["public.png", "public.jpeg", "public.tiff"] {
             if let Some(bytes) = unsafe { read_data_for_type(pb, uti) }
                 && let Ok((width, height, png)) = decode_image_memory(&bytes)
             {
@@ -249,15 +290,10 @@ mod macos_impl {
         }
         if let Some(ty) = unsafe { nsstring_from_str("public.utf8-plain-text") } {
             let s: *mut AnyObject = unsafe { msg_send![pb, stringForType: ty] };
-            if !s.is_null() {
-                let cptr: *const c_char = unsafe { msg_send![s, UTF8String] };
-                if !cptr.is_null() {
-                    let text = unsafe { CStr::from_ptr(cptr) }
-                        .to_string_lossy()
-                        .replace("\r\n", "\n");
-                    if !text.trim().is_empty() {
-                        return Some(ClipboardContent::Text(text));
-                    }
+            if let Some(raw) = unsafe { nsstring_to_rust(s) } {
+                let text = raw.replace("\r\n", "\n");
+                if !text.trim().is_empty() {
+                    return Some(ClipboardContent::Text(text));
                 }
             }
         }

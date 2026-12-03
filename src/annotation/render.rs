@@ -235,9 +235,7 @@ fn draw_thumbnail_annotation_local(
                 }
             }
         }
-        Shape::Bubble { content, .. } => {
-            // Measure bubble at 1.0x page points so BubbleMetrics::for_font(font_px)
-            // never hits its 8px minimum clamp, then map cleanly into `picture`.
+        Shape::Bubble { tail, content, .. } => {
             let page_tf =
                 PageTransform::new(Rectangle::new(Point::ORIGIN, page_points), tf.rotation);
             let b = ann.visual_bounds(page_tf, page_points);
@@ -249,15 +247,15 @@ fn draw_thumbnail_annotation_local(
                 Point::new(picture.x + p0.x * sx, picture.y + p0.y * sy),
                 Size::new(((p1.x - p0.x) * sx).max(4.0), ((p1.y - p0.y) * sy).max(4.0)),
             );
+            let font_px = tf.stroke_px(style.font_size, page_points);
+            let metrics = bubble::BubbleMetrics::for_font(font_px.max(1.0));
             let bp = bubble::BubblePalette::from_style(style);
-            let radius = (body.height * 0.28).min(body.width * 0.28).clamp(1.5, 6.0);
-            let path = rounded_rect_path(body, radius);
+            let path = bubble::build_bubble_path(body, *tail, metrics, 0.0);
             frame.fill(&path, bp.bg);
             frame.stroke(
                 &path,
                 Stroke::default().with_width(0.75).with_color(bp.border),
             );
-            let font_px = tf.stroke_px(style.font_size, page_points);
             if !content.is_empty() && font_px >= 2.0 && body.width > 6.0 && body.height > 4.0 {
                 let pad_x = (body.width * 0.12).min(4.0);
                 let pad_y = (body.height * 0.14).min(3.0);

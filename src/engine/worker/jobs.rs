@@ -608,7 +608,10 @@ impl<'p> Session<'_, 'p> {
                     Ok(Some(Active::Print { request, session }))
                 }
                 Ok(None) => {
-                    (self.emit)(Event::Printed { request });
+                    (self.emit)(Event::Printed {
+                        request,
+                        cancelled: session.was_cancelled(),
+                    });
                     Ok(None)
                 }
                 Err(error) => Err(error),

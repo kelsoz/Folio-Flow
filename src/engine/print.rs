@@ -263,6 +263,10 @@ mod platform {
     }
 
     impl Session {
+        pub fn was_cancelled(&self) -> bool {
+            false
+        }
+
         pub fn begin(target: Target, info: &DocInfo) -> Result<Self, String> {
             let file = std::fs::File::open(&info.path).map_err(|error| error.to_string())?;
             let data = unsafe { memmap2::Mmap::map(&file) }.map_err(|error| error.to_string())?;
@@ -466,15 +470,21 @@ mod platform {
         pages: Vec<u32>,
         sent: bool,
         temporary: bool,
+        cancelled: bool,
     }
 
     impl Session {
+        pub fn was_cancelled(&self) -> bool {
+            self.cancelled
+        }
+
         pub fn begin(target: Target, info: &DocInfo) -> Result<Self, String> {
             Ok(Self {
                 path: info.path.clone(),
                 pages: target.selection.resolve(info.pages.len() as u32),
                 sent: false,
                 temporary: false,
+                cancelled: false,
             })
         }
 
@@ -505,6 +515,7 @@ mod platform {
                 pages: target.selection.resolve(info.pages.len() as u32),
                 sent: false,
                 temporary: true,
+                cancelled: false,
             })
         }
 
@@ -517,7 +528,8 @@ mod platform {
             {
                 let path = self.path.clone();
                 let temporary = std::mem::take(&mut self.temporary);
-                macos_show_print_dialog(path, temporary)?;
+                let printed = macos_show_print_dialog(path, temporary)?;
+                self.cancelled = !printed;
             }
 
             #[cfg(not(target_os = "macos"))]
@@ -554,6 +566,7 @@ mod platform {
     struct MacPrintPayload {
         path: PathBuf,
         temporary: bool,
+        tx: std::sync::mpsc::SyncSender<Result<bool, String>>,
     }
 
     #[cfg(target_os = "macos")]
@@ -565,7 +578,7 @@ mod platform {
 
         let payload = unsafe { Box::from_raw(ctx.cast::<MacPrintPayload>()) };
 
-        unsafe {
+        let result = unsafe {
             let load_pdfkit = || -> Option<()> {
                 let nsstring_cls = AnyClass::get(c"NSString")?;
                 let nsbundle_cls = AnyClass::get(c"NSBundle")?;
@@ -583,7 +596,7 @@ mod platform {
             };
             let _ = load_pdfkit();
 
-            let open_panel = || -> Option<()> {
+            let open_panel = || -> Option<bool> {
                 let nsstring_cls = AnyClass::get(c"NSString")?;
                 let nsurl_cls = AnyClass::get(c"NSURL")?;
                 let pdfdoc_cls = AnyClass::get(c"PDFDocument")?;
@@ -622,25 +635,35 @@ mod platform {
                     scalingMode: 1isize,
                     autoRotate: Bool::YES
                 ];
-                if !op.is_null() {
+                let printed = if !op.is_null() {
                     let _: () = msg_send![op, setShowsPrintPanel: Bool::YES];
                     let _: () = msg_send![op, setShowsProgressPanel: Bool::YES];
-                    let _: Bool = msg_send![op, runOperation];
-                }
+                    let ok: Bool = msg_send![op, runOperation];
+                    Some(ok.as_bool())
+                } else {
+                    None
+                };
                 let _: () = msg_send![print_info, release];
                 let _: () = msg_send![pdf_doc, release];
-                Some(())
+                printed
             };
-            let _ = open_panel();
-        }
+            open_panel().ok_or_else(|| {
+                crate::i18n::pick(
+                    "无法打开 macOS 系统打印窗口。",
+                    "Could not open the macOS print dialog.",
+                )
+                .to_owned()
+            })
+        };
 
         if payload.temporary {
             let _ = std::fs::remove_file(&payload.path);
         }
+        let _ = payload.tx.send(result);
     }
 
     #[cfg(target_os = "macos")]
-    fn macos_show_print_dialog(path: PathBuf, temporary: bool) -> Result<(), String> {
+    fn macos_show_print_dialog(path: PathBuf, temporary: bool) -> Result<bool, String> {
         use std::ffi::c_void;
 
         unsafe extern "C" {
@@ -652,7 +675,12 @@ mod platform {
             );
         }
 
-        let payload = Box::into_raw(Box::new(MacPrintPayload { path, temporary }));
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let payload = Box::into_raw(Box::new(MacPrintPayload {
+            path,
+            temporary,
+            tx,
+        }));
         unsafe {
             dispatch_async_f(
                 std::ptr::addr_of!(_dispatch_main_q),
@@ -660,7 +688,13 @@ mod platform {
                 macos_run_print_panel,
             );
         }
-        Ok(())
+        rx.recv().unwrap_or_else(|_| {
+            Err(crate::i18n::pick(
+                "系统打印窗口意外中断。",
+                "The system print dialog closed unexpectedly.",
+            )
+            .to_owned())
+        })
     }
     impl Drop for Session {
         fn drop(&mut self) {

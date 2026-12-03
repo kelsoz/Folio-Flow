@@ -399,7 +399,7 @@ impl App {
                 };
                 self.notify(message, Tone::Info);
             }
-            engine::Event::Printed { request } => {
+            engine::Event::Printed { request, cancelled } => {
                 if !self
                     .pending_print
                     .is_some_and(|(id, doc)| id == request && Some(doc) == current)
@@ -407,15 +407,12 @@ impl App {
                     return Task::none();
                 }
                 self.pending_print = None;
-                self.notify(
-                    if cfg!(target_os = "macos") {
-                        self.language
-                            .pick("已打开系统打印窗口", "Opened print dialog")
-                    } else {
-                        self.language.pick("已发送至打印机", "Sent to printer")
-                    },
-                    Tone::Info,
-                );
+                if !cancelled {
+                    self.notify(
+                        self.language.pick("已发送至打印机", "Sent to printer"),
+                        Tone::Info,
+                    );
+                }
             }
             engine::Event::JobFailed {
                 request,

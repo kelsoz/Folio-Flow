@@ -225,6 +225,7 @@ pub enum Event {
     },
     Printed {
         request: u64,
+        cancelled: bool,
     },
     JobFailed {
         request: u64,

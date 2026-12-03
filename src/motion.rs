@@ -19,6 +19,7 @@ pub const TRACKPAD_LOCKED_RUBBER_LIMIT: f64 = 28.0;
 pub const TRACKPAD_MOMENTUM_IMPACT_GAIN: f64 = 22.0;
 pub const TRACKPAD_MOMENTUM_IMPACT_MAX: f64 = 650.0;
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TrackpadScrollPhase {
     #[default]

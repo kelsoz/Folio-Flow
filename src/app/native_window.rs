@@ -6,6 +6,7 @@ use crate::ui::theme::Palette;
 use super::Message;
 
 /// Native trackpad gesture events forwarded from AppKit on macOS.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TrackpadGesture {
     /// Two-finger pinch-to-zoom (`NSEvent.magnification`) anchored at `position`

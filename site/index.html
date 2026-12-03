@@ -1,0 +1,1800 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Folio Flow — Read with focus. Organize with flow.</title>
+  <meta name="description" content="A fast, minimalist, open-source PDF reader, vector annotator, and page organizer for Windows and macOS. Built with Rust, Iced, and PDFium. MIT licensed, zero ads, zero subscriptions.">
+  <meta property="og:title" content="Folio Flow — Read with focus. Organize with flow.">
+  <meta property="og:description" content="Lightweight Rust-powered PDF reader, lossless vector annotator, and page organizer for Windows & macOS. Open-source MIT.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://kelsoz.github.io/Folio-Flow/">
+  <meta property="og:image" content="https://kelsoz.github.io/Folio-Flow/assets/ui-light-en.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Folio Flow — Fast, Open-Source PDF Reader & Annotator in Rust">
+  <meta name="twitter:description" content="Multi-tab workspace, lossless vector annotations, page organizer, and native Windows & macOS chrome. Built with Rust + Iced + PDFium.">
+  <meta name="twitter:image" content="https://kelsoz.github.io/Folio-Flow/assets/ui-light-en.png">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #f6f6f4;
+      --bg-subtle: #eeeeea;
+      --surface: #ffffff;
+      --surface-glass: rgba(255, 255, 255, 0.78);
+      --surface-elevated: #ffffff;
+      --border: rgba(21, 23, 28, 0.08);
+      --border-strong: rgba(21, 23, 28, 0.14);
+      --ink: #15171c;
+      --ink-secondary: #525866;
+      --ink-muted: #7b8190;
+      --accent: #4b6bfb;
+      --accent-soft: rgba(75, 107, 251, 0.1);
+      --pill-bg: #181a20;
+      --pill-fg: #ffffff;
+      --pill-hover: #2c303a;
+      --code-bg: #15171c;
+      --code-fg: #eef0f4;
+      --code-muted: #8b93a5;
+      --shadow-sm: 0 1px 2px rgba(15, 18, 26, 0.04), 0 4px 12px rgba(15, 18, 26, 0.04);
+      --shadow-md: 0 2px 6px rgba(15, 18, 26, 0.05), 0 16px 36px rgba(15, 18, 26, 0.07);
+      --shadow-stage: 0 4px 14px rgba(15, 18, 26, 0.06), 0 28px 72px rgba(15, 18, 26, 0.13);
+      --grid-line: rgba(21, 23, 28, 0.035);
+      --radius-sm: 10px;
+      --radius-md: 16px;
+      --radius-lg: 22px;
+      --radius-pill: 999px;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    [data-theme="dark"] {
+      --bg: #111215;
+      --bg-subtle: #181a1f;
+      --surface: #181a1f;
+      --surface-glass: rgba(24, 26, 31, 0.78);
+      --surface-elevated: #1e2128;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.15);
+      --ink: #f3f4f7;
+      --ink-secondary: #a1a7b5;
+      --ink-muted: #6e7585;
+      --accent: #6d8bff;
+      --accent-soft: rgba(109, 139, 255, 0.14);
+      --pill-bg: #f3f4f7;
+      --pill-fg: #121316;
+      --pill-hover: #dde1ea;
+      --code-bg: #0c0d10;
+      --code-fg: #eef0f4;
+      --code-muted: #767e91;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 16px rgba(0, 0, 0, 0.25);
+      --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4), 0 20px 44px rgba(0, 0, 0, 0.35);
+      --shadow-stage: 0 8px 24px rgba(0, 0, 0, 0.5), 0 36px 84px rgba(0, 0, 0, 0.6);
+      --grid-line: rgba(255, 255, 255, 0.03);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background-color: var(--bg);
+      color: var(--ink);
+      line-height: 1.6;
+      transition: background-color 0.3s var(--ease), color 0.3s var(--ease);
+      overflow-x: hidden;
+    }
+
+    /* Subtle architectural paper dot/grid backdrop in hero */
+    .page-backdrop {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: -1;
+      background-image:
+        radial-gradient(circle at 50% -8%, var(--accent-soft), transparent 52%),
+        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+      background-size: 100% 100%, 48px 48px, 48px 48px;
+      mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.25) 45%, transparent 78%);
+      -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.25) 45%, transparent 78%);
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    button {
+      font: inherit;
+      color: inherit;
+      background: none;
+      border: none;
+      cursor: pointer;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Floating Capsule Navbar */
+    .nav-wrap {
+      position: sticky;
+      top: 16px;
+      z-index: 50;
+      padding: 0 16px;
+    }
+
+    .nav {
+      max-width: 960px;
+      margin: 0 auto;
+      height: 58px;
+      padding: 0 10px 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface-glass);
+      backdrop-filter: blur(18px) saturate(160%);
+      -webkit-backdrop-filter: blur(18px) saturate(160%);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-pill);
+      box-shadow: var(--shadow-sm);
+      transition: background 0.3s var(--ease), border-color 0.3s var(--ease);
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 15px;
+      letter-spacing: -0.015em;
+    }
+
+    .brand img {
+      width: 30px;
+      height: 30px;
+      border-radius: 7px;
+      display: block;
+    }
+
+    .version-tag {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 2px 7px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-subtle);
+      color: var(--ink-secondary);
+      border: 1px solid var(--border);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .nav-links a {
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      padding: 7px 13px;
+      border-radius: var(--radius-pill);
+      transition: color 0.2s, background 0.2s;
+    }
+
+    .nav-links a:hover {
+      color: var(--ink);
+      background: var(--bg-subtle);
+    }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .lang-switch {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+    }
+
+    .lang-btn {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      color: var(--ink-secondary);
+      transition: all 0.2s var(--ease);
+    }
+
+    .lang-btn.active {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+
+    .icon-btn {
+      width: 36px;
+      height: 36px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-secondary);
+      transition: all 0.2s var(--ease);
+    }
+
+    .icon-btn:hover {
+      color: var(--ink);
+      border-color: var(--border-strong);
+      transform: translateY(-1px);
+    }
+
+    .nav-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 36px;
+      padding: 0 14px;
+      border-radius: var(--radius-pill);
+      background: var(--pill-bg);
+      color: var(--pill-fg);
+      font-size: 13px;
+      font-weight: 600;
+      transition: background 0.2s var(--ease), transform 0.2s var(--ease);
+    }
+
+    .nav-cta:hover {
+      background: var(--pill-hover);
+      transform: translateY(-1px);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 68px 0 40px;
+      text-align: center;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: var(--radius-pill);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-sm);
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      margin-bottom: 24px;
+    }
+
+    .eyebrow-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
+    .hero h1 {
+      font-size: clamp(2.4rem, 5.4vw, 4.15rem);
+      font-weight: 700;
+      letter-spacing: -0.035em;
+      line-height: 1.08;
+      max-width: 820px;
+      margin: 0 auto 20px;
+    }
+
+    .hero-sub {
+      font-size: clamp(1rem, 1.8vw, 1.18rem);
+      color: var(--ink-secondary);
+      max-width: 650px;
+      margin: 0 auto 32px;
+      line-height: 1.65;
+    }
+
+    .hero-actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      height: 46px;
+      padding: 0 22px;
+      border-radius: var(--radius-pill);
+      background: var(--pill-bg);
+      color: var(--pill-fg);
+      font-size: 14.5px;
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+      transition: all 0.22s var(--ease);
+    }
+
+    .btn-primary:hover {
+      background: var(--pill-hover);
+      transform: translateY(-2px);
+      box-shadow: var(--shadow-md);
+    }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      height: 46px;
+      padding: 0 22px;
+      border-radius: var(--radius-pill);
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border-strong);
+      font-size: 14.5px;
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+      transition: all 0.22s var(--ease);
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--ink-muted);
+      transform: translateY(-2px);
+      box-shadow: var(--shadow-md);
+    }
+
+    .trust-strip {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 8px 20px;
+      font-size: 13px;
+      color: var(--ink-muted);
+      margin-bottom: 44px;
+    }
+
+    .trust-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .trust-item svg {
+      width: 14px;
+      height: 14px;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    /* Interactive Showcase Stage */
+    .showcase-wrap {
+      max-width: 1040px;
+      margin: 0 auto;
+    }
+
+    .showcase-tabs {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 4px;
+      padding: 5px;
+      margin-bottom: 20px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-pill);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .showcase-tab {
+      font-size: 13px;
+      font-weight: 500;
+      padding: 8px 16px;
+      border-radius: var(--radius-pill);
+      color: var(--ink-secondary);
+      transition: all 0.22s var(--ease);
+    }
+
+    .showcase-tab:hover {
+      color: var(--ink);
+    }
+
+    .showcase-tab.active {
+      background: var(--pill-bg);
+      color: var(--pill-fg);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+    }
+
+    .stage-frame {
+      position: relative;
+      border-radius: var(--radius-lg);
+      padding: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-stage);
+      transition: background 0.3s var(--ease), border-color 0.3s var(--ease);
+    }
+
+    .stage-viewport {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 1280 / 760;
+      border-radius: calc(var(--radius-lg) - 8px);
+      overflow: hidden;
+      background: var(--bg-subtle);
+    }
+
+    .stage-img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0;
+      transform: scale(1.012);
+      transition: opacity 0.4s var(--ease), transform 0.5s var(--ease);
+      pointer-events: none;
+    }
+
+    .stage-img.active {
+      opacity: 1;
+      transform: scale(1);
+      pointer-events: auto;
+    }
+
+    .stage-caption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 10px 6px;
+      font-size: 13px;
+      color: var(--ink-secondary);
+      text-align: left;
+    }
+
+    .stage-caption-badge {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 11.5px;
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-subtle);
+      color: var(--ink-muted);
+      white-space: nowrap;
+    }
+
+    /* Sections */
+    section {
+      padding: 76px 0;
+      scroll-margin-top: 84px;
+    }
+
+    .section-head {
+      max-width: 640px;
+      margin-bottom: 42px;
+    }
+
+    .section-kicker {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+
+    .section-head h2 {
+      font-size: clamp(1.75rem, 3.2vw, 2.5rem);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      margin-bottom: 12px;
+    }
+
+    .section-head p {
+      color: var(--ink-secondary);
+      font-size: 15.5px;
+    }
+
+    /* Bento Feature Grid */
+    .bento {
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      gap: 16px;
+    }
+
+    .bento-card {
+      grid-column: span 4;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 26px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      transition: transform 0.25s var(--ease), border-color 0.25s var(--ease), box-shadow 0.25s var(--ease);
+    }
+
+    .bento-card:hover {
+      transform: translateY(-3px);
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow-md);
+    }
+
+    .bento-card.wide {
+      grid-column: span 6;
+    }
+
+    .bento-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 11px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      color: var(--ink);
+    }
+
+    .bento-icon svg {
+      width: 20px;
+      height: 20px;
+    }
+
+    .bento-card h3 {
+      font-size: 17px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+    }
+
+    .bento-card p {
+      font-size: 14.2px;
+      color: var(--ink-secondary);
+      line-height: 1.62;
+    }
+
+    .bento-tags {
+      margin-top: auto;
+      padding-top: 6px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .bento-tag {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 11.5px;
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-subtle);
+      color: var(--ink-secondary);
+      border: 1px solid var(--border);
+    }
+
+    /* Performance Benchmark Section */
+    .bench-layout {
+      display: grid;
+      grid-template-columns: 1.45fr 0.75fr;
+      gap: 18px;
+      align-items: stretch;
+    }
+
+    .bench-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 28px;
+      box-shadow: var(--shadow-md);
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+
+    .bench-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .bench-tabs {
+      display: inline-flex;
+      flex-wrap: wrap;
+      padding: 4px;
+      gap: 2px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+    }
+
+    .bench-tab {
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 7px 14px;
+      border-radius: var(--radius-pill);
+      color: var(--ink-secondary);
+      transition: all 0.2s var(--ease);
+    }
+
+    .bench-tab.active {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .bench-direction {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 11.5px;
+      color: var(--ink-muted);
+    }
+
+    .bench-bars {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .bench-row {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .bench-row-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13.5px;
+    }
+
+    .bench-app {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+    }
+
+    .bench-row.highlight .bench-app {
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .bench-badge {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-subtle);
+      color: var(--ink-muted);
+      border: 1px solid var(--border);
+    }
+
+    .bench-row.highlight .bench-badge {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: transparent;
+    }
+
+    .bench-val {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+    }
+
+    .bench-row.highlight .bench-val {
+      color: var(--accent);
+    }
+
+    .bench-track {
+      height: 11px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-subtle);
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    .bench-fill {
+      height: 100%;
+      border-radius: var(--radius-pill);
+      background: var(--ink-muted);
+      opacity: 0.42;
+      transition: width 0.55s var(--ease);
+    }
+
+    .bench-row.highlight .bench-fill {
+      background: linear-gradient(90deg, var(--accent), #7c97ff);
+      opacity: 1;
+    }
+
+    .bench-footnote {
+      font-size: 12px;
+      color: var(--ink-muted);
+      line-height: 1.55;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .bench-side {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .stat-card {
+      flex: 1;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 22px 24px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 6px;
+    }
+
+    .stat-num {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      color: var(--ink);
+      line-height: 1.1;
+    }
+
+    .stat-num span {
+      color: var(--accent);
+    }
+
+    .stat-label {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .stat-desc {
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      line-height: 1.5;
+    }
+
+    /* Install Section */
+    .install-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 32px;
+      box-shadow: var(--shadow-md);
+    }
+
+    .install-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    .os-tabs {
+      display: inline-flex;
+      padding: 4px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+    }
+
+    .os-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 18px;
+      border-radius: var(--radius-pill);
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      transition: all 0.2s var(--ease);
+    }
+
+    .os-tab.active {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .install-panel {
+      display: none;
+    }
+
+    .install-panel.active {
+      display: grid;
+      grid-template-columns: 1.35fr 0.85fr;
+      gap: 20px;
+      align-items: stretch;
+    }
+
+    .cmd-box {
+      background: var(--code-bg);
+      color: var(--code-fg);
+      border-radius: var(--radius-md);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .cmd-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .cmd-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--code-muted);
+      letter-spacing: 0.02em;
+    }
+
+    .copy-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 11px;
+      border-radius: var(--radius-pill);
+      background: rgba(255, 255, 255, 0.08);
+      color: #eef0f4;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      transition: all 0.2s;
+    }
+
+    .copy-btn:hover {
+      background: rgba(255, 255, 255, 0.15);
+    }
+
+    .copy-btn.copied {
+      background: rgba(52, 211, 153, 0.18);
+      border-color: rgba(52, 211, 153, 0.4);
+      color: #6ee7b7;
+    }
+
+    .cmd-box pre {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 13.5px;
+      line-height: 1.7;
+      overflow-x: auto;
+      white-space: pre;
+    }
+
+    .cmd-note {
+      font-size: 12.5px;
+      color: var(--code-muted);
+      line-height: 1.55;
+    }
+
+    .portable-box {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .portable-box h3 {
+      font-size: 16px;
+      font-weight: 600;
+    }
+
+    .portable-box p {
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+      line-height: 1.6;
+    }
+
+    .inline-code {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--ink);
+    }
+
+    /* Architecture Strip */
+    .arch-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 16px;
+    }
+
+    .arch-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 22px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .arch-metric {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--ink);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .arch-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .arch-card p {
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+      line-height: 1.6;
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 40px 0 56px;
+      margin-top: 24px;
+    }
+
+    .footer-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 20px;
+    }
+
+    .footer-left {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .footer-meta {
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
+    .footer-meta a {
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .footer-links {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 18px;
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+    }
+
+    .footer-links a:hover {
+      color: var(--ink);
+    }
+
+    /* Scroll reveal */
+    .reveal {
+      opacity: 0;
+      transform: translateY(16px);
+      transition: opacity 0.6s var(--ease), transform 0.6s var(--ease);
+    }
+
+    .reveal.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .reveal {
+        opacity: 1;
+        transform: none;
+        transition: none;
+      }
+      html { scroll-behavior: auto; }
+    }
+
+    /* Responsive */
+    @media (max-width: 900px) {
+      .bento-card, .bento-card.wide {
+        grid-column: span 6;
+      }
+      .bench-layout {
+        grid-template-columns: 1fr;
+      }
+      .install-panel.active {
+        grid-template-columns: 1fr;
+      }
+      .arch-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+
+    @media (max-width: 680px) {
+      .nav-links {
+        display: none;
+      }
+      .version-tag {
+        display: none;
+      }
+      .hero {
+        padding: 48px 0 28px;
+      }
+      .bento-card, .bento-card.wide {
+        grid-column: span 12;
+      }
+      .arch-grid {
+        grid-template-columns: 1fr;
+      }
+      .install-card {
+        padding: 22px;
+      }
+      .stage-caption {
+        flex-direction: column;
+        align-items: flex-start;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="page-backdrop" aria-hidden="true"></div>
+
+  <div class="nav-wrap">
+    <nav class="nav" aria-label="Primary Navigation">
+      <a class="brand" href="#top">
+        <img src="assets/favicon.svg" alt="Folio Flow icon" width="30" height="30">
+        <span>Folio Flow</span>
+        <span class="version-tag">v0.5.0</span>
+      </a>
+
+      <div class="nav-links">
+        <a href="#features" data-i18n="nav_features">Design &amp; Feel</a>
+        <a href="#performance" data-i18n="nav_perf">Benchmarks</a>
+        <a href="#install" data-i18n="nav_install">Install</a>
+      </div>
+
+      <div class="nav-actions">
+        <div class="lang-switch" role="group" aria-label="Language Switch">
+          <button type="button" class="lang-btn active" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="zh">中文</button>
+        </div>
+
+        <button type="button" class="icon-btn" id="themeToggle" aria-label="Toggle color theme" title="Toggle light/dark theme">
+          <svg id="themeIconSun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg id="themeIconMoon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
+
+        <a class="nav-cta" href="https://github.com/kelsoz/Folio-Flow" target="_blank" rel="noopener">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </nav>
+  </div>
+
+  <main id="top">
+    <!-- Hero -->
+    <header class="hero">
+      <div class="container">
+        <div class="eyebrow">
+          <span class="eyebrow-dot"></span>
+          <span data-i18n="hero_eyebrow">Open Source · MIT · Native Rust + PDFium</span>
+        </div>
+
+        <h1 data-i18n="hero_title">Read with focus.<br>Organize with flow.</h1>
+
+        <p class="hero-sub" data-i18n="hero_sub">
+          A lightweight, GPU-accelerated PDF reader, lossless vector annotator, and page organizer for Windows and macOS. Free forever—no ads, no subscriptions, no Electron bloat.
+        </p>
+
+        <div class="hero-actions">
+          <a class="btn-primary" href="#install">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span data-i18n="cta_download">Install Folio Flow</span>
+          </a>
+          <a class="btn-secondary" href="https://github.com/kelsoz/Folio-Flow/releases/latest" target="_blank" rel="noopener">
+            <span data-i18n="cta_releases">Latest Release (v0.5.0)</span>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+          </a>
+        </div>
+
+        <div class="trust-strip">
+          <span class="trust-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+            <span data-i18n="trust_mit">MIT Open Source</span>
+          </span>
+          <span class="trust-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+            <span data-i18n="trust_os">Windows &amp; macOS Universal</span>
+          </span>
+          <span class="trust-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+            <span data-i18n="trust_privacy">Offline-First · Zero Telemetry</span>
+          </span>
+          <span class="trust-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+            <span data-i18n="trust_native">Iced 0.14 + PDFium</span>
+          </span>
+        </div>
+
+        <!-- Interactive App Showcase -->
+        <div class="showcase-wrap">
+          <div class="showcase-tabs" role="tablist" aria-label="Interface Preview">
+            <button type="button" class="showcase-tab active" role="tab" aria-selected="true" data-shot="light" data-i18n="tab_light">Light · Windows</button>
+            <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-shot="dark" data-i18n="tab_dark">Dark · Space Gray</button>
+            <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-shot="macos" data-i18n="tab_macos">macOS · Native Pill</button>
+            <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-shot="organizer" data-i18n="tab_organizer">Page Organizer</button>
+          </div>
+
+          <div class="stage-frame">
+            <div class="stage-viewport">
+              <img class="stage-img active" data-shot="light" src="assets/ui-light-en.png" alt="Folio Flow light theme on Windows with floating pill toolbars and multi-tab strip" loading="eager">
+              <img class="stage-img" data-shot="dark" src="assets/ui-dark-en.png" alt="Folio Flow dark space gray theme on Windows with page thumbnails and floating controls" loading="lazy">
+              <img class="stage-img" data-shot="macos" src="assets/ui-macos-en.png" alt="Folio Flow on macOS with native window controls, floating inset sidebar, and capsule tabs" loading="lazy">
+              <img class="stage-img" data-shot="organizer" src="assets/ui-organizer-en.png" alt="Folio Flow dark page organizer thumbnail grid with selection and page editing toolbar" loading="lazy">
+            </div>
+            <div class="stage-caption">
+              <span id="stageCaptionText" data-i18n="cap_light">Ceramic light surfaces with floating capsule toolbars, multi-tab workspace, and live thumbnail sidebar.</span>
+              <span class="stage-caption-badge" id="stageCaptionBadge">1280×760 · Native Capture</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Features Bento: Design, Interaction, Motion & Performance -->
+    <section id="features">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-kicker" data-i18n="feat_kicker">Craft &amp; Experience</div>
+          <h2 data-i18n="feat_title">Familiar PDF tools, rebuilt to feel effortless.</h2>
+          <p data-i18n="feat_sub">Most PDF apps bolt on every toolbar they can. Folio Flow focuses on how each gesture looks, responds, and stays out of your way.</p>
+        </div>
+
+        <div class="bento">
+          <article class="bento-card wide reveal">
+            <div class="bento-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9h10"/><path d="M7 13h6"/></svg>
+            </div>
+            <h3 data-i18n="f1_title">Calm, Uncluttered UI Built Around Your Page</h3>
+            <p data-i18n="f1_desc">Floating translucent capsule toolbars keep chrome light so the document owns the screen. Ceramic light and deep space gray themes adapt cleanly to Windows floating pills or macOS native traffic lights and inset sidebars—with Chrome-style right-edge tab fading instead of ugly “…” truncation.</p>
+            <div class="bento-tags">
+              <span class="bento-tag">Floating Capsules</span>
+              <span class="bento-tag">Dual Native Chrome</span>
+              <span class="bento-tag">Zero Clutter</span>
+            </div>
+          </article>
+
+          <article class="bento-card wide reveal">
+            <div class="bento-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12c2.5-6 5.5-6 8 0s5.5 6 8 0 2.5-6 4 0"/></svg>
+            </div>
+            <h3 data-i18n="f2_title">Tactile Physics &amp; Fluid Motion Feedback</h3>
+            <p data-i18n="f2_desc">Every interaction carries real physical weight: critically damped spring scrolling, FLIP drag-to-reorder where neighboring tabs and page cards smoothly glide aside, tear-off tabs that morph into live windows and snap back when dragged home, and matched-page view transitions.</p>
+            <div class="bento-tags">
+              <span class="bento-tag">Spring Physics</span>
+              <span class="bento-tag">FLIP Reorder</span>
+              <span class="bento-tag">Matched Transitions</span>
+            </div>
+          </article>
+
+          <article class="bento-card reveal">
+            <div class="bento-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg>
+            </div>
+            <h3 data-i18n="f3_title">Interaction Logic That Respects Flow</h3>
+            <p data-i18n="f3_desc">Controls appear only when you need them: progressive toolbar collapse as tabs grow, a quiet context-aware annotation rail &amp; popover, one-key Tab immersive mode, and unified undo/redo across marks and page edits.</p>
+            <div class="bento-tags">
+              <span class="bento-tag">Progressive Collapse</span>
+              <span class="bento-tag">Tab Focus Mode</span>
+            </div>
+          </article>
+
+          <article class="bento-card reveal">
+            <div class="bento-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            </div>
+            <h3 data-i18n="f4_title">Instant Speed on 150 MB+ Documents</h3>
+            <p data-i18n="f4_desc">Single-pass whole-page rendering with in-memory tile slicing flies through 50+ MP scanned pages, high zoom falls back per-tile to cap RAM, dormant tabs trim caches automatically, and idle screens hit zero redraws.</p>
+            <div class="bento-tags">
+              <span class="bento-tag">6.17ms Scroll p50</span>
+              <span class="bento-tag">Zero-Redraw Idle</span>
+            </div>
+          </article>
+
+          <article class="bento-card reveal">
+            <div class="bento-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+            </div>
+            <h3 data-i18n="f5_title">Complete Toolkit in 20.9 MB</h3>
+            <p data-i18n="f5_desc">Multi-tab reading, lossless vector annotations &amp; callout bubbles, grid page organizing, page cropping, Markdown/image export, and PDF compression—all in one native MIT binary with zero ads or subscriptions.</p>
+            <div class="bento-tags">
+              <span class="bento-tag">20.9 MB Total</span>
+              <span class="bento-tag">Lossless PDF</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Real Performance Benchmarks -->
+    <section id="performance">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-kicker" data-i18n="perf_kicker">Measured Performance</div>
+          <h2 data-i18n="perf_title">Fast on paper. Faster on a 143.5 MB PDF.</h2>
+          <p data-i18n="perf_sub">Real side-by-side measurements on Windows 11 against everyday PDF apps opening the exact same 143.5 MB document—no synthetic cherry-picking.</p>
+        </div>
+
+        <div class="bench-layout reveal">
+          <div class="bench-card">
+            <div class="bench-top">
+              <div class="bench-tabs" role="tablist" aria-label="Benchmark Metric">
+                <button type="button" class="bench-tab active" data-metric="ram" data-i18n="btab_ram">Memory (143.5 MB PDF)</button>
+                <button type="button" class="bench-tab" data-metric="launch" data-i18n="btab_launch">Cold Launch</button>
+                <button type="button" class="bench-tab" data-metric="disk" data-i18n="btab_disk">Install Size</button>
+              </div>
+              <span class="bench-direction" data-i18n="bench_lower">Lower is better</span>
+            </div>
+
+            <div class="bench-bars" id="benchBars"></div>
+
+            <p class="bench-footnote" id="benchFootnote" data-i18n="bench_note">
+              Tested on Windows 11 (Core i9-12900K, RTX 3090, 32 GB RAM) opening the same 143.5 MB PDF in isolated fresh profiles, settled for 6 s. Memory sums total process-tree Working Set (Chrome: 14 procs, Edge: 17 procs, Folio Flow &amp; PDF-XChange: 1 proc).
+            </p>
+          </div>
+
+          <div class="bench-side">
+            <div class="stat-card">
+              <div class="stat-num">6.17<span> ms</span></div>
+              <div class="stat-label" data-i18n="s1_label">Median Continuous Scroll Frame</div>
+              <div class="stat-desc" data-i18n="s1_desc">p99 6.91 ms with 0 missing-tile frames across 1,500 scroll frames on a 150 MB / 222-page PDF (165 Hz ready).</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-num">50<span> ms</span></div>
+              <div class="stat-label" data-i18n="s2_label">Instant Window Launch</div>
+              <div class="stat-desc" data-i18n="s2_desc">~30× faster to window ready than PDF-XChange Editor (1,495 ms) and 2×–2.6× faster than Edge &amp; Chrome.</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-num">20.9<span> MB</span></div>
+              <div class="stat-label" data-i18n="s3_label">Complete Disk Footprint</div>
+              <div class="stat-desc" data-i18n="s3_desc">Includes native Rust UI + PDFium DLL—8.2× smaller than PDF-XChange and 25×–56× smaller than Chrome &amp; Edge.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Install -->
+    <section id="install">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-kicker" data-i18n="inst_kicker">Get Started</div>
+          <h2 data-i18n="inst_title">Install in one command.</h2>
+          <p data-i18n="inst_sub">Available via Scoop on Windows, Homebrew Cask on macOS (Apple Silicon &amp; Intel), or as a zero-install portable ZIP.</p>
+        </div>
+
+        <div class="install-card reveal">
+          <div class="install-header">
+            <div class="os-tabs" role="tablist" aria-label="Operating System">
+              <button type="button" class="os-tab active" data-os="windows">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.55 10.35 4.5v7.15H3V5.55Zm0 12.9 7.35 1.05v-7.05H3v6Zm8.25 1.18L21 21v-8.55h-9.75v7.18Zm0-15.26v7.28H21V3l-9.75 1.37Z"/></svg>
+                <span>Windows</span>
+              </button>
+              <button type="button" class="os-tab" data-os="macos">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.79-.96 2.84 1.04.08 2.09-.52 2.72-1.3Z"/></svg>
+                <span>macOS</span>
+              </button>
+            </div>
+            <span class="version-tag">v0.5.0 · MIT</span>
+          </div>
+
+          <!-- Windows Panel -->
+          <div class="install-panel active" data-os="windows">
+            <div class="cmd-box">
+              <div class="cmd-top">
+                <span class="cmd-label" data-i18n="win_scoop_label">Scoop (Recommended — easy updates &amp; CLI alias)</span>
+                <button type="button" class="copy-btn" data-copy="scoop bucket add kelsoz https://github.com/kelsoz/scoop-bucket&#10;scoop install kelsoz/folio-flow">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <span data-i18n="copy">Copy</span>
+                </button>
+              </div>
+              <pre><code>scoop bucket add kelsoz https://github.com/kelsoz/scoop-bucket
+scoop install kelsoz/folio-flow</code></pre>
+              <p class="cmd-note" data-i18n="win_scoop_note">Update anytime with <code>scoop update folio-flow</code>. Official Scoop Extras PR #19635 is also submitted.</p>
+            </div>
+
+            <div class="portable-box">
+              <div>
+                <h3 data-i18n="win_zip_title">Portable ZIP (x64)</h3>
+                <p style="margin-top:8px" data-i18n="win_zip_desc">Download <span class="inline-code">Folio-Flow-…-Windows-x64.zip</span> from GitHub Releases, extract, and launch <span class="inline-code">Folio Flow.exe</span> directly—no installer needed.</p>
+              </div>
+              <a class="btn-secondary" style="justify-content:center" href="https://github.com/kelsoz/Folio-Flow/releases/latest" target="_blank" rel="noopener">
+                <span data-i18n="download_zip">Download Portable ZIP</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+              </a>
+            </div>
+          </div>
+
+          <!-- macOS Panel -->
+          <div class="install-panel" data-os="macos">
+            <div class="cmd-box">
+              <div class="cmd-top">
+                <span class="cmd-label" data-i18n="mac_brew_label">Homebrew Cask (Recommended — Universal Apple Silicon &amp; Intel)</span>
+                <button type="button" class="copy-btn" data-copy="brew install --cask kelsoz/tap/folio-flow">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <span data-i18n="copy">Copy</span>
+                </button>
+              </div>
+              <pre><code>brew install --cask kelsoz/tap/folio-flow</code></pre>
+              <p class="cmd-note" data-i18n="mac_brew_note">Includes a postflight hook that automatically clears the quarantine attribute for ad-hoc signed builds. Update with <code>brew upgrade --cask folio-flow</code>.</p>
+            </div>
+
+            <div class="portable-box">
+              <div>
+                <h3 data-i18n="mac_zip_title">Direct Universal ZIP</h3>
+                <p style="margin-top:8px" data-i18n="mac_zip_desc">Download <span class="inline-code">Folio-Flow-…-macOS-Universal.zip</span> and drag to <span class="inline-code">/Applications</span>. If Gatekeeper blocks first launch, run <span class="inline-code">xattr -cr "/Applications/Folio Flow.app"</span>.</p>
+              </div>
+              <a class="btn-secondary" style="justify-content:center" href="https://github.com/kelsoz/Folio-Flow/releases/latest" target="_blank" rel="noopener">
+                <span data-i18n="download_mac">Download macOS ZIP</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture -->
+    <section id="architecture">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-kicker" data-i18n="arch_kicker">Under the Hood</div>
+          <h2 data-i18n="arch_title">Engineered in Rust for quiet speed.</h2>
+          <p data-i18n="arch_sub">No bundled browser engine, no background updater daemons, and zero redraws when your document sits still.</p>
+        </div>
+
+        <div class="arch-grid">
+          <div class="arch-card reveal">
+            <div class="arch-metric"><span class="arch-dot"></span>Rust + Iced 0.14</div>
+            <p data-i18n="a1_desc">Hardware-accelerated wgpu rendering with custom glass surfaces, spring motion, and native Windows &amp; macOS window chrome.</p>
+          </div>
+          <div class="arch-card reveal">
+            <div class="arch-metric"><span class="arch-dot"></span>PDFium Worker</div>
+            <p data-i18n="a2_desc">Dedicated background worker pipeline powered by Chromium's PDFium engine for accurate fonts, vector paths, and CJK rendering.</p>
+          </div>
+          <div class="arch-card reveal">
+            <div class="arch-metric"><span class="arch-dot"></span>Zero-Redraw Idle</div>
+            <p data-i18n="a3_desc">Conditional animation-frame scheduling drops to zero redraws at rest—keeping laptop fans silent during long reading sessions.</p>
+          </div>
+          <div class="arch-card reveal">
+            <div class="arch-metric"><span class="arch-dot"></span>MIT Licensed</div>
+            <p data-i18n="a4_desc">Fully inspectable source code based on the original Folio, with built-in CLI diagnostics and reproducible local builds.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <div class="brand">
+          <img src="assets/favicon.svg" alt="" width="24" height="24" style="width:24px;height:24px">
+          <span>Folio Flow</span>
+        </div>
+        <p class="footer-meta" data-i18n="footer_meta">
+          MIT License · Built with Rust, Iced &amp; PDFium · Based on <a href="https://github.com/Dethon/folio" target="_blank" rel="noopener">Folio</a>.
+        </p>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/kelsoz/Folio-Flow" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/kelsoz/Folio-Flow/releases" target="_blank" rel="noopener" data-i18n="foot_releases">Releases</a>
+        <a href="https://github.com/kelsoz/Folio-Flow/issues" target="_blank" rel="noopener" data-i18n="foot_issues">Issues</a>
+        <a href="https://github.com/kelsoz/Folio-Flow/blob/master/LICENSE" target="_blank" rel="noopener" data-i18n="foot_license">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const I18N = {
+      en: {
+        title: "Folio Flow — Read with focus. Organize with flow.",
+        nav_features: "Design & Feel",
+        nav_perf: "Benchmarks",
+        nav_install: "Install",
+        hero_eyebrow: "Open Source · MIT · Native Rust + PDFium",
+        hero_title: "Read with focus.<br>Organize with flow.",
+        hero_sub: "A lightweight, GPU-accelerated PDF reader, lossless vector annotator, and page organizer for Windows and macOS. Free forever—no ads, no subscriptions, no Electron bloat.",
+        cta_download: "Install Folio Flow",
+        cta_releases: "Latest Release (v0.5.0)",
+        trust_mit: "MIT Open Source",
+        trust_os: "Windows & macOS Universal",
+        trust_privacy: "Offline-First · Zero Telemetry",
+        trust_native: "Iced 0.14 + PDFium",
+        tab_light: "Light · Windows",
+        tab_dark: "Dark · Space Gray",
+        tab_macos: "macOS · Native Pill",
+        tab_organizer: "Page Organizer",
+        cap_light: "Ceramic light surfaces with floating capsule toolbars, multi-tab workspace, and live thumbnail sidebar.",
+        cap_dark: "Balanced deep space gray surfaces crafted for late-night reading with crisp contrast and zero glare.",
+        cap_macos: "Native macOS traffic lights, floating inset sidebar, and capsule tab strip tailored for macOS Ventura+.",
+        cap_organizer: "See your entire document at a glance—reorder, rotate, crop, delete, or drop in images and PDFs.",
+        feat_kicker: "Craft & Experience",
+        feat_title: "Familiar PDF tools, rebuilt to feel effortless.",
+        feat_sub: "Most PDF apps bolt on every toolbar they can. Folio Flow focuses on how each gesture looks, responds, and stays out of your way.",
+        f1_title: "Calm, Uncluttered UI Built Around Your Page",
+        f1_desc: "Floating translucent capsule toolbars keep chrome light so the document owns the screen. Ceramic light and deep space gray themes adapt cleanly to Windows floating pills or macOS native traffic lights and inset sidebars—with Chrome-style right-edge tab fading instead of ugly “…” truncation.",
+        f2_title: "Tactile Physics & Fluid Motion Feedback",
+        f2_desc: "Every interaction carries real physical weight: critically damped spring scrolling, FLIP drag-to-reorder where neighboring tabs and page cards smoothly glide aside, tear-off tabs that morph into live windows and snap back when dragged home, and matched-page view transitions.",
+        f3_title: "Interaction Logic That Respects Flow",
+        f3_desc: "Controls appear only when you need them: progressive toolbar collapse as tabs grow, a quiet context-aware annotation rail & popover, one-key Tab immersive mode, and unified undo/redo across marks and page edits.",
+        f4_title: "Instant Speed on 150 MB+ Documents",
+        f4_desc: "Single-pass whole-page rendering with in-memory tile slicing flies through 50+ MP scanned pages, high zoom falls back per-tile to cap RAM, dormant tabs trim caches automatically, and idle screens hit zero redraws.",
+        f5_title: "Complete Toolkit in 20.9 MB",
+        f5_desc: "Multi-tab reading, lossless vector annotations & callout bubbles, grid page organizing, page cropping, Markdown/image export, and PDF compression—all in one native MIT binary with zero ads or subscriptions.",
+        perf_kicker: "Measured Performance",
+        perf_title: "Fast on paper. Faster on a 143.5 MB PDF.",
+        perf_sub: "Real side-by-side measurements on Windows 11 against everyday PDF apps opening the exact same 143.5 MB document—no synthetic cherry-picking.",
+        btab_ram: "Memory (143.5 MB PDF)",
+        btab_launch: "Cold Launch",
+        btab_disk: "Install Size",
+        bench_lower: "Lower is better",
+        bench_note: "Tested on Windows 11 (Core i9-12900K, RTX 3090, 32 GB RAM) opening the same 143.5 MB PDF in isolated fresh profiles, settled for 6 s. Memory sums total process-tree Working Set (Chrome: 14 procs, Edge: 17 procs, Folio Flow & PDF-XChange: 1 proc).",
+        s1_label: "Median Continuous Scroll Frame",
+        s1_desc: "p99 6.91 ms with 0 missing-tile frames across 1,500 scroll frames on a 150 MB / 222-page PDF (165 Hz ready).",
+        s2_label: "Instant Window Launch",
+        s2_desc: "~30× faster to window ready than PDF-XChange Editor (1,495 ms) and 2×–2.6× faster than Edge & Chrome.",
+        s3_label: "Complete Disk Footprint",
+        s3_desc: "Includes native Rust UI + PDFium DLL—8.2× smaller than PDF-XChange and 25×–56× smaller than Chrome & Edge.",
+        inst_kicker: "Get Started",
+        inst_title: "Install in one command.",
+        inst_sub: "Available via Scoop on Windows, Homebrew Cask on macOS (Apple Silicon & Intel), or as a zero-install portable ZIP.",
+        win_scoop_label: "Scoop (Recommended — easy updates & CLI alias)",
+        win_scoop_note: "Update anytime with <code>scoop update folio-flow</code>. Official Scoop Extras PR #19635 is also submitted.",
+        win_zip_title: "Portable ZIP (x64)",
+        win_zip_desc: 'Download <span class="inline-code">Folio-Flow-…-Windows-x64.zip</span> from GitHub Releases, extract, and launch <span class="inline-code">Folio Flow.exe</span> directly—no installer needed.',
+        download_zip: "Download Portable ZIP",
+        mac_brew_label: "Homebrew Cask (Recommended — Universal Apple Silicon & Intel)",
+        mac_brew_note: "Includes a postflight hook that automatically clears the quarantine attribute for ad-hoc signed builds. Update with <code>brew upgrade --cask folio-flow</code>.",
+        mac_zip_title: "Direct Universal ZIP",
+        mac_zip_desc: 'Download <span class="inline-code">Folio-Flow-…-macOS-Universal.zip</span> and drag to <span class="inline-code">/Applications</span>. If Gatekeeper blocks first launch, run <span class="inline-code">xattr -cr "/Applications/Folio Flow.app"</span>.',
+        download_mac: "Download macOS ZIP",
+        copy: "Copy",
+        copied: "Copied",
+        arch_kicker: "Under the Hood",
+        arch_title: "Engineered in Rust for quiet speed.",
+        arch_sub: "No bundled browser engine, no background updater daemons, and zero redraws when your document sits still.",
+        a1_desc: "Hardware-accelerated wgpu rendering with custom glass surfaces, spring motion, and native Windows & macOS window chrome.",
+        a2_desc: "Dedicated background worker pipeline powered by Chromium's PDFium engine for accurate fonts, vector paths, and CJK rendering.",
+        a3_desc: "Conditional animation-frame scheduling drops to zero redraws at rest—keeping laptop fans silent during long reading sessions.",
+        a4_desc: "Fully inspectable source code based on the original Folio, with built-in CLI diagnostics and reproducible local builds.",
+        footer_meta: 'MIT License · Built with Rust, Iced &amp; PDFium · Based on <a href="https://github.com/Dethon/folio" target="_blank" rel="noopener">Folio</a>.',
+        foot_releases: "Releases",
+        foot_issues: "Issues",
+        foot_license: "License"
+      },
+      zh: {
+        title: "Folio Flow — 专注阅读，流畅编排。",
+        nav_features: "设计与手感",
+        nav_perf: "性能实测",
+        nav_install: "下载安装",
+        hero_eyebrow: "MIT 开源免费 · 原生 Rust + PDFium",
+        hero_title: "专注阅读，<br>流畅编排。",
+        hero_sub: "基于 Rust（Iced + PDFium）打造的跨平台轻量级 PDF 阅读、矢量标注与页面编排工具。支持 Windows 与 macOS，无广告、无订阅、告别 Electron 臃肿。",
+        cta_download: "立即安装 Folio Flow",
+        cta_releases: "获取最新版 (v0.5.0)",
+        trust_mit: "MIT 开源协议",
+        trust_os: "Windows & macOS 双平台",
+        trust_privacy: "纯本地离线 · 零遥测",
+        trust_native: "Iced 0.14 + PDFium",
+        tab_light: "亮色 · Windows",
+        tab_dark: "深空灰 · 暗色",
+        tab_macos: "macOS · 原生胶囊",
+        tab_organizer: "页面编排网格",
+        cap_light: "通透亮色瓷感界面，搭配浮动胶囊工具栏、多标签工作台与实时缩略图侧栏。",
+        cap_dark: "层次分明的深空灰暗色主题，长时间夜间阅读依然清晰柔和、无刺眼眩光。",
+        cap_macos: "macOS 原生窗口控制键、悬浮内嵌侧边栏与胶囊标签栏，契合原生桌面手感。",
+        cap_organizer: "全局缩略图网格一眼掌控整份文档：拖拽换序、旋转、裁剪、删页或拖入图片与 PDF。",
+        feat_kicker: "设计与体验",
+        feat_title: "把熟悉的 PDF 功能，做成真正令人舒适的手感。",
+        feat_sub: "标签页、批注、编排几乎每个 PDF 工具都有；Folio Flow 真正打磨的，是界面克制感、顺应直觉的交互逻辑、物理动效反馈与硬核性能。",
+        f1_title: "以文档为主角的克制 UI 与视觉空间",
+        f1_desc: "半透明浮动胶囊工具栏把界面存在感降到最低，瓷白亮色与深空灰暗色分别适配 Windows 浮动胶囊与 macOS 原生窗口控制及悬浮侧栏；标签标题采用右侧渐隐而非杂乱的省略号截断。",
+        f2_title: "细腻的物理动效与即时操作反馈",
+        f2_desc: "每次操作都有柔和可预期的物理回应：临界阻尼弹簧滚动、标签与页面编排卡片拖拽时邻位平滑让开的 FLIP 动效、标签拖出变独立窗再拖回自动吸附、以及视图切换时的同页匹配过渡。",
+        f3_title: "顺应专注直觉的交互逻辑",
+        f3_desc: "工具只在需要时出现：标签增多时工具栏渐进折叠让位；上下文感知的侧边标注条与属性浮层随选随隐；按 Tab 一键进入沉浸阅读，标注与页面编辑共用同一条撤销重做时间线。",
+        f4_title: "面向 150MB+ 大文档的极速渲染与零空耗",
+        f4_desc: "常规缩放单次整页渲染加内存切片，50MP+ 超大扫描件翻页依旧跟手；高倍缩放自动回退局部切片控住峰值内存；休眠标签自动释放缓存，画面静止时零重绘零耗电。",
+        f5_title: "完整日常工具链，浓缩进 20.9 MB",
+        f5_desc: "多标签对照、无损回写矢量标注与气泡批注、网格编排与裁边、Markdown/图片导出与压缩预估一应俱全——零广告、零订阅、单进程原生运行。",
+        perf_kicker: "性能实测",
+        perf_title: "不止感觉轻快，143.5 MB 大文档同场实测。",
+        perf_sub: "在 Windows 11 上用同一份 143.5 MB 真实文档，与日常高频 PDF 工具进行隔离环境实测对照，所有数据透明可复现。",
+        btab_ram: "内存占用 (143.5 MB PDF)",
+        btab_launch: "冷启动速度",
+        btab_disk: "磁盘体积",
+        bench_lower: "数值越低越好",
+        bench_note: "测试环境：Windows 11（i9-12900K / RTX 3090 / 32 GB RAM），独立干净配置打开同一份 143.5 MB PDF 并静置 6 秒。内存统计完整进程树 Working Set（Chrome 14 进程、Edge 17 进程、Folio Flow 与 PDF-XChange 均为 1 进程）。",
+        s1_label: "连续滚动帧间隔中位数",
+        s1_desc: "150 MB / 222 页文档连续滚动 1,500 帧，p99 仅 6.91 ms，缺块帧数为 0，轻松跑满 165Hz 高刷屏。",
+        s2_label: "窗口就绪启动耗时",
+        s2_desc: "比 PDF-XChange Editor（1,495 ms）快约 30 倍，比 Edge（102 ms）与 Chrome（133 ms）快 2–2.6 倍。",
+        s3_label: "完整便携版体积",
+        s3_desc: "已包含 Rust 原生界面与 PDFium 引擎：仅为 PDF-XChange 的 1/8、Chrome 的 1/25、Edge 的 1/56。",
+        inst_kicker: "快速上手",
+        inst_title: "一行命令即可安装。",
+        inst_sub: "Windows 支持 Scoop 一键安装，macOS 支持 Homebrew Cask（Apple Silicon & Intel 通用），同时提供免安装便携 ZIP。",
+        win_scoop_label: "Scoop 安装（推荐 — 方便升级与命令行调用）",
+        win_scoop_note: "后续升级只需运行 <code>scoop update folio-flow</code>；官方 Scoop Extras PR #19635 已提交审核中。",
+        win_zip_title: "Windows 便携版 ZIP (x64)",
+        win_zip_desc: '从 GitHub Releases 下载 <span class="inline-code">Folio-Flow-…-Windows-x64.zip</span>，解压后直接运行 <span class="inline-code">Folio Flow.exe</span>，无需安装。',
+        download_zip: "下载便携版 ZIP",
+        mac_brew_label: "Homebrew Cask（推荐 — Apple Silicon 与 Intel 通用版）",
+        mac_brew_note: "已内置 postflight 钩子自动清除未公证隔离属性，装完即可打开；后续升级运行 <code>brew upgrade --cask folio-flow</code>。",
+        mac_zip_title: "macOS 通用版直接下载",
+        mac_zip_desc: '下载 <span class="inline-code">Folio-Flow-…-macOS-Universal.zip</span> 拖入 <span class="inline-code">/Applications</span>。如首次打开被 Gatekeeper 拦截，运行 <span class="inline-code">xattr -cr "/Applications/Folio Flow.app"</span>。',
+        download_mac: "下载 macOS 通用版",
+        copy: "复制",
+        copied: "已复制",
+        arch_kicker: "底层架构",
+        arch_title: "以 Rust 打造的安静疾速。",
+        arch_sub: "不内嵌浏览器内核、没有后台常驻更新服务，画面静止时零重绘零耗电。",
+        a1_desc: "基于 wgpu 硬件加速渲染，自研玻璃质感表面、阻尼弹簧动效以及 Windows / macOS 双平台原生窗口外观。",
+        a2_desc: "独立后台 PDFium 工作线程管线，兼顾精准字体还原、矢量路径清晰度与中日韩文档渲染。",
+        a3_desc: "条件式动画帧调度机制：无交互时自动归零重绘，长时间专注阅读也能让风扇保持安静。",
+        a4_desc: "基于原版 Folio 深度重构，MIT 全量开源透明，内置性能诊断与可复现本地构建脚本。",
+        footer_meta: 'MIT 开源协议 · 基于 Rust、Iced 与 PDFium 构建 · 致敬原版 <a href="https://github.com/Dethon/folio" target="_blank" rel="noopener">Folio</a>。',
+        foot_releases: "发布版本",
+        foot_issues: "问题反馈",
+        foot_license: "开源协议"
+      }
+    };
+
+    const BENCH_DATA = {
+      ram: {
+        unit: "MB",
+        max: 1400,
+        rows: [
+          { app: "Folio Flow", val: 239, highlight: true, badge: { en: "1 proc · 5.7× less than Chrome", zh: "单进程 · 仅为 Chrome 1/5.7" } },
+          { app: "PDF-XChange Editor", val: 170, highlight: false, badge: { en: "1 proc", zh: "单进程" } },
+          { app: "Microsoft Edge", val: 1282, highlight: false, badge: { en: "17 procs", zh: "17 进程" } },
+          { app: "Google Chrome", val: 1361, highlight: false, badge: { en: "14 procs", zh: "14 进程" } }
+        ]
+      },
+      launch: {
+        unit: "ms",
+        max: 1550,
+        rows: [
+          { app: "Folio Flow", val: 50, highlight: true, badge: { en: "30× faster than PDF-XChange", zh: "比 PDF-XChange 快 30 倍" } },
+          { app: "Microsoft Edge", val: 102, highlight: false, badge: { en: "2.0× slower", zh: "慢 2.0 倍" } },
+          { app: "Google Chrome", val: 133, highlight: false, badge: { en: "2.6× slower", zh: "慢 2.6 倍" } },
+          { app: "PDF-XChange Editor", val: 1495, highlight: false, badge: { en: "30× slower", zh: "慢 30 倍" } }
+        ]
+      },
+      disk: {
+        unit: "MB",
+        max: 1200,
+        rows: [
+          { app: "Folio Flow", val: 20.9, highlight: true, badge: { en: "incl. PDFium · Native Rust", zh: "含 PDFium · 原生体积" } },
+          { app: "PDF-XChange Editor", val: 170.7, highlight: false, badge: { en: "8.2× larger", zh: "8.2 倍体积" } },
+          { app: "Google Chrome", val: 524.8, highlight: false, badge: { en: "25× larger", zh: "25 倍体积" } },
+          { app: "Microsoft Edge", val: 1176.7, highlight: false, badge: { en: "56× larger", zh: "56 倍体积" } }
+        ]
+      }
+    };
+
+    const SHOT_CAPTIONS = {
+      light: "cap_light",
+      dark: "cap_dark",
+      macos: "cap_macos",
+      organizer: "cap_organizer"
+    };
+
+    let currentLang = "en";
+    let currentShot = "light";
+    let currentMetric = "ram";
+
+    function renderBench(metric) {
+      currentMetric = BENCH_DATA[metric] ? metric : "ram";
+      const spec = BENCH_DATA[currentMetric];
+      const container = document.getElementById("benchBars");
+      container.innerHTML = spec.rows.map((r) => {
+        const pct = Math.max(3.5, Math.min(100, (r.val / spec.max) * 100));
+        const valText = Number.isInteger(r.val) ? r.val.toLocaleString("en-US") : r.val.toFixed(1);
+        const badgeText = r.badge[currentLang] || r.badge.en;
+        return `
+          <div class="bench-row${r.highlight ? " highlight" : ""}">
+            <div class="bench-row-head">
+              <span class="bench-app">${r.app}<span class="bench-badge">${badgeText}</span></span>
+              <span class="bench-val">${valText} ${spec.unit}</span>
+            </div>
+            <div class="bench-track"><div class="bench-fill" style="width:${pct.toFixed(1)}%"></div></div>
+          </div>
+        `;
+      }).join("");
+      document.querySelectorAll(".bench-tab").forEach((t) => {
+        t.classList.toggle("active", t.dataset.metric === currentMetric);
+      });
+    }
+
+    function applyLang(lang) {
+      currentLang = I18N[lang] ? lang : "en";
+      const dict = I18N[currentLang];
+      document.documentElement.lang = currentLang === "zh" ? "zh-CN" : "en";
+      document.title = dict.title;
+
+      document.querySelectorAll("[data-i18n]").forEach((el) => {
+        const key = el.getAttribute("data-i18n");
+        if (dict[key] !== undefined) {
+          el.innerHTML = dict[key];
+        }
+      });
+
+      document.getElementById("stageCaptionText").innerHTML = dict[SHOT_CAPTIONS[currentShot]];
+      renderBench(currentMetric);
+
+      document.querySelectorAll(".lang-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.lang === currentLang);
+      });
+
+      try { localStorage.setItem("folio_lang", currentLang); } catch (_) {}
+    }
+
+    function applyTheme(theme) {
+      document.documentElement.setAttribute("data-theme", theme);
+      const isDark = theme === "dark";
+      document.getElementById("themeIconSun").style.display = isDark ? "block" : "none";
+      document.getElementById("themeIconMoon").style.display = isDark ? "none" : "block";
+      try { localStorage.setItem("folio_theme", theme); } catch (_) {}
+    }
+
+    function selectShot(shot) {
+      currentShot = shot;
+      document.querySelectorAll(".showcase-tab").forEach((tab) => {
+        const active = tab.dataset.shot === shot;
+        tab.classList.toggle("active", active);
+        tab.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      document.querySelectorAll(".stage-img").forEach((img) => {
+        img.classList.toggle("active", img.dataset.shot === shot);
+      });
+      document.getElementById("stageCaptionText").innerHTML = I18N[currentLang][SHOT_CAPTIONS[shot]];
+    }
+
+    // Init language (URL param -> localStorage -> default 'en')
+    const urlLang = new URLSearchParams(window.location.search).get("lang");
+    let savedLang = "en";
+    try { savedLang = localStorage.getItem("folio_lang") || "en"; } catch (_) {}
+    applyLang(urlLang || savedLang);
+
+    // Init theme (localStorage -> system preference -> light)
+    let savedTheme = null;
+    try { savedTheme = localStorage.getItem("folio_theme"); } catch (_) {}
+    if (!savedTheme) {
+      savedTheme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    }
+    applyTheme(savedTheme);
+    if (savedTheme === "dark") selectShot("dark");
+
+    // Language toggle events
+    document.querySelectorAll(".lang-btn").forEach((btn) => {
+      btn.addEventListener("click", () => applyLang(btn.dataset.lang));
+    });
+
+    // Theme toggle event
+    document.getElementById("themeToggle").addEventListener("click", () => {
+      const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      applyTheme(next);
+      if (currentShot === "light" && next === "dark") selectShot("dark");
+      if (currentShot === "dark" && next === "light") selectShot("light");
+    });
+
+    // Showcase tab events
+    document.querySelectorAll(".showcase-tab").forEach((tab) => {
+      tab.addEventListener("click", () => selectShot(tab.dataset.shot));
+    });
+
+    // Benchmark metric tab events
+    document.querySelectorAll(".bench-tab").forEach((tab) => {
+      tab.addEventListener("click", () => renderBench(tab.dataset.metric));
+    });
+
+    // OS Install tab events (auto-detect macOS on load)
+    function selectOs(os) {
+      document.querySelectorAll(".os-tab").forEach((t) => t.classList.toggle("active", t.dataset.os === os));
+      document.querySelectorAll(".install-panel").forEach((p) => p.classList.toggle("active", p.dataset.os === os));
+    }
+    document.querySelectorAll(".os-tab").forEach((tab) => {
+      tab.addEventListener("click", () => selectOs(tab.dataset.os));
+    });
+    if (/Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent)) {
+      selectOs("macos");
+    }
+
+    // Copy command buttons
+    document.querySelectorAll(".copy-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const text = btn.getAttribute("data-copy");
+        try {
+          await navigator.clipboard.writeText(text);
+          btn.classList.add("copied");
+          const label = btn.querySelector("span");
+          label.textContent = I18N[currentLang].copied;
+          setTimeout(() => {
+            btn.classList.remove("copied");
+            label.textContent = I18N[currentLang].copy;
+          }, 1800);
+        } catch (_) {}
+      });
+    });
+
+    // Subtle scroll reveal
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("visible");
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.12 });
+    document.querySelectorAll(".reveal").forEach((el) => observer.observe(el));
+  </script>
+</body>
+</html>

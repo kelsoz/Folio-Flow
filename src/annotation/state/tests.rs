@@ -1076,3 +1076,54 @@ fn rotated_bubble_tail_drag_tracks_pointer_in_local_frame() {
         "expected rotated world tip below center ({c:?}), got {world_tip:?}"
     );
 }
+
+#[test]
+fn highlight_tool_switches_cursor_and_draws_translucent_brush_on_non_text() {
+    use crate::app::native_window::CustomCursor;
+
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+    state.update(AnnotationMessage::SelectTool(ToolId::Highlight));
+
+    let rect = Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0));
+    let page_points = Size::new(600.0, 800.0);
+    let hit = make_page_hit(0, rect, 0, page_points, Point::new(120.0, 200.0));
+    let mods = iced::keyboard::Modifiers::default();
+
+    // Over PDF text -> keep standard Text I-beam cursor.
+    let over_text_cur = state
+        .hover_cursor_for(Some(hit), mods, true)
+        .expect("cursor over text");
+    assert_eq!(over_text_cur.interaction, iced::mouse::Interaction::Text);
+    assert_eq!(over_text_cur.custom, CustomCursor::None);
+
+    // Over non-text area -> dashed vertical rectangle HighlightBrush cursor.
+    let brush_cur = state
+        .hover_cursor_for(Some(hit), mods, false)
+        .expect("cursor over non-text");
+    assert_eq!(brush_cur.custom, CustomCursor::HighlightBrush);
+
+    // Pressing & dragging over non-text draws a translucent freehand highlight stroke.
+    let down = state.pointer_down_with_select(hit, false, false);
+    assert!(down.consumed);
+    let tf = PageTransform::new(rect, 0);
+    state.pointer_drag(
+        tf.screen_to_vis(Point::new(260.0, 210.0)),
+        tf,
+        PointerMods::default(),
+    );
+    assert_eq!(
+        state
+            .hover_cursor_for(Some(hit), mods, false)
+            .map(|c| c.custom),
+        Some(CustomCursor::HighlightBrush)
+    );
+    let up = state.pointer_up();
+    assert!(up.recorded_edit);
+
+    let list = state.page_annotations(0).expect("page 0 annotations");
+    assert_eq!(list.len(), 1);
+    assert!(matches!(list[0].shape, Shape::Freehand { .. }));
+    assert!((list[0].style.stroke_width - 18.0).abs() < 1e-4);
+    assert!((list[0].style.opacity - 0.38).abs() < 1e-4);
+}

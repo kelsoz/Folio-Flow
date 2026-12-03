@@ -637,8 +637,8 @@ mod tests {
                         window,
                         app.view(),
                     );
-                    assert!(ui.find("文本高亮").is_ok());
-                    assert!(ui.find("粗细").is_err());
+                    assert!(ui.find("高亮").is_ok());
+                    assert!(ui.find("粗细").is_ok());
                     assert!(ui.find("不透明度").is_ok());
                     assert!(ui.find("填充").is_err());
                 }

@@ -473,7 +473,11 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                         position,
                     )
                 });
-            if let Some(resolved) = overlay.state.hover_cursor_with_mods(hit, state.modifiers) {
+            let over_text = self.viewer.is_over_text(position);
+            if let Some(resolved) = overlay
+                .state
+                .hover_cursor_for(hit, state.modifiers, over_text)
+            {
                 crate::app::native_window::request_tool_cursor(resolved.custom);
                 return resolved.interaction;
             }

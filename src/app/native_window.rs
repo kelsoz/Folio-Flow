@@ -1332,6 +1332,8 @@ pub(crate) enum CustomCursor {
     RotateBottomRight = 13,
     /// Figma-style curved double-arrow rotate cursor for the bottom-left corner.
     RotateBottomLeft = 14,
+    /// Dashed vertical rectangle cursor for freehand translucent highlight brush over non-text areas.
+    HighlightBrush = 15,
 }
 
 impl CustomCursor {
@@ -1352,18 +1354,22 @@ impl CustomCursor {
             12 => Self::RotateTopRight,
             13 => Self::RotateBottomRight,
             14 => Self::RotateBottomLeft,
+            15 => Self::HighlightBrush,
             _ => Self::None,
         }
     }
 
     #[cfg(target_os = "macos")]
-    fn is_rotate(self) -> bool {
+    fn macos_custom(self) -> bool {
         matches!(
             self,
             Self::RotateTopLeft
                 | Self::RotateTopRight
                 | Self::RotateBottomRight
                 | Self::RotateBottomLeft
+                | Self::PencilNew
+                | Self::PencilStraight
+                | Self::HighlightBrush
         )
     }
 
@@ -1374,8 +1380,8 @@ impl CustomCursor {
             Self::None => None,
             Self::Grabbing => Some((GRABBING_CURSOR_SVG, (16.0, 16.0))),
             Self::OpenCrosshair => Some((OPEN_CROSSHAIR_SVG, (16.0, 16.0))),
-            Self::PencilNew => Some((PENCIL_NEW_SVG, (16.0, 16.0))),
-            Self::PencilStraight => Some((PENCIL_STRAIGHT_SVG, (16.0, 16.0))),
+            Self::PencilNew => Some((PENCIL_NEW_SVG, (4.5, 27.5))),
+            Self::PencilStraight => Some((PENCIL_STRAIGHT_SVG, (4.5, 27.5))),
             Self::BubbleCrosshair => Some((BUBBLE_CROSSHAIR_SVG, (16.0, 16.0))),
             Self::SelectionArrow => Some((SELECTION_ARROW_SVG, (5.0, 3.0))),
             Self::SelectionMove => Some((SELECTION_MOVE_SVG, (5.0, 3.0))),
@@ -1386,6 +1392,7 @@ impl CustomCursor {
             Self::RotateTopRight => Some((ROTATE_TR_SVG, (16.0, 16.0))),
             Self::RotateBottomRight => Some((ROTATE_BR_SVG, (16.0, 16.0))),
             Self::RotateBottomLeft => Some((ROTATE_BL_SVG, (16.0, 16.0))),
+            Self::HighlightBrush => Some((HIGHLIGHT_BRUSH_SVG, (16.0, 16.0))),
         }
     }
 }
@@ -1438,22 +1445,45 @@ const OPEN_CROSSHAIR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" v
   <path d="M16 5 V12 M16 20 V27 M5 16 H12 M20 16 H27" stroke="#111111" stroke-width="2.0"/>
 </svg>"##;
 
-/// VectorCraft `PencilNew`: open crosshair + 6-ray star badge (`cursor-mark-star.svg`).
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
-const PENCIL_NEW_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke-linecap="butt">
-  <path d="M16 4 V13 M16 19 V28 M4 16 H13 M19 16 H28" stroke="#FFFFFF" stroke-width="4.0"/>
-  <path d="M16 5 V12 M16 20 V27 M5 16 H12 M20 16 H27" stroke="#111111" stroke-width="2.0"/>
-  <path d="M24.5 21.0 V28.0 M21.5 22.7 L27.5 26.3 M27.5 22.7 L21.5 26.3" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round"/>
-  <path d="M24.5 21.0 V28.0 M21.5 22.7 L27.5 26.3 M27.5 22.7 L21.5 26.3" stroke="#111111" stroke-width="1.6" stroke-linecap="round"/>
+/// Sleek slanted stylus/pen cursor with crisp white halo and hotspot at the nib tip `(4.5, 27.5)`.
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+const PENCIL_NEW_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M4.5 27.5 L7.2 19.6 L21.4 5.4 C22.5 4.3 24.3 4.3 25.4 5.4 L26.6 6.6 C27.7 7.7 27.7 9.5 26.6 10.6 L12.4 24.8 Z"
+        fill="#000000" fill-opacity="0.18" transform="translate(0.7, 1.1)"/>
+  <path d="M4.5 27.5 L7.2 19.6 L21.4 5.4 C22.5 4.3 24.3 4.3 25.4 5.4 L26.6 6.6 C27.7 7.7 27.7 9.5 26.6 10.6 L12.4 24.8 Z"
+        fill="#FFFFFF" stroke="#FFFFFF" stroke-width="3.6"/>
+  <path d="M4.5 27.5 L7.2 19.6 L21.4 5.4 C22.5 4.3 24.3 4.3 25.4 5.4 L26.6 6.6 C27.7 7.7 27.7 9.5 26.6 10.6 L12.4 24.8 Z"
+        fill="#FFFFFF" stroke="#111111" stroke-width="1.65"/>
+  <path d="M18.6 8.2 L23.8 13.4" stroke="#111111" stroke-width="1.5"/>
+  <path d="M7.2 19.6 L12.4 24.8" stroke="#111111" stroke-width="1.35"/>
+  <path d="M4.5 27.5 L6.1 22.8 L9.2 25.9 Z" fill="#111111"/>
 </svg>"##;
 
-/// VectorCraft `PencilStraight`: open crosshair + level line badge (`cursor-mark-line-level.svg`).
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
-const PENCIL_STRAIGHT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke-linecap="butt">
-  <path d="M16 4 V13 M16 19 V28 M4 16 H13 M19 16 H28" stroke="#FFFFFF" stroke-width="4.0"/>
-  <path d="M16 5 V12 M16 20 V27 M5 16 H12 M20 16 H27" stroke="#111111" stroke-width="2.0"/>
-  <path d="M20.5 25.0 H28.5" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round"/>
-  <path d="M20.5 25.0 H28.5" stroke="#111111" stroke-width="1.8" stroke-linecap="round"/>
+/// Sleek pen cursor + horizontal level-line badge when holding Shift to draw a straight line.
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+const PENCIL_STRAIGHT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M4.5 27.5 L7.2 19.6 L21.4 5.4 C22.5 4.3 24.3 4.3 25.4 5.4 L26.6 6.6 C27.7 7.7 27.7 9.5 26.6 10.6 L12.4 24.8 Z"
+        fill="#000000" fill-opacity="0.18" transform="translate(0.7, 1.1)"/>
+  <path d="M4.5 27.5 L7.2 19.6 L21.4 5.4 C22.5 4.3 24.3 4.3 25.4 5.4 L26.6 6.6 C27.7 7.7 27.7 9.5 26.6 10.6 L12.4 24.8 Z"
+        fill="#FFFFFF" stroke="#FFFFFF" stroke-width="3.6"/>
+  <path d="M4.5 27.5 L7.2 19.6 L21.4 5.4 C22.5 4.3 24.3 4.3 25.4 5.4 L26.6 6.6 C27.7 7.7 27.7 9.5 26.6 10.6 L12.4 24.8 Z"
+        fill="#FFFFFF" stroke="#111111" stroke-width="1.65"/>
+  <path d="M18.6 8.2 L23.8 13.4" stroke="#111111" stroke-width="1.5"/>
+  <path d="M7.2 19.6 L12.4 24.8" stroke="#111111" stroke-width="1.35"/>
+  <path d="M4.5 27.5 L6.1 22.8 L9.2 25.9 Z" fill="#111111"/>
+  <path d="M19.5 26.5 H28.5" stroke="#FFFFFF" stroke-width="3.8"/>
+  <path d="M19.5 26.5 H28.5" stroke="#111111" stroke-width="1.8"/>
+</svg>"##;
+
+/// Dashed vertical rectangle cursor indicating a translucent highlighter brush over non-text areas.
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+const HIGHLIGHT_BRUSH_SVG: &[u8] =
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <rect x="11.5" y="5.5" width="9.0" height="21.0" rx="1.4"
+        fill="#FFFFFF" fill-opacity="0.18"
+        stroke="#FFFFFF" stroke-width="3.2" stroke-dasharray="3.0 2.2"/>
+  <rect x="11.5" y="5.5" width="9.0" height="21.0" rx="1.4"
+        stroke="#111111" stroke-width="1.2" stroke-dasharray="3.0 2.2"/>
 </svg>"##;
 
 /// Open crosshair + compact speech-bubble badge in VectorCraft `marked(Crosshair, icon)` style.
@@ -1646,7 +1676,7 @@ unsafe extern "C" fn macos_apply_active_cursor(_ctx: *mut std::ffi::c_void) {
 
     let raw = MACOS_ACTIVE_CURSOR.load(Ordering::Acquire);
     let cursor = CustomCursor::from_u8(raw);
-    if cursor.is_rotate()
+    if cursor.macos_custom()
         && let Some(cur) = macos_cursor_for(cursor)
     {
         unsafe {
@@ -1737,7 +1767,7 @@ pub(crate) fn end_cursor_pass() {
         let next_raw = MACOS_PENDING_CURSOR.load(Ordering::Relaxed);
         let prev_raw = MACOS_ACTIVE_CURSOR.swap(next_raw, Ordering::AcqRel);
         let next = CustomCursor::from_u8(next_raw);
-        if next.is_rotate() {
+        if next.macos_custom() {
             unsafe {
                 dispatch_async_f(
                     std::ptr::addr_of!(_dispatch_main_q),
@@ -2382,6 +2412,7 @@ mod tests {
             CustomCursor::SelectionCopy,
             CustomCursor::TypeWidget,
             CustomCursor::PointerCopy,
+            CustomCursor::HighlightBrush,
         ];
         for cursor in cursors {
             for size in [32_u32, 48_u32] {

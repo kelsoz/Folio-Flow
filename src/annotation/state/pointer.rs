@@ -583,8 +583,8 @@ impl AnnotationState {
             return PointerDownOutcome::default();
         }
 
-        // 4. Ready geometric / freehand drawing tool: start drawing on this page.
-        if !tool.descriptor().is_ready() || tool == ToolId::Highlight {
+        // 4. Ready geometric / freehand drawing tool (including non-text highlight brush): start drawing on this page.
+        if !tool.descriptor().is_ready() {
             return PointerDownOutcome::default();
         }
         if !self.visible {
@@ -665,7 +665,7 @@ impl AnnotationState {
                 ..
             } => {
                 // Illustrator Space-to-reposition while drawing geometric shapes.
-                if mods.space && *tool != ToolId::Freehand {
+                if mods.space && !matches!(*tool, ToolId::Freehand | ToolId::Highlight) {
                     let dx = point_vis.x - last_vis.x;
                     let dy = point_vis.y - last_vis.y;
                     start_vis.x += dx;
@@ -673,7 +673,7 @@ impl AnnotationState {
                 }
                 *last_vis = point_vis;
                 *current_vis = point_vis;
-                if *tool == ToolId::Freehand && !mods.shift {
+                if matches!(*tool, ToolId::Freehand | ToolId::Highlight) && !mods.shift {
                     push_freehand_sample(points_vis, point_vis, tf);
                 }
                 *preview = build_draw_annotation(
@@ -1174,12 +1174,25 @@ impl AnnotationState {
     }
 
     /// Returns a VectorCraft-matched cursor (standard `iced` interaction plus
-    /// optional Windows DPI-aware SVG cursor), or `None` to fall through to
+    /// optional DPI-aware SVG cursor), or `None` to fall through to
     /// the viewer's native PDF text/link cursor.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn hover_cursor_with_mods(
         &self,
         hit: Option<PageHit>,
         mods: keyboard::Modifiers,
+    ) -> Option<ResolvedCursor> {
+        self.hover_cursor_for(hit, mods, false)
+    }
+
+    /// Resolves the annotation-layer cursor, taking into account whether the
+    /// pointer is currently hovering selectable PDF text (`over_text`) so the
+    /// Highlight tool can switch seamlessly between text-highlight and brush cursors.
+    pub fn hover_cursor_for(
+        &self,
+        hit: Option<PageHit>,
+        mods: keyboard::Modifiers,
+        over_text: bool,
     ) -> Option<ResolvedCursor> {
         if !self.mode_open {
             return None;
@@ -1195,9 +1208,19 @@ impl AnnotationState {
 
         if let Some(drag) = &self.drag {
             return Some(match drag {
-                ActiveDrag::Draw { .. } => {
-                    custom(mouse::Interaction::Crosshair, CustomCursor::OpenCrosshair)
-                }
+                ActiveDrag::Draw { tool, .. } => match tool {
+                    ToolId::Freehand => {
+                        if mods.shift() {
+                            custom(mouse::Interaction::Crosshair, CustomCursor::PencilStraight)
+                        } else {
+                            custom(mouse::Interaction::Crosshair, CustomCursor::PencilNew)
+                        }
+                    }
+                    ToolId::Highlight => {
+                        custom(mouse::Interaction::Crosshair, CustomCursor::HighlightBrush)
+                    }
+                    _ => custom(mouse::Interaction::Crosshair, CustomCursor::OpenCrosshair),
+                },
                 ActiveDrag::TextPlace { began_area, .. } => {
                     if *began_area {
                         custom(mouse::Interaction::Crosshair, CustomCursor::OpenCrosshair)
@@ -1324,7 +1347,12 @@ impl AnnotationState {
             None
         } else {
             match tool {
-                ToolId::Highlight | ToolId::Text => Some(standard(mouse::Interaction::Text)),
+                ToolId::Highlight => Some(if over_text {
+                    standard(mouse::Interaction::Text)
+                } else {
+                    custom(mouse::Interaction::Crosshair, CustomCursor::HighlightBrush)
+                }),
+                ToolId::Text => Some(standard(mouse::Interaction::Text)),
                 ToolId::Freehand => Some(if mods.shift() {
                     custom(mouse::Interaction::Crosshair, CustomCursor::PencilStraight)
                 } else {

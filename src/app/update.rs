@@ -490,17 +490,12 @@ impl App {
 
                         let temp_select = self.modifiers.command();
                         let effective_tool = self.annotation.effective_tool(temp_select);
-                        if effective_tool == ToolId::Highlight {
-                            if self.viewer.page_at_screen(at).is_some() {
-                                let initial = self.text_highlight_pages(at, at, granularity);
-                                self.annotation
-                                    .begin_text_highlight(at, granularity, initial);
-                                self.annotation_consumed_press = true;
-                                self.viewer.clear_selection();
-                            } else {
-                                self.annotation_consumed_press = false;
-                                self.annotation.clear_selection();
-                            }
+                        if effective_tool == ToolId::Highlight && self.viewer.is_over_text(at) {
+                            let initial = self.text_highlight_pages(at, at, granularity);
+                            self.annotation
+                                .begin_text_highlight(at, granularity, initial);
+                            self.annotation_consumed_press = true;
+                            self.viewer.clear_selection();
                         } else if let Some(hit) = self.annotation_page_hit(at) {
                             let double_click = granularity == crate::engine::Granularity::Word;
                             let outcome = self.annotation.pointer_down_with_select(

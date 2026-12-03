@@ -482,7 +482,7 @@ pub fn build_draw_annotation(
                 end: tf.vis_to_norm(b),
             }
         }
-        ToolId::Freehand => {
+        ToolId::Freehand | ToolId::Highlight => {
             let pts: Vec<(NormPoint, f32)> = if mods.shift {
                 let (dx, dy) =
                     constrain_angle_45(current_vis.x - start_vis.x, current_vis.y - start_vis.y);

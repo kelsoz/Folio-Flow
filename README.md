@@ -2,7 +2,7 @@
 
 # Folio Flow
 
-**简体中文** · [English](README.en.md)
+**简体中文** · [English](README.en.md) · [🌐 项目主页](https://kelsoz.github.io/Folio-Flow/?lang=zh)
 
 **让阅读沉浸，让整理流动。**
 

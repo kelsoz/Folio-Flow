@@ -256,6 +256,8 @@ impl Viewer {
     pub(super) fn clamp(&mut self) {
         self.page_scroll = None;
         self.wheel = None;
+        self.trackpad_x.reset();
+        self.trackpad_y.reset();
         let (max_x, max_y) = self.max_scroll();
 
         self.scroll_x = self.scroll_x.clamp(0.0, max_x);
@@ -424,7 +426,9 @@ impl Viewer {
             target: (self.scroll_x, self.scroll_y),
             velocity: (0.0, 0.0),
             last: std::time::Instant::now(),
+            trackpad: false,
         });
+        motion.trackpad = false;
         for (target, velocity, delta, max) in [
             (
                 &mut motion.target.0,
@@ -452,6 +456,97 @@ impl Viewer {
         }
     }
 
+    /// Applies precision trackpad pixel deltas using Apple NSScrollView / WebKit
+    /// rubber-band physics: 1:1 immediate scrolling in content, asymptotic rubber-band
+    /// resistance past bounds, direction-locked deadzone on non-scrollable axes, and
+    /// crisp spring bounce on release or momentum edge impact.
+    pub fn wheel_by_trackpad(
+        &mut self,
+        dx: f32,
+        dy: f32,
+        phase: crate::motion::TrackpadScrollPhase,
+    ) {
+        self.page_scroll = None;
+        if self.doc.is_none() {
+            return;
+        }
+        let maximum = self.max_scroll();
+        let dx = if maximum.0 <= 0.5 && dy.abs() > 0.0 && dx.abs() <= dy.abs() * 1.5 {
+            0.0
+        } else {
+            dx
+        };
+
+        match phase {
+            crate::motion::TrackpadScrollPhase::Direct => {
+                self.wheel = None;
+                self.trackpad_x
+                    .apply_direct(&mut self.scroll_x, dx as f64, maximum.0);
+                self.trackpad_y
+                    .apply_direct(&mut self.scroll_y, dy as f64, maximum.1);
+            }
+            crate::motion::TrackpadScrollPhase::Momentum => {
+                let impact_x =
+                    self.trackpad_x
+                        .apply_momentum(&mut self.scroll_x, dx as f64, maximum.0);
+                let impact_y =
+                    self.trackpad_y
+                        .apply_momentum(&mut self.scroll_y, dy as f64, maximum.1);
+                if impact_x.is_some() || impact_y.is_some() {
+                    let motion = self.wheel.get_or_insert(WheelMotion {
+                        target: (
+                            self.scroll_x.clamp(0.0, maximum.0),
+                            self.scroll_y.clamp(0.0, maximum.1),
+                        ),
+                        velocity: (0.0, 0.0),
+                        last: std::time::Instant::now(),
+                        trackpad: true,
+                    });
+                    motion.trackpad = true;
+                    if let Some(vx) = impact_x {
+                        motion.target.0 = self.scroll_x.clamp(0.0, maximum.0);
+                        motion.velocity.0 = vx;
+                    }
+                    if let Some(vy) = impact_y {
+                        motion.target.1 = self.scroll_y.clamp(0.0, maximum.1);
+                        motion.velocity.1 = vy;
+                    }
+                }
+            }
+        }
+        if dy != 0.0 {
+            self.heading = dy.signum() as f64;
+        }
+        if let Some(page) = self.reading_page
+            && !self.is_page_in_viewport(page)
+        {
+            self.reading_page = None;
+        }
+    }
+
+    /// Ends a trackpad scroll or momentum gesture and immediately snaps back
+    /// any elastic overscroll via a crisp critically-damped spring.
+    pub fn end_trackpad_scroll(&mut self, momentum: bool) {
+        self.trackpad_x.end_gesture(momentum);
+        self.trackpad_y.end_gesture(momentum);
+        if self.doc.is_none() {
+            return;
+        }
+        let maximum = self.max_scroll();
+        let clamped_x = self.scroll_x.clamp(0.0, maximum.0);
+        let clamped_y = self.scroll_y.clamp(0.0, maximum.1);
+        if (self.scroll_x - clamped_x).abs() > 0.02 || (self.scroll_y - clamped_y).abs() > 0.02 {
+            let motion = self.wheel.get_or_insert(WheelMotion {
+                target: (clamped_x, clamped_y),
+                velocity: (0.0, 0.0),
+                last: std::time::Instant::now(),
+                trackpad: true,
+            });
+            motion.target = (clamped_x, clamped_y);
+            motion.trackpad = true;
+        }
+    }
+
     pub fn stop_scroll(&mut self) {
         self.clamp();
     }
@@ -474,6 +569,7 @@ impl Viewer {
             }
             return;
         }
+        let maximum = self.max_scroll();
         let Some(motion) = &mut self.wheel else {
             return;
         };
@@ -482,13 +578,29 @@ impl Viewer {
             .as_secs_f64()
             .min(0.064);
         motion.last = now;
+        let trackpad = motion.trackpad;
         let mut active = false;
-        for (position, target, velocity) in [
-            (&mut self.scroll_x, motion.target.0, &mut motion.velocity.0),
-            (&mut self.scroll_y, motion.target.1, &mut motion.velocity.1),
+        for (position, target, velocity, max) in [
+            (
+                &mut self.scroll_x,
+                motion.target.0,
+                &mut motion.velocity.0,
+                maximum.0,
+            ),
+            (
+                &mut self.scroll_y,
+                motion.target.1,
+                &mut motion.velocity.1,
+                maximum.1,
+            ),
         ] {
             // Exact critical spring solution, shared tuning with the sidebar.
-            let omega = crate::motion::SCROLL_OMEGA;
+            let overshooting = *position < 0.0 || *position > max;
+            let omega = if trackpad && overshooting {
+                crate::motion::TRACKPAD_EDGE_OMEGA
+            } else {
+                crate::motion::SCROLL_OMEGA
+            };
             let offset = *position - target;
             let c = *velocity + omega * offset;
             let decay = (-omega * dt).exp();
@@ -919,6 +1031,7 @@ impl Viewer {
 
     pub fn set_fit(&mut self, fit: Fit) {
         self.page_scroll = None;
+        self.wheel = None;
         self.fit = fit;
 
         let page = self.current_page();
@@ -950,6 +1063,52 @@ impl Viewer {
 
     pub fn zoom_by(&mut self, factor: f32, anchor: Option<Point>) {
         self.zoom_to(self.zoom * factor, anchor);
+    }
+
+    /// Toggles between fit modes or zooms around `anchor` in response to a
+    /// macOS two-finger double-tap smart-zoom gesture.
+    pub fn smart_zoom(&mut self, anchor: Point) {
+        if self.doc.is_none() || self.presenting {
+            return;
+        }
+        let page = self
+            .locate(anchor)
+            .map_or_else(|| self.current_page(), |hit| hit.page);
+        let fit_width = self
+            .fit_zoom(Fit::Width, page)
+            .map(|z| z.clamp(MIN_ZOOM, MAX_ZOOM));
+        let fit_page = self
+            .fit_zoom(Fit::Page, page)
+            .map(|z| z.clamp(MIN_ZOOM, MAX_ZOOM));
+
+        match self.fit {
+            Fit::Manual => {
+                let restore = if self.single_page_canvas() {
+                    Fit::Page
+                } else {
+                    Fit::Width
+                };
+                self.set_fit(restore);
+            }
+            Fit::Page => {
+                if let Some(target) = fit_width
+                    && target > self.zoom * 1.05
+                {
+                    self.set_fit(Fit::Width);
+                } else {
+                    self.zoom_by(1.6, Some(anchor));
+                }
+            }
+            Fit::Width => {
+                if let Some(target) = fit_page
+                    && target < self.zoom * 0.95
+                {
+                    self.set_fit(Fit::Page);
+                } else {
+                    self.zoom_by(1.6, Some(anchor));
+                }
+            }
+        }
     }
 
     /// Steps to the next preset level in the given direction.

@@ -5,6 +5,51 @@ use crate::ui::theme::Palette;
 
 use super::Message;
 
+/// Native trackpad gesture events forwarded from AppKit on macOS.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TrackpadGesture {
+    /// Two-finger pinch-to-zoom (`NSEvent.magnification`) anchored at `position`
+    /// in window logical coordinates (top-left origin).
+    Magnify {
+        magnification: f32,
+        position: iced::Point,
+    },
+    /// Two-finger double-tap smart zoom (`smartMagnifyWithEvent:`) anchored at
+    /// `position` in window logical coordinates (top-left origin).
+    SmartMagnify { position: iced::Point },
+    /// Two-finger trackpad rotation (`rotateWithEvent:`, degrees counterclockwise)
+    /// anchored at `position` in window logical coordinates (top-left origin).
+    Rotate {
+        degrees: f32,
+        position: iced::Point,
+        ended: bool,
+    },
+    /// Two-finger trackpad scroll gesture or OS momentum glide ended (`NSEventPhaseEnded`/`Cancelled`),
+    /// signalling any elastic overscroll to snap back immediately.
+    ScrollEnded { momentum: bool },
+}
+
+/// Returns whether the latest macOS precision scroll wheel event is a direct
+/// finger-on-trackpad drag or an OS inertial momentum glide.
+#[cfg(target_os = "macos")]
+pub(crate) fn current_scroll_phase() -> crate::motion::TrackpadScrollPhase {
+    macos::current_scroll_phase()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn current_scroll_phase() -> crate::motion::TrackpadScrollPhase {
+    crate::motion::TrackpadScrollPhase::Direct
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn install_trackpad_sink(sink: Box<dyn Fn(TrackpadGesture) + Send + Sync>) {
+    macos::install_trackpad_sink(sink);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[allow(dead_code)]
+pub(super) fn install_trackpad_sink(_sink: Box<dyn Fn(TrackpadGesture) + Send + Sync>) {}
+
 pub(super) fn window_handle(window: &dyn window::Window) -> isize {
     use window::raw_window_handle::RawWindowHandle;
 
@@ -297,6 +342,230 @@ mod macos {
     static ALLOW_PROGRAMMATIC_ZOOM: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
     static PRESENTATION_STATE: Mutex<Option<PresentationRestore>> = Mutex::new(None);
+    type TrackpadSink = Box<dyn Fn(super::TrackpadGesture) + Send + Sync>;
+    static TRACKPAD_SINK: Mutex<Option<TrackpadSink>> = Mutex::new(None);
+    static TRACKPAD_HOOKED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    static ORIG_MAGNIFY_IMP: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    static ORIG_SMART_MAGNIFY_IMP: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    static ORIG_ROTATE_IMP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static ORIG_SCROLL_WHEEL_IMP: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    /// 0 = Direct finger drag, 1 = OS inertial momentum glide.
+    static SCROLL_PHASE_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+    const NS_EVENT_PHASE_BEGAN: usize = 1 << 0;
+    const NS_EVENT_PHASE_CHANGED: usize = 1 << 2;
+    const NS_EVENT_PHASE_ENDED: usize = 1 << 3;
+    const NS_EVENT_PHASE_CANCELLED: usize = 1 << 4;
+
+    pub(super) fn current_scroll_phase() -> crate::motion::TrackpadScrollPhase {
+        if SCROLL_PHASE_KIND.load(std::sync::atomic::Ordering::Acquire) == 1 {
+            crate::motion::TrackpadScrollPhase::Momentum
+        } else {
+            crate::motion::TrackpadScrollPhase::Direct
+        }
+    }
+
+    pub(super) fn install_trackpad_sink(sink: TrackpadSink) {
+        if let Ok(mut guard) = TRACKPAD_SINK.lock() {
+            *guard = Some(sink);
+        }
+    }
+
+    fn emit_trackpad_gesture(gesture: super::TrackpadGesture) {
+        if let Ok(guard) = TRACKPAD_SINK.lock()
+            && let Some(sink) = guard.as_ref()
+        {
+            sink(gesture);
+        }
+    }
+
+    unsafe fn event_logical_position(
+        ns_view: *mut AnyObject,
+        event: *mut AnyObject,
+    ) -> Option<iced::Point> {
+        if ns_view.is_null() || event.is_null() {
+            return None;
+        }
+        unsafe {
+            let window_pt: CGPoint = msg_send![event, locationInWindow];
+            let nil: *mut AnyObject = std::ptr::null_mut();
+            let view_pt: CGPoint = msg_send![ns_view, convertPoint: window_pt, fromView: nil];
+            let bounds: CGRect = msg_send![ns_view, bounds];
+            let is_flipped: Bool = msg_send![ns_view, isFlipped];
+            Some(view_point_to_logical(view_pt, bounds, is_flipped.as_bool()))
+        }
+    }
+
+    extern "C" fn trackpad_magnify_with_event(
+        this: *mut AnyObject,
+        cmd: Sel,
+        event: *mut AnyObject,
+    ) {
+        if !event.is_null()
+            && let Some(position) = unsafe { event_logical_position(this, event) }
+        {
+            let magnification: f64 = unsafe { msg_send![event, magnification] };
+            if magnification.is_finite() && magnification != 0.0 {
+                emit_trackpad_gesture(super::TrackpadGesture::Magnify {
+                    magnification: magnification as f32,
+                    position,
+                });
+            }
+        }
+        let orig = ORIG_MAGNIFY_IMP.load(std::sync::atomic::Ordering::Acquire);
+        if orig != 0 && orig != trackpad_magnify_with_event as *const () as usize {
+            let f: extern "C" fn(*mut AnyObject, Sel, *mut AnyObject) =
+                unsafe { std::mem::transmute(orig) };
+            f(this, cmd, event);
+        }
+    }
+
+    extern "C" fn trackpad_smart_magnify_with_event(
+        this: *mut AnyObject,
+        cmd: Sel,
+        event: *mut AnyObject,
+    ) {
+        if !event.is_null()
+            && let Some(position) = unsafe { event_logical_position(this, event) }
+        {
+            emit_trackpad_gesture(super::TrackpadGesture::SmartMagnify { position });
+        }
+        let orig = ORIG_SMART_MAGNIFY_IMP.load(std::sync::atomic::Ordering::Acquire);
+        if orig != 0 && orig != trackpad_smart_magnify_with_event as *const () as usize {
+            let f: extern "C" fn(*mut AnyObject, Sel, *mut AnyObject) =
+                unsafe { std::mem::transmute(orig) };
+            f(this, cmd, event);
+        }
+    }
+
+    extern "C" fn trackpad_rotate_with_event(
+        this: *mut AnyObject,
+        cmd: Sel,
+        event: *mut AnyObject,
+    ) {
+        if !event.is_null()
+            && let Some(position) = unsafe { event_logical_position(this, event) }
+        {
+            let degrees: f32 = unsafe { msg_send![event, rotation] };
+            let phase: usize = unsafe { msg_send![event, phase] };
+            let ended = (phase & (NS_EVENT_PHASE_ENDED | NS_EVENT_PHASE_CANCELLED)) != 0;
+            if ended || (degrees.is_finite() && degrees != 0.0) {
+                emit_trackpad_gesture(super::TrackpadGesture::Rotate {
+                    degrees: if degrees.is_finite() { degrees } else { 0.0 },
+                    position,
+                    ended,
+                });
+            }
+        }
+        let orig = ORIG_ROTATE_IMP.load(std::sync::atomic::Ordering::Acquire);
+        if orig != 0 && orig != trackpad_rotate_with_event as *const () as usize {
+            let f: extern "C" fn(*mut AnyObject, Sel, *mut AnyObject) =
+                unsafe { std::mem::transmute(orig) };
+            f(this, cmd, event);
+        }
+    }
+
+    extern "C" fn trackpad_scroll_wheel(this: *mut AnyObject, cmd: Sel, event: *mut AnyObject) {
+        if !event.is_null() {
+            unsafe {
+                let has_precise: Bool = msg_send![event, hasPreciseScrollingDeltas];
+                if has_precise.as_bool() {
+                    let phase: usize = msg_send![event, phase];
+                    let momentum_phase: usize = msg_send![event, momentumPhase];
+                    let is_momentum =
+                        (momentum_phase & (NS_EVENT_PHASE_BEGAN | NS_EVENT_PHASE_CHANGED)) != 0;
+                    SCROLL_PHASE_KIND
+                        .store(u8::from(is_momentum), std::sync::atomic::Ordering::Release);
+                    let direct_ended =
+                        (phase & (NS_EVENT_PHASE_ENDED | NS_EVENT_PHASE_CANCELLED)) != 0;
+                    let momentum_ended =
+                        (momentum_phase & (NS_EVENT_PHASE_ENDED | NS_EVENT_PHASE_CANCELLED)) != 0;
+                    if direct_ended {
+                        emit_trackpad_gesture(super::TrackpadGesture::ScrollEnded {
+                            momentum: false,
+                        });
+                    } else if momentum_ended {
+                        SCROLL_PHASE_KIND.store(0, std::sync::atomic::Ordering::Release);
+                        emit_trackpad_gesture(super::TrackpadGesture::ScrollEnded {
+                            momentum: true,
+                        });
+                    }
+                } else {
+                    SCROLL_PHASE_KIND.store(0, std::sync::atomic::Ordering::Release);
+                }
+            }
+        }
+        let orig = ORIG_SCROLL_WHEEL_IMP.load(std::sync::atomic::Ordering::Acquire);
+        if orig != 0 && orig != trackpad_scroll_wheel as *const () as usize {
+            let f: extern "C" fn(*mut AnyObject, Sel, *mut AnyObject) =
+                unsafe { std::mem::transmute(orig) };
+            f(this, cmd, event);
+        }
+    }
+
+    /// Hooks `magnifyWithEvent:`, `smartMagnifyWithEvent:`, and `scrollWheel:`
+    /// on `WinitView` so macOS trackpad pinch-to-zoom, smart-zoom, and native
+    /// scroll phases (`phase` / `momentumPhase`) reach Folio Flow.
+    unsafe fn ensure_trackpad_hooks(ns_view: *mut AnyObject) {
+        if ns_view.is_null() || TRACKPAD_HOOKED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        unsafe {
+            let cls = objc2::ffi::object_getClass(ns_view) as *mut AnyClass;
+            if cls.is_null() {
+                return;
+            }
+            let super_cls = objc2::ffi::class_getSuperclass(cls);
+            let hooks: [(
+                Sel,
+                &std::sync::atomic::AtomicUsize,
+                extern "C" fn(*mut AnyObject, Sel, *mut AnyObject),
+            ); 4] = [
+                (
+                    sel!(magnifyWithEvent:),
+                    &ORIG_MAGNIFY_IMP,
+                    trackpad_magnify_with_event,
+                ),
+                (
+                    sel!(smartMagnifyWithEvent:),
+                    &ORIG_SMART_MAGNIFY_IMP,
+                    trackpad_smart_magnify_with_event,
+                ),
+                (
+                    sel!(rotateWithEvent:),
+                    &ORIG_ROTATE_IMP,
+                    trackpad_rotate_with_event,
+                ),
+                (
+                    sel!(scrollWheel:),
+                    &ORIG_SCROLL_WHEEL_IMP,
+                    trackpad_scroll_wheel,
+                ),
+            ];
+            for (selector, orig_slot, handler) in hooks {
+                let super_imp = if !super_cls.is_null() {
+                    (*super_cls)
+                        .instance_method(selector)
+                        .map(|method| method.implementation() as usize)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                let new_imp: Imp = std::mem::transmute::<
+                    extern "C" fn(*mut AnyObject, Sel, *mut AnyObject),
+                    Imp,
+                >(handler);
+                let prev =
+                    objc2::ffi::class_replaceMethod(cls, selector, new_imp, c"v@:@".as_ptr());
+                let orig = prev.map(|imp| imp as usize).unwrap_or(super_imp);
+                orig_slot.store(orig, std::sync::atomic::Ordering::Release);
+            }
+        }
+    }
 
     fn is_presenting_borderless() -> bool {
         PRESENTATION_STATE
@@ -536,15 +805,17 @@ mod macos {
         ALLOW_PROGRAMMATIC_ZOOM.store(false, std::sync::atomic::Ordering::Release);
     }
 
-    unsafe fn ns_window_from(window: &dyn window::Window) -> Option<*mut AnyObject> {
+    unsafe fn ns_view_from(window: &dyn window::Window) -> Option<*mut AnyObject> {
         let handle = window.window_handle().ok()?;
         let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
             return None;
         };
         let ns_view = appkit.ns_view.as_ptr().cast::<AnyObject>();
-        if ns_view.is_null() {
-            return None;
-        }
+        (!ns_view.is_null()).then_some(ns_view)
+    }
+
+    unsafe fn ns_window_from(window: &dyn window::Window) -> Option<*mut AnyObject> {
+        let ns_view = unsafe { ns_view_from(window)? };
         let ns_window: *mut AnyObject = unsafe { msg_send![ns_view, window] };
         (!ns_window.is_null()).then_some(ns_window)
     }
@@ -959,12 +1230,16 @@ mod macos {
     }
 
     pub fn configure_window(window: &dyn window::Window, dark: bool) {
+        let Some(ns_view) = (unsafe { ns_view_from(window) }) else {
+            return;
+        };
         let Some(ns_window) = (unsafe { ns_window_from(window) }) else {
             return;
         };
 
-        // SAFETY: `ns_window` is a live `NSWindow` on the main thread.
+        // SAFETY: `ns_view` and `ns_window` are live AppKit objects on the main thread.
         unsafe {
+            ensure_trackpad_hooks(ns_view);
             ensure_observers(ns_window);
             ensure_constrain_hook(ns_window);
             ensure_zoom_hook(ns_window);

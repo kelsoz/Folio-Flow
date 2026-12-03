@@ -532,6 +532,60 @@ fn edited_document_rekeys_thumbnails_and_invalidates_only_changed_pages() {
 }
 
 #[test]
+fn single_page_rotation_preserves_unmodified_page_tiles_and_zoom() {
+    let mut viewer = viewer(3);
+    viewer.set_viewport(Size::new(900.0, 700.0));
+    viewer.zoom_to(1.25, None);
+    let initial_zoom = viewer.zoom();
+
+    let wanted = viewer.wanted(0..0);
+    let page0_tiles: Vec<_> = wanted
+        .tiles
+        .iter()
+        .copied()
+        .filter(|key| key.page == 0)
+        .collect();
+    assert!(!page0_tiles.is_empty());
+    for key in wanted.tiles {
+        viewer.insert_tile(
+            key,
+            Bitmap {
+                width: 4,
+                height: 4,
+                rgba: vec![200; 4 * 4 * 4],
+            },
+        );
+    }
+
+    // Rotate only page 2 (swap its width/height); page 0 and page 1 are untouched.
+    let current = viewer.document().unwrap();
+    let mut pages = current.pages.clone();
+    pages[2] = PageSize {
+        width: pages[2].height,
+        height: pages[2].width,
+    };
+    let next_doc = DocInfo {
+        id: current.id + 1,
+        path: current.path.clone(),
+        title: current.title.clone(),
+        pages,
+        outline: current.outline.clone(),
+    };
+    let mut order = PageOrder::default();
+    order.reset(3);
+
+    viewer.set_document_after_edit(Arc::new(next_doc), &order, &order, &[2]);
+
+    assert!((viewer.zoom() - initial_zoom).abs() < 1e-4);
+    let after_wanted = viewer.wanted(0..0);
+    assert!(
+        after_wanted.tiles.iter().all(|key| key.page != 0),
+        "unmodified page 0 must keep its rendered tiles without re-fetching: {:?}",
+        after_wanted.tiles
+    );
+}
+
+#[test]
 fn thumbnail_cache_does_not_evict_when_requests_shrink() {
     let mut viewer = viewer(20);
     let pages: Vec<u32> = (0..20).collect();
@@ -1434,8 +1488,130 @@ fn single_page_wheel_zooms_at_cursor_but_pixel_scrolling_still_pans() {
     assert!(matches!(events[..], [
         Interaction::Zoomed { factor: up, at: a },
         Interaction::Zoomed { factor: down, at: b },
-        Interaction::Scrolled { dx: -3.0, dy: -12.0 }
+        Interaction::TrackpadScrolled { dx: -3.0, dy: -12.0 }
     ] if up > 1.0 && down < 1.0 && a == point && b == point));
+}
+
+#[test]
+fn trackpad_pixel_scroll_reuses_wheel_bounce_ignores_wheel_zoom_default_and_handles_shift() {
+    let mut viewer = viewer(5);
+    viewer.set_wheel_zoom_default(true);
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(800.0, 600.0),
+        view(&viewer, Palette::DARK, None, |interaction| interaction),
+    );
+    let point = Point::new(400.0, 300.0);
+    ui.point_at(point);
+    ui.simulate([
+        // Plain trackpad scroll still pans even when wheel_zoom_default is enabled.
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: ScrollDelta::Pixels { x: 4.0, y: -18.0 },
+        }),
+        // Shift + horizontal trackpad delta (macOS remaps Shift+scroll to x) keeps panning horizontally.
+        Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::SHIFT,
+        )),
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: ScrollDelta::Pixels { x: 10.0, y: 0.0 },
+        }),
+        // Shift + vertical delta also maps to horizontal pan.
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: ScrollDelta::Pixels { x: 0.0, y: -12.0 },
+        }),
+    ]);
+    let events: Vec<_> = ui.into_messages().collect();
+    assert!(matches!(
+        events[..],
+        [
+            Interaction::TrackpadScrolled { dx: -4.0, dy: 18.0 },
+            Interaction::TrackpadScrolled { dx: -10.0, dy: 0.0 },
+            Interaction::TrackpadScrolled { dx: 12.0, dy: 0.0 },
+        ]
+    ));
+
+    // 1. Direct trackpad scrolling is 1:1 immediate in content, rubber-bands smoothly at top edge,
+    //    and snaps back crisply on release.
+    viewer.set_viewport(Size::new(800.0, 600.0));
+    let start_y = viewer.scroll_y;
+    viewer.wheel_by_trackpad(0.0, 40.0, crate::motion::TrackpadScrollPhase::Direct);
+    assert!((viewer.scroll_y - (start_y + 40.0)).abs() < 0.01);
+    assert!(!viewer.scrolling());
+    viewer.wheel_by_trackpad(
+        0.0,
+        -(start_y as f32 + 40.0),
+        crate::motion::TrackpadScrollPhase::Direct,
+    );
+    assert!(viewer.scroll_y.abs() < 0.01);
+
+    for _ in 0..20 {
+        viewer.wheel_by_trackpad(0.0, -10.0, crate::motion::TrackpadScrollPhase::Direct);
+    }
+    assert!(
+        viewer.scroll_y < -20.0 && viewer.scroll_y > -60.0,
+        "expected asymptotic rubber-band stretch, got {}",
+        viewer.scroll_y
+    );
+    viewer.end_trackpad_scroll(false);
+    assert!(viewer.scrolling());
+    let mut now = std::time::Instant::now();
+    for _ in 0..28 {
+        now += std::time::Duration::from_millis(16);
+        viewer.advance_scroll(now);
+    }
+    assert!(
+        viewer.scroll_y.abs() < 0.5,
+        "expected natural macOS snap-back within ~450ms, got {}",
+        viewer.scroll_y
+    );
+
+    // 2. Under Fit Width (horizontal axis locked), diagonal vertical scrolls and short horizontal
+    //    nudges do not wobble; only a long horizontal pull yields subtle feedback.
+    viewer.set_fit(Fit::Width);
+    for _ in 0..10 {
+        viewer.wheel_by_trackpad(4.0, 18.0, crate::motion::TrackpadScrollPhase::Direct);
+        assert!(viewer.scroll_x.abs() < 0.01);
+    }
+    viewer.wheel_by_trackpad(15.0, 0.0, crate::motion::TrackpadScrollPhase::Direct);
+    assert!(
+        viewer.scroll_x.abs() < 0.01,
+        "short horizontal nudge under Fit Width should stay locked"
+    );
+    for _ in 0..6 {
+        viewer.wheel_by_trackpad(12.0, 0.0, crate::motion::TrackpadScrollPhase::Direct);
+    }
+    assert!(
+        viewer.scroll_x > 2.0 && viewer.scroll_x < 24.0,
+        "expected subtle feedback on long horizontal pull, got {}",
+        viewer.scroll_x
+    );
+    viewer.end_trackpad_scroll(false);
+    assert!(viewer.scrolling());
+}
+
+#[test]
+fn smart_zoom_toggles_between_fit_modes_and_restores_manual_zoom() {
+    let mut viewer = viewer(4);
+    viewer.set_viewport(Size::new(900.0, 700.0));
+    viewer.set_fit(Fit::Width);
+    let width_zoom = viewer.zoom();
+    let center = Point::new(450.0, 350.0);
+
+    // Tall portrait page: Fit::Width -> Fit::Page -> Fit::Width.
+    viewer.smart_zoom(center);
+    assert_eq!(viewer.fit(), Fit::Page);
+    assert!(viewer.zoom() < width_zoom);
+
+    viewer.smart_zoom(center);
+    assert_eq!(viewer.fit(), Fit::Width);
+    assert!((viewer.zoom() - width_zoom).abs() < 0.01);
+
+    // Manual pinch zoom -> smart zoom restores Fit::Width.
+    viewer.zoom_by(1.4, Some(center));
+    assert_eq!(viewer.fit(), Fit::Manual);
+    viewer.smart_zoom(center);
+    assert_eq!(viewer.fit(), Fit::Width);
+    assert!((viewer.zoom() - width_zoom).abs() < 0.01);
 }
 
 #[test]

@@ -31,6 +31,10 @@ pub enum Interaction {
         dx: f32,
         dy: f32,
     },
+    TrackpadScrolled {
+        dx: f32,
+        dy: f32,
+    },
     Panned {
         dx: f32,
         dy: f32,
@@ -226,10 +230,11 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                     return;
                 };
 
+                let is_lines = matches!(delta, mouse::ScrollDelta::Lines { .. });
                 let single_page_wheel = self.viewer.page_count() == 1
                     && state.modifiers.is_empty()
                     && matches!(delta, mouse::ScrollDelta::Lines { y, .. } if *y != 0.0);
-                let should_zoom = if self.viewer.wheel_zoom_default {
+                let should_zoom = if self.viewer.wheel_zoom_default && is_lines {
                     !state.modifiers.command()
                 } else {
                     state.modifiers.command() || single_page_wheel
@@ -251,10 +256,22 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                         ),
                         mouse::ScrollDelta::Pixels { x, y } => (x, y),
                     };
-                    if state.modifiers.shift() {
-                        publish(Interaction::Scrolled { dx: -dy, dy: 0.0 });
+                    let (scroll_dx, scroll_dy) = if state.modifiers.shift() {
+                        let horizontal = if dx != 0.0 { dx } else { dy };
+                        (-horizontal, 0.0)
                     } else {
-                        publish(Interaction::Scrolled { dx: -dx, dy: -dy });
+                        (-dx, -dy)
+                    };
+                    if is_lines {
+                        publish(Interaction::Scrolled {
+                            dx: scroll_dx,
+                            dy: scroll_dy,
+                        });
+                    } else {
+                        publish(Interaction::TrackpadScrolled {
+                            dx: scroll_dx,
+                            dy: scroll_dy,
+                        });
                     }
                 }
 

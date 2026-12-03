@@ -4218,3 +4218,187 @@ fn check_updates_keeps_about_dialog_open_and_shows_toast() {
         "CheckUpdates should surface a toast confirming the copied update command"
     );
 }
+
+#[test]
+fn trackpad_magnify_and_smart_magnify_handle_reader_organizer_and_guards() {
+    let (mut app, _) = App::boot(Options::default());
+    app.open(fixture_path());
+    settle(&mut app, |app| app.viewer.document().is_some());
+    let insets = app.reader_insets_at(app.window_size.width);
+    let inside_reader = Point::new(insets.left + 200.0, insets.top + 200.0);
+    let outside_reader = Point::new(4.0, 4.0);
+
+    // 1. Pinch inside reader zooms in; pinch outside reader (toolbar/chrome) is ignored.
+    let initial_zoom = app.viewer.zoom();
+    let _ = app.update(Message::TrackpadGesture(
+        native_window::TrackpadGesture::Magnify {
+            magnification: 0.2,
+            position: outside_reader,
+        },
+    ));
+    assert!((app.viewer.zoom() - initial_zoom).abs() < 1e-4);
+
+    let _ = app.update(Message::TrackpadGesture(
+        native_window::TrackpadGesture::Magnify {
+            magnification: 0.2,
+            position: inside_reader,
+        },
+    ));
+    assert!(app.viewer.zoom() > initial_zoom);
+    assert_eq!(app.viewer.fit(), Fit::Manual);
+
+    // 2. Two-finger smart zoom restores Fit::Width from manual zoom with a smooth transition,
+    //    and tiny trackpad tap-release scroll jitter does not kill the transition.
+    let _ = app.update(Message::TrackpadGesture(
+        native_window::TrackpadGesture::SmartMagnify {
+            position: inside_reader,
+        },
+    ));
+    assert_eq!(app.viewer.fit(), Fit::Width);
+    assert!(app.view_transition.is_some());
+    let _ = app.update(Message::Viewer(Interaction::Scrolled { dx: 0.5, dy: 1.0 }));
+    assert!(
+        app.view_transition.is_some(),
+        "tiny trackpad tap jitter must not cancel smart-zoom transition"
+    );
+
+    // 3. Dialogs block trackpad zoom gestures.
+    let zoom_before_dialog = app.viewer.zoom();
+    let _ = app.update(Message::ShowAbout);
+    let _ = app.update(Message::TrackpadGesture(
+        native_window::TrackpadGesture::Magnify {
+            magnification: 0.25,
+            position: inside_reader,
+        },
+    ));
+    assert!((app.viewer.zoom() - zoom_before_dialog).abs() < 1e-4);
+    app.dialog = None;
+
+    // 4. Two-finger rotate tracks finger angle 1:1 live, snaps back to 0° if released early,
+    //    and commits a 90° rotation seamlessly from the released angle past 30°.
+    let source0 = app.viewer_order.source_at(0);
+    assert_eq!(app.edits.current().rotation_of(source0), 0);
+
+    // Tiny twist within deadzone (< 4°) does not enter live rotation.
+    let _ = app.update(Message::TrackpadGesture(
+        native_window::TrackpadGesture::Rotate {
+            degrees: -2.0,
+            position: inside_reader,
+            ended: false,
+        },
+    ));
+    assert!(app.edit_animation.is_none());
+
+    // Twisting to 20° clockwise updates live preview angle without committing yet.
+    let _ = app.update(Message::TrackpadGesture(
+        native_window::TrackpadGesture::Rotate {
+            degrees: -20.0,
+            position: inside_reader,
+            ended: false,
+        },
+    ));
+    assert!(
+        app.edit_animation
+            .as_ref()
+            .and_then(EditAnimation::live_angle)
+            .is_some_and(|a| a > 0.25 && a < 0.4),
+        "expected live clockwise preview angle"
+    );
+    assert_eq!(app.edits.current().rotation_of(source0), 0);
+
+    // Releasing below 30° snaps back to 0° without modifying the document.
+    let _ = app.update(Message::TrackpadGesture(
+        native_window::TrackpadGesture::Rotate {
+            degrees: 0.0,
+            position: inside_reader,
+            ended: true,
+        },
+    ));
+    assert_eq!(app.edits.current().rotation_of(source0), 0);
+    assert!(
+        app.edit_animation
+            .as_ref()
+            .is_some_and(|anim| !anim.is_live() && anim.is_active(Instant::now())),
+        "expected smooth snap-back animation to 0°"
+    );
+    app.edit_animation = None;
+
+    // Twisting past 30° clockwise (-44° AppKit -> +40° live) and releasing commits 90° CW,
+    // even if incidental pinch jitter arrives mid-twist.
+    let _ = app.update(Message::TrackpadGesture(
+        native_window::TrackpadGesture::Rotate {
+            degrees: -24.0,
+            position: inside_reader,
+            ended: false,
+        },
+    ));
+    let _ = app.update(Message::TrackpadGesture(
+        native_window::TrackpadGesture::Magnify {
+            magnification: 0.02,
+            position: inside_reader,
+        },
+    ));
+    let _ = app.update(Message::TrackpadGesture(
+        native_window::TrackpadGesture::Rotate {
+            degrees: -20.0,
+            position: inside_reader,
+            ended: false,
+        },
+    ));
+    assert!(
+        app.edit_animation
+            .as_ref()
+            .and_then(EditAnimation::live_angle)
+            .is_some_and(|a| a > 0.6),
+    );
+    let _ = app.update(Message::TrackpadGesture(
+        native_window::TrackpadGesture::Rotate {
+            degrees: 0.0,
+            position: inside_reader,
+            ended: true,
+        },
+    ));
+    assert_eq!(app.edits.current().rotation_of(source0), 1);
+    settle(&mut app, |app| !app.document_busy());
+
+    // 4b. In double-page layout, rotating with the pointer over page 1 rotates page 1
+    //     without changing the active page (page 0).
+    let _ = app.update(Message::SetReadingLayout(true));
+    app.viewer.focus_page(0);
+    let page1_rect = app.viewer.page_rect(1);
+    let page1_window_pt = Point::new(
+        insets.left + page1_rect.center_x(),
+        insets.top + page1_rect.center_y(),
+    );
+    let source1 = app.viewer_order.source_at(1);
+    assert_eq!(app.edits.current().rotation_of(source1), 0);
+    let _ = app.update(Message::TrackpadGesture(
+        native_window::TrackpadGesture::Rotate {
+            degrees: -44.0,
+            position: page1_window_pt,
+            ended: false,
+        },
+    ));
+    let _ = app.update(Message::TrackpadGesture(
+        native_window::TrackpadGesture::Rotate {
+            degrees: 0.0,
+            position: page1_window_pt,
+            ended: true,
+        },
+    ));
+    assert_eq!(app.edits.current().rotation_of(source1), 1);
+    assert_eq!(app.edits.current().rotation_of(source0), 1);
+    assert_eq!(app.current_page(), 0);
+    settle(&mut app, |app| !app.document_busy());
+
+    // 5. In Organizer view, pinch adjusts the thumbnail grid track size.
+    let _ = app.update(Message::SetView(ViewMode::Organizer));
+    let track_before = app.organizer.track;
+    let _ = app.update(Message::TrackpadGesture(
+        native_window::TrackpadGesture::Magnify {
+            magnification: 0.15,
+            position: inside_reader,
+        },
+    ));
+    assert!(app.organizer.track > track_before);
+}

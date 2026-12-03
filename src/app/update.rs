@@ -106,6 +106,218 @@ impl App {
         }
     }
 
+    fn reader_viewport_point(&self, window_point: Point) -> Option<Point> {
+        let origin = if self.immersive {
+            Point::ORIGIN
+        } else {
+            let insets = self.reader_insets_at(self.window_size.width);
+            Point::new(insets.left, insets.top)
+        };
+        let size = self.viewer.viewport();
+        if size.width <= 0.0 || size.height <= 0.0 {
+            return None;
+        }
+        let local = Point::new(window_point.x - origin.x, window_point.y - origin.y);
+        (local.x >= 0.0 && local.y >= 0.0 && local.x <= size.width && local.y <= size.height)
+            .then_some(local)
+    }
+
+    fn animate_viewer_transition(&mut self, apply: impl FnOnce(&mut Viewer)) {
+        let old_zoom = self.viewer.zoom();
+        let old_page = self.viewer.current_page();
+        let old_rect = self.viewer.page_rect(old_page);
+        let transition = ui::transition::Transition::capture(self);
+        apply(&mut self.viewer);
+        let new_rect = self.viewer.page_rect(old_page);
+        let moved = (self.viewer.zoom() - old_zoom).abs() > 0.001
+            || (new_rect.x - old_rect.x).abs() > 0.5
+            || (new_rect.y - old_rect.y).abs() > 0.5;
+        self.view_transition = if moved { transition } else { None };
+    }
+
+    fn trackpad_rotate_target(&self, window_point: Point) -> Option<u32> {
+        match self.view_mode {
+            ViewMode::Reader => {
+                let anchor = self.reader_viewport_point(window_point)?;
+                self.viewer.hit_page(anchor)
+            }
+            ViewMode::Organizer => self
+                .organizer
+                .hit_slot(window_point, self.viewer.page_count()),
+        }
+    }
+
+    pub(super) fn handle_trackpad_gesture(&mut self, gesture: native_window::TrackpadGesture) {
+        if self.dialog.is_some()
+            || self.presenting()
+            || self.crop.is_some()
+            || self.viewer.page_count() == 0
+        {
+            return;
+        }
+
+        if let native_window::TrackpadGesture::ScrollEnded { momentum } = gesture {
+            self.viewer.end_trackpad_scroll(momentum);
+            self.sidebar
+                .end_trackpad_scroll(momentum, &self.order, &self.viewer_order);
+            self.organizer
+                .end_trackpad_scroll(momentum, self.viewer.page_count());
+            return;
+        }
+
+        if let native_window::TrackpadGesture::Rotate {
+            degrees,
+            position,
+            ended,
+        } = gesture
+        {
+            const START_DEADZONE_DEG: f32 = 4.0;
+            const SNAP_THRESHOLD_DEG: f32 = 30.0;
+            const MAX_LIVE_DEG: f32 = 135.0;
+
+            if ended {
+                self.trackpad_rotate_accum = 0.0;
+                let Some(current_angle) = self
+                    .edit_animation
+                    .as_ref()
+                    .and_then(EditAnimation::live_angle)
+                else {
+                    return;
+                };
+                let targets: Vec<u32> = self
+                    .edit_animation
+                    .as_ref()
+                    .map(|anim| anim.pages.iter().filter_map(|p| p.to_slot).collect())
+                    .unwrap_or_default();
+                if current_angle.abs() >= SNAP_THRESHOLD_DEG.to_radians()
+                    && !targets.is_empty()
+                    && !self.document_busy()
+                {
+                    let raw_turns = (current_angle / std::f32::consts::FRAC_PI_2).round() as i8;
+                    let quarter_turns = if raw_turns == 0 {
+                        if current_angle > 0.0 { 1 } else { -1 }
+                    } else {
+                        raw_turns.clamp(-2, 2)
+                    };
+                    // Keep the live preview frozen at `current_angle` until the engine edit
+                    // finishes, then seamlessly continue from `current_angle` to the 90° target,
+                    // without changing the active page or jumping the viewport.
+                    self.pending_rotate_start_angle = Some(current_angle);
+                    self.crop = None;
+                    let mut next = self.edits.current().clone();
+                    next.rotate_slots(&targets, quarter_turns.rem_euclid(4) as u8);
+                    self.commit_edit_in_place(next);
+                } else if let Some(animation) = &mut self.edit_animation {
+                    animation.snap_back_from_live();
+                }
+                return;
+            }
+
+            if !degrees.is_finite() || self.document_busy() {
+                return;
+            }
+
+            let is_live = self
+                .edit_animation
+                .as_ref()
+                .is_some_and(EditAnimation::is_live);
+            let hovered_slot = if is_live {
+                None
+            } else {
+                let Some(slot) = self.trackpad_rotate_target(position) else {
+                    return;
+                };
+                Some(slot)
+            };
+
+            // AppKit `NSEvent.rotation` is positive counterclockwise; canvas `Radians` is positive clockwise.
+            self.trackpad_rotate_accum -= degrees;
+            if !is_live {
+                if self.trackpad_rotate_accum.abs() < START_DEADZONE_DEG {
+                    return;
+                }
+                let Some(slot) = hovered_slot else {
+                    return;
+                };
+                self.close_more_menu();
+                if !self.start_live_rotate_animation(&[slot]) {
+                    return;
+                }
+                // Subtract the initial deadzone so live rotation begins smoothly at 0°.
+                self.trackpad_rotate_accum -=
+                    self.trackpad_rotate_accum.signum() * START_DEADZONE_DEG;
+            }
+            let clamped = self
+                .trackpad_rotate_accum
+                .clamp(-MAX_LIVE_DEG, MAX_LIVE_DEG)
+                .to_radians();
+            if let Some(animation) = &mut self.edit_animation {
+                animation.set_live_angle(clamped);
+            }
+            return;
+        }
+
+        match self.view_mode {
+            ViewMode::Reader => match gesture {
+                native_window::TrackpadGesture::Magnify {
+                    magnification,
+                    position,
+                } => {
+                    if !magnification.is_finite() || magnification == 0.0 {
+                        return;
+                    }
+                    // While an interactive two-finger rotation is in progress, ignore incidental
+                    // pinch jitter from slight finger-distance drift (matches macOS Preview).
+                    if self
+                        .edit_animation
+                        .as_ref()
+                        .is_some_and(EditAnimation::is_live)
+                    {
+                        return;
+                    }
+                    let Some(anchor) = self.reader_viewport_point(position) else {
+                        return;
+                    };
+                    if magnification.abs() > 0.008 {
+                        self.trackpad_rotate_accum = 0.0;
+                    }
+                    self.close_more_menu();
+                    let factor = magnification.clamp(-0.5, 0.5).exp();
+                    self.viewer.zoom_by(factor, Some(anchor));
+                }
+                native_window::TrackpadGesture::SmartMagnify { position } => {
+                    let Some(anchor) = self.reader_viewport_point(position) else {
+                        return;
+                    };
+                    self.close_more_menu();
+                    self.animate_viewer_transition(|viewer| viewer.smart_zoom(anchor));
+                }
+                native_window::TrackpadGesture::Rotate { .. }
+                | native_window::TrackpadGesture::ScrollEnded { .. } => {}
+            },
+            ViewMode::Organizer => {
+                if let native_window::TrackpadGesture::Magnify {
+                    magnification,
+                    position,
+                } = gesture
+                {
+                    if !magnification.is_finite() || magnification == 0.0 {
+                        return;
+                    }
+                    let bounds = self.organizer.drop_bounds;
+                    if bounds.width > 0.0 && bounds.height > 0.0 && !bounds.contains(position) {
+                        return;
+                    }
+                    self.close_more_menu();
+                    let factor = magnification.clamp(-0.5, 0.5).exp();
+                    self.organizer.track = (self.organizer.track * factor)
+                        .clamp(organizer::MIN_TRACK, organizer::MAX_TRACK);
+                    self.organizer.clamp(self.viewer.page_count());
+                }
+            }
+        }
+    }
+
     pub(super) fn handle(&mut self, message: Message) -> Task<Message> {
         if self.presenting()
             && matches!(
@@ -124,16 +336,30 @@ impl App {
         ) {
             self.close_more_menu();
         }
+        let is_tiny_transition_scroll_jitter = matches!(
+            &message,
+            Message::Viewer(
+                Interaction::Scrolled { dx, dy } | Interaction::TrackpadScrolled { dx, dy }
+            ) if dx.abs() + dy.abs() < 6.0
+        ) && self.view_transition.as_ref().is_some_and(
+            |transition| transition.progress.started.elapsed() < Duration::from_millis(180),
+        );
+        if is_tiny_transition_scroll_jitter {
+            return Task::none();
+        }
         if matches!(
             &message,
             Message::Viewer(
                 Interaction::Scrolled { .. }
+                    | Interaction::TrackpadScrolled { .. }
                     | Interaction::Panned { .. }
                     | Interaction::Zoomed { .. }
                     | Interaction::Pressed { .. }
                     | Interaction::Dragged { .. }
                     | Interaction::ScrolledTo { .. }
-            ) | Message::OrganizerScrolled(_)
+            ) | Message::TrackpadGesture(native_window::TrackpadGesture::Magnify { .. })
+                | Message::OrganizerScrolled(_)
+                | Message::OrganizerTrackpadWheel(_)
                 | Message::OrganizerScrolledTo(_)
                 | Message::OrganizerClicked { .. }
                 | Message::ZoomTo(_)
@@ -216,6 +442,7 @@ impl App {
                 let _ = self.focus_open_document(&command.document);
             }
             Message::MenuCommand(command) => return self.handle_menu_command(command),
+            Message::TrackpadGesture(gesture) => self.handle_trackpad_gesture(gesture),
             Message::Viewer(interaction) => match interaction {
                 Interaction::Resized(size) => {
                     // Published while the first frame was being drawn.
@@ -226,6 +453,10 @@ impl App {
                     let _ = self.presentation_step(direction);
                 }
                 Interaction::Scrolled { dx, dy } => self.viewer.wheel_by(dx, dy),
+                Interaction::TrackpadScrolled { dx, dy } => {
+                    self.viewer
+                        .wheel_by_trackpad(dx, dy, native_window::current_scroll_phase())
+                }
                 Interaction::Panned { dx, dy } => {
                     self.viewer.scroll_by(dx, dy);
                     if dx == 0.0 && dy == 0.0 {
@@ -450,6 +681,13 @@ impl App {
             Message::OrganizerScrolled(delta) => {
                 self.organizer.wheel_by(delta, self.viewer.page_count());
             }
+            Message::OrganizerTrackpadWheel(delta) => {
+                self.organizer.wheel_by_trackpad(
+                    delta,
+                    self.viewer.page_count(),
+                    native_window::current_scroll_phase(),
+                );
+            }
             Message::OrganizerScrolledTo(offset) => {
                 self.organizer.scroll_to(offset, self.viewer.page_count());
             }
@@ -602,6 +840,14 @@ impl App {
             Message::SidebarWheel(delta) => {
                 self.sidebar
                     .wheel_by(delta, &self.order, &self.viewer_order);
+            }
+            Message::SidebarTrackpadWheel(delta) => {
+                return self.sidebar.wheel_by_trackpad(
+                    delta,
+                    &self.order,
+                    &self.viewer_order,
+                    native_window::current_scroll_phase(),
+                );
             }
             Message::SidebarPagesScrolled(delta) => {
                 self.sidebar
@@ -815,18 +1061,12 @@ impl App {
                     } else {
                         fit
                     };
-                let old_zoom = self.viewer.zoom();
-                let old_page = self.viewer.current_page();
-                let old_rect = self.viewer.page_rect(old_page);
-                let transition = (next_fit != Fit::Manual)
-                    .then(|| ui::transition::Transition::capture(self))
-                    .flatten();
-                self.viewer.set_fit(next_fit);
-                let new_rect = self.viewer.page_rect(old_page);
-                let moved = (self.viewer.zoom() - old_zoom).abs() > 0.001
-                    || (new_rect.x - old_rect.x).abs() > 0.5
-                    || (new_rect.y - old_rect.y).abs() > 0.5;
-                self.view_transition = if moved { transition } else { None };
+                if next_fit == Fit::Manual {
+                    self.viewer.set_fit(next_fit);
+                    self.view_transition = None;
+                } else {
+                    self.animate_viewer_transition(|viewer| viewer.set_fit(next_fit));
+                }
             }
             Message::Undo => self.perform_undo(),
             Message::Redo => self.perform_redo(),
@@ -837,14 +1077,7 @@ impl App {
                     return Task::none();
                 }
                 let mut next = self.edits.current().clone();
-                next.rotate_slots(
-                    &targets,
-                    if quarter_turns < 0 {
-                        3
-                    } else {
-                        quarter_turns as u8
-                    },
-                );
+                next.rotate_slots(&targets, quarter_turns.rem_euclid(4) as u8);
                 self.commit_edit(next);
             }
             Message::CropToggle => {

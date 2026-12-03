@@ -103,6 +103,7 @@ struct WheelMotion {
     target: (f64, f64),
     velocity: (f64, f64),
     last: std::time::Instant,
+    trackpad: bool,
 }
 
 /// Page navigation has a fixed wall-clock duration, independent of document distance.
@@ -128,6 +129,8 @@ pub struct Viewer {
     scroll_x: f64,
     scroll_y: f64,
     wheel: Option<WheelMotion>,
+    trackpad_x: crate::motion::TrackpadElasticAxis,
+    trackpad_y: crate::motion::TrackpadElasticAxis,
     page_scroll: Option<PageScroll>,
     viewport: Size,
     scale_factor: f32,
@@ -177,6 +180,8 @@ impl Default for Viewer {
             scroll_x: 0.0,
             scroll_y: 0.0,
             wheel: None,
+            trackpad_x: crate::motion::TrackpadElasticAxis::default(),
+            trackpad_y: crate::motion::TrackpadElasticAxis::default(),
             page_scroll: None,
             viewport: Size::ZERO,
             scale_factor: 1.0,
@@ -295,34 +300,66 @@ impl Viewer {
         next: &PageOrder,
         invalidated: &[u32],
     ) {
-        let thumbnails = previous
-            .as_sources()
+        let mut slot_map = std::collections::HashMap::new();
+        for (slot, source) in previous.as_sources().iter().copied().enumerate() {
+            if invalidated.contains(&source) {
+                continue;
+            }
+            let Some(target) = next.slot_of(source) else {
+                continue;
+            };
+            let old_size = self
+                .doc
+                .as_ref()
+                .and_then(|old| old.pages.get(slot).copied());
+            let new_size = doc.pages.get(target as usize).copied();
+            if let (Some(old), Some(new)) = (old_size, new_size)
+                && (old.width - new.width).abs() < 0.5
+                && (old.height - new.height).abs() < 0.5
+            {
+                slot_map.insert(slot as u32, target);
+            }
+        }
+
+        let thumbnails = slot_map
             .iter()
-            .copied()
-            .enumerate()
-            .filter(|(_, source)| !invalidated.contains(source))
-            .filter_map(|(slot, source)| {
-                let target = next.slot_of(source)?;
-                Some((target, self.thumbnail(slot as u32)?.clone()))
+            .filter_map(|(&old_slot, &target)| Some((target, self.thumbnail(old_slot)?.clone())))
+            .collect::<Vec<_>>();
+
+        let blurred = slot_map
+            .iter()
+            .filter_map(|(&old_slot, &target)| {
+                Some((target, self.blurred_thumbnails.peek(&old_slot)?.clone()))
             })
             .collect::<Vec<_>>();
 
-        let blurred = previous
-            .as_sources()
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(|(_, source)| !invalidated.contains(source))
-            .filter_map(|(slot, source)| {
-                let target = next.slot_of(source)?;
-                Some((
-                    target,
-                    self.blurred_thumbnails.peek(&(slot as u32))?.clone(),
-                ))
-            })
-            .collect::<Vec<_>>();
+        let mut kept_tiles = Vec::new();
+        let mut old_tiles = std::mem::replace(&mut self.tiles, LruCache::unbounded());
+        while let Some((mut key, tile)) = old_tiles.pop_lru() {
+            if let Some(&target) = slot_map.get(&key.page) {
+                key.page = target;
+                kept_tiles.push((key, tile));
+            }
+        }
 
-        let retained = if self.single_page_canvas() && doc.pages.len() > 1 {
+        let mut kept_texts = Vec::new();
+        let mut old_texts = std::mem::replace(
+            &mut self.texts,
+            LruCache::new(NonZeroUsize::new(TEXT_CACHE).unwrap()),
+        );
+        while let Some((old_slot, text)) = old_texts.pop_lru() {
+            if let Some(&target) = slot_map.get(&old_slot) {
+                kept_texts.push((target, text));
+            }
+        }
+
+        let prev_single = self.single_page_canvas();
+        let prev_fit = self.fit;
+        let prev_zoom = self.zoom;
+        let prev_scroll = (self.scroll_x, self.scroll_y);
+        let prev_stale_scales = self.stale_scales.clone();
+
+        let retained = if prev_single && doc.pages.len() > 1 {
             next.slot_of(previous.as_sources()[0]).map(|slot| {
                 (
                     slot,
@@ -334,19 +371,42 @@ impl Viewer {
         } else {
             None
         };
+        let preserve_scroll = previous.as_sources().len() == next.as_sources().len();
         self.set_document(doc);
-        if let Some((slot, zoom, x, y)) = retained {
-            self.zoom = zoom;
-            self.fit = Fit::Manual;
-            self.scroll_x = self.page_left(slot) - x;
-            self.scroll_y = self.page_top(slot) - y;
-            self.clamp();
+        // Restore preserved caches BEFORE `refit()` so that if `refit()` changes zoom
+        // (e.g. rotating the currently focused page under Fit Width), `remember_stale_scale()`
+        // sees the preserved tiles and keeps them as seamless fallback instead of flashing white.
+        for (key, tile) in kept_tiles {
+            self.tile_bytes += tile.bytes;
+            self.tiles.put(key, tile);
+        }
+        for (slot, text) in kept_texts {
+            self.texts.put(slot, text);
         }
         for (slot, thumbnail) in thumbnails {
             self.thumbnails.put(slot, thumbnail);
         }
         for (slot, blurred_thumbnail) in blurred {
             self.blurred_thumbnails.put(slot, blurred_thumbnail);
+        }
+        if let Some((slot, zoom, x, y)) = retained {
+            self.zoom = zoom;
+            self.fit = Fit::Manual;
+            self.scroll_x = self.page_left(slot) - x;
+            self.scroll_y = self.page_top(slot) - y;
+            self.clamp();
+        } else if !prev_single && !self.single_page_canvas() {
+            self.fit = prev_fit;
+            self.zoom = prev_zoom;
+            if preserve_scroll {
+                self.scroll_x = prev_scroll.0;
+                self.scroll_y = prev_scroll.1;
+            }
+            self.stale_scales = prev_stale_scales;
+            if self.fit != Fit::Manual {
+                self.refit();
+            }
+            self.clamp();
         }
     }
 

@@ -159,6 +159,7 @@ pub struct State {
     pub tab: Tab,
     pub offset: f32,
     wheel: Option<crate::motion::WheelScroll>,
+    trackpad_y: crate::motion::TrackpadElasticAxis,
     pub height: f32,
     pages_size: Size,
     page_sizes: Vec<PageSize>,
@@ -178,6 +179,7 @@ impl Default for State {
             tab: Tab::Pages,
             offset: 0.0,
             wheel: None,
+            trackpad_y: crate::motion::TrackpadElasticAxis::default(),
             height: 1200.0,
             pages_size: Size::ZERO,
             page_sizes: Vec::new(),
@@ -413,6 +415,62 @@ impl State {
         self.wheel
             .get_or_insert_with(|| crate::motion::WheelScroll::new(self.offset))
             .push(delta, maximum);
+    }
+
+    pub fn wheel_by_trackpad(
+        &mut self,
+        delta: f32,
+        order: &PageOrder,
+        document_order: &PageOrder,
+        phase: crate::motion::TrackpadScrollPhase,
+    ) -> Task<Message> {
+        let maximum = if self.tab == Tab::Pages {
+            let layout = self.page_layout(order, document_order);
+            (layout.height - self.pages_size.height).max(0.0)
+        } else {
+            (self.rows.len() as f32 * OUTLINE_ROW + 8.0 - self.height).max(0.0)
+        };
+        let mut position = self.offset as f64;
+        match phase {
+            crate::motion::TrackpadScrollPhase::Direct => {
+                self.wheel = None;
+                self.trackpad_y
+                    .apply_direct(&mut position, delta as f64, maximum as f64);
+                self.offset = position as f32;
+            }
+            crate::motion::TrackpadScrollPhase::Momentum => {
+                let impact =
+                    self.trackpad_y
+                        .apply_momentum(&mut position, delta as f64, maximum as f64);
+                self.offset = position as f32;
+                if let Some(velocity) = impact {
+                    let target = self.offset.clamp(0.0, maximum);
+                    self.wheel = Some(crate::motion::WheelScroll::snap_back(
+                        target, maximum, velocity,
+                    ));
+                }
+            }
+        }
+        self.outline_scroll_task()
+    }
+
+    pub fn end_trackpad_scroll(
+        &mut self,
+        momentum: bool,
+        order: &PageOrder,
+        document_order: &PageOrder,
+    ) {
+        self.trackpad_y.end_gesture(momentum);
+        let maximum = if self.tab == Tab::Pages {
+            let layout = self.page_layout(order, document_order);
+            (layout.height - self.pages_size.height).max(0.0)
+        } else {
+            (self.rows.len() as f32 * OUTLINE_ROW + 8.0 - self.height).max(0.0)
+        };
+        let clamped = self.offset.clamp(0.0, maximum);
+        if (self.offset - clamped).abs() > 0.02 {
+            self.wheel = Some(crate::motion::WheelScroll::snap_back(clamped, maximum, 0.0));
+        }
     }
 
     pub fn outline_scroll_task(&self) -> Task<Message> {
@@ -1469,9 +1527,13 @@ impl canvas::Program<Message> for Canvas<'_> {
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 cursor.position_over(bounds)?;
 
-                return Some(
-                    Action::publish(Message::SidebarWheel(wheel_scroll(delta))).and_capture(),
-                );
+                let message = match delta {
+                    mouse::ScrollDelta::Lines { .. } => Message::SidebarWheel(wheel_scroll(delta)),
+                    mouse::ScrollDelta::Pixels { .. } => {
+                        Message::SidebarTrackpadWheel(wheel_scroll(delta))
+                    }
+                };
+                return Some(Action::publish(message).and_capture());
             }
             iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 let prev_alt = state.modifiers.alt();

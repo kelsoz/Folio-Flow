@@ -181,6 +181,7 @@ impl App {
                 self.external_drop = file_drop::State::default();
                 self.edits.restore(pending.previous);
                 self.order = self.edits.current().order.clone();
+                self.edit_animation = None;
                 self.notify(self.language.cannot_edit(&error), Tone::Error);
             }
             engine::Event::AnnotationsLoaded { doc, loaded } => {

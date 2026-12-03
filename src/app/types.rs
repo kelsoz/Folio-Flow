@@ -192,6 +192,8 @@ pub enum Message {
     ExternalActivate(crate::instance::ActivationCommand),
     /// Native macOS application menu bar action.
     MenuCommand(macos_menu::MenuCommand),
+    /// Native macOS trackpad gesture (pinch-to-zoom, two-finger smart zoom).
+    TrackpadGesture(super::native_window::TrackpadGesture),
     Viewer(Interaction),
     Annotation(AnnotationMessage),
     SetView(ViewMode),
@@ -204,6 +206,7 @@ pub enum Message {
         animating: bool,
     },
     OrganizerScrolled(f32),
+    OrganizerTrackpadWheel(f32),
     OrganizerScrolledTo(f32),
     OrganizerClicked {
         slot: u32,
@@ -234,6 +237,7 @@ pub enum Message {
     },
     SidebarPagesScrolled(f32),
     SidebarWheel(f32),
+    SidebarTrackpadWheel(f32),
     SidebarStopWheel,
     SidebarResize(sidebar::Resize),
     GridSize(f32),
@@ -423,6 +427,12 @@ pub(crate) struct EditAnimation {
     pub(super) reader_rects: Vec<Rectangle>,
     pub(super) old_page_count: u32,
     pub(super) progress: Tween,
+    /// When `Some(radians)`, displays an interactive live rotation preview (e.g. macOS
+    /// two-finger trackpad twist) instead of advancing `progress`.
+    live_angle: Option<f32>,
+    /// Starting angle in radians for `EditKind::Rotate` so releasing a live trackpad
+    /// rotation seamlessly continues to the snapped 90° target (or snaps back to 0°).
+    start_angle: f32,
 }
 
 impl EditAnimation {
@@ -442,7 +452,58 @@ impl EditAnimation {
             reader_rects,
             old_page_count,
             progress: Tween::new(0.0),
+            live_angle: None,
+            start_angle: 0.0,
         }
+    }
+
+    pub(super) fn live_rotate(
+        pages: Vec<PageEditAnimation>,
+        old_page_count: u32,
+        sidebar_offset: f32,
+        sidebar_tops: Vec<f32>,
+        reader_rects: Vec<Rectangle>,
+    ) -> Self {
+        Self {
+            kind: EditKind::Rotate,
+            pages,
+            sidebar_offset,
+            sidebar_tops,
+            reader_rects,
+            old_page_count,
+            progress: Tween::new(0.0),
+            live_angle: Some(0.0),
+            start_angle: 0.0,
+        }
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        self.live_angle.is_some()
+    }
+
+    pub(crate) fn live_angle(&self) -> Option<f32> {
+        self.live_angle
+    }
+
+    pub(super) fn set_live_angle(&mut self, radians: f32) {
+        self.live_angle = Some(radians);
+    }
+
+    pub(super) fn set_start_angle(&mut self, radians: f32) {
+        self.start_angle = radians;
+    }
+
+    /// Transitions a live rotation preview into a smooth snap-back animation to 0°.
+    pub(super) fn snap_back_from_live(&mut self) {
+        let Some(angle) = self.live_angle.take() else {
+            return;
+        };
+        self.start_angle = angle;
+        for page in &mut self.pages {
+            page.turns = 0;
+        }
+        self.progress = Tween::new(0.0);
+        self.progress.start(1.0, crate::motion::duration::STANDARD);
     }
 
     pub(super) fn restart(&mut self) {
@@ -454,11 +515,14 @@ impl EditAnimation {
     }
 
     pub(super) fn advance(&mut self, now: Instant) {
-        self.progress.advance(now);
+        if self.live_angle.is_none() {
+            self.progress.advance(now);
+        }
     }
 
     pub(super) fn is_active(&self, now: Instant) -> bool {
-        self.progress.value < self.progress.to || self.progress.is_active(now)
+        self.live_angle.is_none()
+            && (self.progress.value < self.progress.to || self.progress.is_active(now))
     }
 
     pub(crate) fn rotation(&self, slot: u32) -> Option<&PageEditAnimation> {
@@ -517,7 +581,16 @@ impl EditAnimation {
 
         let (angle, scale, opacity) = match self.kind {
             EditKind::Rotate => {
-                let angle = page.turns as f32 * std::f32::consts::FRAC_PI_2 * progress;
+                if let Some(live) = self.live_angle {
+                    return EditTransform {
+                        center: Point::new(old.center_x(), old.center_y()),
+                        angle: live,
+                        scale: 1.0,
+                        opacity: 1.0,
+                    };
+                }
+                let target_angle = page.turns as f32 * std::f32::consts::FRAC_PI_2;
+                let angle = self.start_angle + (target_angle - self.start_angle) * progress;
                 let sin = angle.sin().abs();
                 let cos = angle.cos().abs();
                 let width = old.width * cos + old.height * sin;

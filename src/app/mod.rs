@@ -71,6 +71,8 @@ pub struct App {
     redo_timeline: Vec<UndoEntry>,
     annotation_consumed_press: bool,
     annotation_space_held: bool,
+    trackpad_rotate_accum: f32,
+    pending_rotate_start_angle: Option<f32>,
     sidebar_resize_origin: Option<Option<f32>>,
     reader_sidebar_open: bool,
     pdf_layout_before_image: Option<(bool, bool)>,
@@ -271,6 +273,8 @@ impl App {
             redo_timeline: Vec::new(),
             annotation_consumed_press: false,
             annotation_space_held: false,
+            trackpad_rotate_accum: 0.0,
+            pending_rotate_start_angle: None,
             sidebar_resize_origin: None,
             reader_sidebar_open: true,
             pdf_layout_before_image: None,
@@ -424,6 +428,15 @@ impl App {
         } else {
             Task::none()
         };
+        let trackpad_events = if cfg!(target_os = "macos") && !cfg!(test) {
+            let (trackpad_tx, trackpad_rx) = mpsc::unbounded();
+            native_window::install_trackpad_sink(Box::new(move |gesture| {
+                let _ = trackpad_tx.unbounded_send(gesture);
+            }));
+            Task::stream(trackpad_rx.map(Message::TrackpadGesture))
+        } else {
+            Task::none()
+        };
         let scale = window::oldest()
             .and_then(window::scale_factor)
             .map(Message::ScaleFactor);
@@ -463,6 +476,7 @@ impl App {
                 activations,
                 menu_events,
                 open_file_events,
+                trackpad_events,
                 scale,
                 maximized,
                 restore_maximized,

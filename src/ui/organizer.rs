@@ -37,6 +37,7 @@ pub struct State {
     pub drop_bounds: Rectangle,
     pub offset: f32,
     wheel: Option<crate::motion::WheelScroll>,
+    trackpad_y: crate::motion::TrackpadElasticAxis,
     pub track: f32,
     pub selected: HashSet<u32>,
     pub anchor: Option<u32>,
@@ -49,6 +50,7 @@ impl Default for State {
             drop_bounds: Rectangle::default(),
             offset: 0.0,
             wheel: None,
+            trackpad_y: crate::motion::TrackpadElasticAxis::default(),
             track: DEFAULT_TRACK,
             selected: HashSet::new(),
             anchor: None,
@@ -149,6 +151,45 @@ impl State {
             .push(delta, maximum);
     }
 
+    pub fn wheel_by_trackpad(
+        &mut self,
+        delta: f32,
+        page_count: u32,
+        phase: crate::motion::TrackpadScrollPhase,
+    ) {
+        let maximum = (self.geometry().content_height(page_count) - self.size.height).max(0.0);
+        let mut position = self.offset as f64;
+        match phase {
+            crate::motion::TrackpadScrollPhase::Direct => {
+                self.wheel = None;
+                self.trackpad_y
+                    .apply_direct(&mut position, delta as f64, maximum as f64);
+                self.offset = position as f32;
+            }
+            crate::motion::TrackpadScrollPhase::Momentum => {
+                let impact =
+                    self.trackpad_y
+                        .apply_momentum(&mut position, delta as f64, maximum as f64);
+                self.offset = position as f32;
+                if let Some(velocity) = impact {
+                    let target = self.offset.clamp(0.0, maximum);
+                    self.wheel = Some(crate::motion::WheelScroll::snap_back(
+                        target, maximum, velocity,
+                    ));
+                }
+            }
+        }
+    }
+
+    pub fn end_trackpad_scroll(&mut self, momentum: bool, page_count: u32) {
+        self.trackpad_y.end_gesture(momentum);
+        let maximum = (self.geometry().content_height(page_count) - self.size.height).max(0.0);
+        let clamped = self.offset.clamp(0.0, maximum);
+        if (self.offset - clamped).abs() > 0.02 {
+            self.wheel = Some(crate::motion::WheelScroll::snap_back(clamped, maximum, 0.0));
+        }
+    }
+
     pub fn scrolling(&self) -> bool {
         self.wheel.is_some()
     }
@@ -177,6 +218,15 @@ impl State {
         self.offset = self
             .offset
             .clamp(0.0, (content - self.size.height).max(0.0));
+    }
+
+    pub(crate) fn hit_slot(&self, window_point: Point, page_count: u32) -> Option<u32> {
+        let bounds = self.drop_bounds;
+        if bounds.width <= 0.0 || bounds.height <= 0.0 || !bounds.contains(window_point) {
+            return None;
+        }
+        let local = Point::new(window_point.x - bounds.x, window_point.y - bounds.y);
+        self.geometry().hit_test(local, page_count)
     }
 
     pub fn reveal_source(&mut self, source: u32, page_count: u32, order: &PageOrder) {
@@ -835,14 +885,14 @@ impl canvas::Program<Message> for Canvas<'_> {
                 }
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                let dy = match *delta {
-                    mouse::ScrollDelta::Lines { y, .. } => {
-                        -y * crate::ui::content_wheel_step(bounds.height)
-                    }
-                    mouse::ScrollDelta::Pixels { y, .. } => -y,
+                let message = match *delta {
+                    mouse::ScrollDelta::Lines { y, .. } => Message::OrganizerScrolled(
+                        -y * crate::ui::content_wheel_step(bounds.height),
+                    ),
+                    mouse::ScrollDelta::Pixels { y, .. } => Message::OrganizerTrackpadWheel(-y),
                 };
 
-                return Some(Action::publish(Message::OrganizerScrolled(dy)).and_capture());
+                return Some(Action::publish(message).and_capture());
             }
             iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 let prev_alt = state.modifiers.alt();

@@ -6,6 +6,153 @@ pub const SCROLL_OMEGA: f64 = 12.0;
 pub const EDGE_GAIN: f64 = 24.0;
 pub const EDGE_VELOCITY: f64 = 2800.0;
 
+// Apple NSScrollView / WebKit ScrollElasticityController-inspired trackpad physics:
+// - Content scrolling is 1:1 immediate (no extra spring lag on top of OS precision deltas).
+// - Direct overscroll uses the asymptotic rubber-band curve y = (d * x * c) / (d + x * c).
+// - Release & momentum edge impact snap back crisply via a critically-damped spring (omega = 22).
+pub const TRACKPAD_EDGE_OMEGA: f64 = 15.5;
+pub const TRACKPAD_RUBBER_COEFF: f64 = 0.55;
+pub const TRACKPAD_RUBBER_LIMIT: f64 = 80.0;
+pub const TRACKPAD_LOCKED_DEADZONE: f64 = 28.0;
+pub const TRACKPAD_LOCKED_RUBBER_COEFF: f64 = 0.35;
+pub const TRACKPAD_LOCKED_RUBBER_LIMIT: f64 = 28.0;
+pub const TRACKPAD_MOMENTUM_IMPACT_GAIN: f64 = 22.0;
+pub const TRACKPAD_MOMENTUM_IMPACT_MAX: f64 = 650.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrackpadScrollPhase {
+    #[default]
+    Direct,
+    Momentum,
+}
+
+/// Apple / WebKit asymptotic rubber-band curve: `y = (d * |x| * c) / (d + |x| * c)`.
+pub fn rubber_band(raw: f64, coeff: f64, limit: f64) -> f64 {
+    let abs = raw.abs();
+    if abs <= 1e-6 {
+        return 0.0;
+    }
+    raw.signum() * (limit * abs * coeff) / (limit + abs * coeff)
+}
+
+/// Per-axis elastic overscroll state for precision macOS trackpad gestures.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TrackpadElasticAxis {
+    raw_stretch: f64,
+    locked_accum: f64,
+    momentum_bounced: bool,
+}
+
+impl TrackpadElasticAxis {
+    pub fn reset(&mut self) {
+        self.raw_stretch = 0.0;
+        self.locked_accum = 0.0;
+        self.momentum_bounced = false;
+    }
+
+    pub fn end_gesture(&mut self, is_momentum: bool) {
+        self.raw_stretch = 0.0;
+        self.locked_accum = 0.0;
+        if is_momentum {
+            self.momentum_bounced = false;
+        }
+    }
+
+    /// Applies a direct finger-on-trackpad pixel delta (1:1 in content, asymptotic
+    /// rubber-band past edges, direction-locked deadzone on non-scrollable axes).
+    pub fn apply_direct(&mut self, position: &mut f64, delta: f64, max: f64) {
+        self.momentum_bounced = false;
+        let max = max.max(0.0);
+        if max <= 0.5 {
+            if self.raw_stretch != 0.0 {
+                let next = self.raw_stretch + delta;
+                if next * self.raw_stretch <= 0.0 {
+                    self.raw_stretch = 0.0;
+                    self.locked_accum = next;
+                    *position = 0.0;
+                } else {
+                    self.raw_stretch = next;
+                    *position = rubber_band(
+                        self.raw_stretch,
+                        TRACKPAD_LOCKED_RUBBER_COEFF,
+                        TRACKPAD_LOCKED_RUBBER_LIMIT,
+                    );
+                }
+            } else {
+                self.locked_accum += delta;
+                let excess = self.locked_accum.abs() - TRACKPAD_LOCKED_DEADZONE;
+                if excess > 0.0 {
+                    self.raw_stretch = self.locked_accum.signum() * excess;
+                    *position = rubber_band(
+                        self.raw_stretch,
+                        TRACKPAD_LOCKED_RUBBER_COEFF,
+                        TRACKPAD_LOCKED_RUBBER_LIMIT,
+                    );
+                } else {
+                    *position = 0.0;
+                }
+            }
+            return;
+        }
+
+        self.locked_accum = 0.0;
+        if self.raw_stretch != 0.0 {
+            let bound = if self.raw_stretch < 0.0 { 0.0 } else { max };
+            let next = self.raw_stretch + delta;
+            if next * self.raw_stretch <= 0.0 {
+                self.raw_stretch = 0.0;
+                *position = (bound + next).clamp(0.0, max);
+            } else {
+                self.raw_stretch = next;
+                *position = bound
+                    + rubber_band(
+                        self.raw_stretch,
+                        TRACKPAD_RUBBER_COEFF,
+                        TRACKPAD_RUBBER_LIMIT,
+                    );
+            }
+            return;
+        }
+
+        let requested = *position + delta;
+        let clamped = requested.clamp(0.0, max);
+        if requested == clamped {
+            *position = clamped;
+        } else {
+            self.raw_stretch = requested - clamped;
+            *position = clamped
+                + rubber_band(
+                    self.raw_stretch,
+                    TRACKPAD_RUBBER_COEFF,
+                    TRACKPAD_RUBBER_LIMIT,
+                );
+        }
+    }
+
+    /// Applies an OS inertial momentum pixel delta. Returns `Some(impact_velocity)`
+    /// on the frame momentum hits a boundary so the caller can immediately trigger
+    /// a crisp spring bounce and ignore the remaining OS momentum tail.
+    pub fn apply_momentum(&mut self, position: &mut f64, delta: f64, max: f64) -> Option<f64> {
+        let max = max.max(0.0);
+        if max <= 0.5 || self.momentum_bounced {
+            return None;
+        }
+        let requested = *position + delta;
+        let clamped = requested.clamp(0.0, max);
+        if requested == clamped {
+            *position = clamped;
+            None
+        } else {
+            *position = clamped;
+            self.raw_stretch = 0.0;
+            self.momentum_bounced = true;
+            let impact = (delta * TRACKPAD_MOMENTUM_IMPACT_GAIN)
+                .clamp(-TRACKPAD_MOMENTUM_IMPACT_MAX, TRACKPAD_MOMENTUM_IMPACT_MAX);
+            (impact.abs() > 1.0).then_some(impact)
+        }
+    }
+}
+
 /// Shared UI motion duration tokens organized into 5 semantic rhythm tiers
 /// (micro feedback, snappy dismissal/reorder, standard enter/morph, emphasized
 /// mode/view switches, and dramatic spatial transitions).
@@ -107,6 +254,8 @@ pub struct WheelScroll {
     pub target: f64,
     velocity: f64,
     last: Instant,
+    maximum: f64,
+    trackpad: bool,
 }
 
 impl WheelScroll {
@@ -115,6 +264,8 @@ impl WheelScroll {
             target: position as f64,
             velocity: 0.0,
             last: Instant::now(),
+            maximum: f64::INFINITY,
+            trackpad: false,
         }
     }
     pub fn target(&self) -> f32 {
@@ -122,15 +273,29 @@ impl WheelScroll {
     }
 
     pub fn scroll_to(&mut self, target: f32, maximum: f32) {
-        self.target = (target as f64).clamp(0.0, maximum.max(0.0) as f64);
+        self.maximum = maximum.max(0.0) as f64;
+        self.target = (target as f64).clamp(0.0, self.maximum);
+        self.trackpad = false;
     }
 
     pub fn push(&mut self, delta: f32, maximum: f32) {
+        self.maximum = maximum.max(0.0) as f64;
+        self.trackpad = false;
         let requested = self.target + delta as f64;
-        self.target = requested.clamp(0.0, maximum.max(0.0) as f64);
+        self.target = requested.clamp(0.0, self.maximum);
         if requested != self.target {
             self.velocity = (self.velocity + (requested - self.target) * EDGE_GAIN)
                 .clamp(-EDGE_VELOCITY, EDGE_VELOCITY);
+        }
+    }
+
+    pub fn snap_back(target: f32, maximum: f32, velocity: f64) -> Self {
+        Self {
+            target: (target as f64).clamp(0.0, maximum.max(0.0) as f64),
+            velocity,
+            last: Instant::now(),
+            maximum: maximum.max(0.0) as f64,
+            trackpad: true,
         }
     }
     pub fn advance(&mut self, position: &mut f32, now: Instant) -> bool {
@@ -139,11 +304,18 @@ impl WheelScroll {
             .as_secs_f64()
             .min(0.064);
         self.last = now;
-        let offset = *position as f64 - self.target;
-        let c = self.velocity + SCROLL_OMEGA * offset;
-        let decay = (-SCROLL_OMEGA * dt).exp();
+        let current = *position as f64;
+        let overshooting = current < 0.0 || current > self.maximum;
+        let omega = if self.trackpad && overshooting {
+            TRACKPAD_EDGE_OMEGA
+        } else {
+            SCROLL_OMEGA
+        };
+        let offset = current - self.target;
+        let c = self.velocity + omega * offset;
+        let decay = (-omega * dt).exp();
         let value = self.target + (offset + c * dt) * decay;
-        self.velocity = (self.velocity - SCROLL_OMEGA * c * dt) * decay;
+        self.velocity = (self.velocity - omega * c * dt) * decay;
         *position = value as f32;
         let epsilon = 0.03_f64.max(8.0 * f32::EPSILON as f64 * self.target.abs());
         if (value - self.target).abs() < epsilon && self.velocity.abs() < 0.5 {

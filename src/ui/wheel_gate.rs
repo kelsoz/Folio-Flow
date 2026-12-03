@@ -72,11 +72,11 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Gate<'_> {
         if cursor.is_over(layout.bounds())
             && let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event
         {
-            let dy = match delta {
-                mouse::ScrollDelta::Lines { y, .. } => -*y * 56.0,
-                mouse::ScrollDelta::Pixels { y, .. } => -*y,
+            let message = match delta {
+                mouse::ScrollDelta::Lines { y, .. } => Message::SidebarWheel(-*y * 56.0),
+                mouse::ScrollDelta::Pixels { y, .. } => Message::SidebarTrackpadWheel(-*y),
             };
-            shell.publish(Message::SidebarWheel(dy));
+            shell.publish(message);
             shell.capture_event();
             return;
         }

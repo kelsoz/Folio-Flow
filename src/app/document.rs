@@ -493,6 +493,16 @@ impl App {
     }
 
     pub(super) fn commit_edit(&mut self, next: EditState) {
+        self.commit_edit_inner(next, true);
+    }
+
+    /// Commits a page edit without navigating the reader viewport or changing
+    /// the active/selected page (used for pointer-targeted trackpad rotation).
+    pub(super) fn commit_edit_in_place(&mut self, next: EditState) {
+        self.commit_edit_inner(next, false);
+    }
+
+    fn commit_edit_inner(&mut self, next: EditState, navigate_focus: bool) {
         if self.document_busy() || self.opening.is_some() || self.document().is_none() {
             return;
         }
@@ -510,11 +520,45 @@ impl App {
 
         let previous = self.edits.clone();
         let selection = self.selected_sources();
-        let focus = self.focus_source();
+        let focus = if navigate_focus || self.view_mode == ViewMode::Organizer {
+            self.focus_source()
+        } else {
+            None
+        };
         if self.edits.commit(next) {
             self.record_page_edit_undo();
             self.start_engine_edit(previous, selection, focus);
         }
+    }
+
+    pub(super) fn start_live_rotate_animation(&mut self, targets: &[u32]) -> bool {
+        if targets.is_empty() {
+            return false;
+        }
+        let pages: Vec<_> = targets
+            .iter()
+            .copied()
+            .filter_map(|slot| {
+                Some(PageEditAnimation {
+                    from_slot: slot,
+                    to_slot: Some(slot),
+                    turns: 0,
+                    snapshot: self.viewer.snapshot(slot)?,
+                })
+            })
+            .collect();
+        if pages.is_empty() {
+            return false;
+        }
+        self.view_transition = None;
+        self.edit_animation = Some(EditAnimation::live_rotate(
+            pages,
+            self.edits.current().order.as_sources().len() as u32,
+            self.sidebar.offset,
+            self.sidebar.page_tops(&self.order, &self.viewer_order),
+            self.viewer.page_rects(),
+        ));
+        true
     }
 
     pub(super) fn capture_edit_animation(
@@ -565,7 +609,13 @@ impl App {
             return;
         };
         let state = self.edits.current().clone();
-        let animation = self.capture_edit_animation(&previous, &state);
+        let mut animation = self.capture_edit_animation(&previous, &state);
+        if let (Some(anim), Some(start_angle)) =
+            (animation.as_mut(), self.pending_rotate_start_angle.take())
+            && anim.kind == EditKind::Rotate
+        {
+            anim.set_start_angle(start_angle);
+        }
         let request = self.engine.apply_edit(engine::EditRequest {
             doc: doc.id,
             sources: state.order.as_sources().to_vec(),
@@ -717,7 +767,7 @@ impl App {
             return;
         };
         let now = Instant::now();
-        if animation.is_active(now) {
+        if animation.is_live() || animation.is_active(now) {
             return;
         }
         if animation.kind == EditKind::Delete {

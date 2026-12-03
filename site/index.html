@@ -1285,9 +1285,9 @@
           <div class="bench-card">
             <div class="bench-top">
               <div class="bench-tabs" role="tablist" aria-label="Benchmark Metric">
-                <button type="button" class="bench-tab active" data-metric="ram" data-i18n="btab_ram">Memory (143.5 MB PDF)</button>
-                <button type="button" class="bench-tab" data-metric="launch" data-i18n="btab_launch">Cold Launch</button>
+                <button type="button" class="bench-tab active" data-metric="launch" data-i18n="btab_launch">Cold Launch</button>
                 <button type="button" class="bench-tab" data-metric="disk" data-i18n="btab_disk">Install Size</button>
+                <button type="button" class="bench-tab" data-metric="ram" data-i18n="btab_ram">Memory (143.5 MB PDF)</button>
               </div>
               <span class="bench-direction" data-i18n="bench_lower">Lower is better</span>
             </div>
@@ -1649,10 +1649,10 @@ scoop install kelsoz/folio-flow</code></pre>
 
     let currentLang = "en";
     let currentShot = "light";
-    let currentMetric = "ram";
+    let currentMetric = "launch";
 
     function renderBench(metric) {
-      currentMetric = BENCH_DATA[metric] ? metric : "ram";
+      currentMetric = BENCH_DATA[metric] ? metric : "launch";
       const spec = BENCH_DATA[currentMetric];
       const container = document.getElementById("benchBars");
       container.innerHTML = spec.rows.map((r) => {

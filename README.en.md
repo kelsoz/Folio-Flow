@@ -23,7 +23,7 @@ A lightweight interface, direct controls, and carefully tuned animations. Open d
 - **Light & dark themes × Windows & macOS chrome.** Translucent light surfaces with crisp edges and balanced deep space gray dark surfaces; switch seamlessly between Windows and macOS chrome styles and instant Chinese / English UI languages.
 - **Fluid multi-tab workspace.** Inline tab strip with progressive chrome collapse on Windows, floating capsule tab bar on macOS; supports FLIP drag-to-reorder animations, tear-off into standalone windows, one-click **Merge All Windows**, and Chrome-style right-edge title fading (no `...` clutter).
 - **Vector annotation suite.** Context-aware floating rail and property popover with freehand pen, highlighter / text highlight, line, arrow, rectangle, ellipse, point/area text, and callout bubbles—sharing a unified undo/redo timeline with page edits and lossless PDF persistence.
-- **Tuned interaction motion.** Critically damped spring scrolling, matched-page view transitions, smooth tab reordering, and drag-to-reorder page cards with edge auto-scroll.
+- **Tuned interaction motion & native gestures.** Critically damped spring scrolling, macOS native trackpad pinch-to-zoom, 1:1 two-finger page rotation with snap-to-90°, NSScrollView-style rubber-band overscroll, matched-page view transitions, FLIP tab/page reordering, and flash-free edit tile caching.
 - **Reading to organizing, connected.** Switch smoothly between single-page, two-page, and organizer grid views; reorder, rotate, delete, insert blank pages, drop images or PDFs inline, and export to Markdown, JPG, or PNG.
 
 ### Light theme · Clear, airy, focused

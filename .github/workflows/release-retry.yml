@@ -1,0 +1,49 @@
+name: Retry Failed macOS Release
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry-macos:
+    if: >-
+      github.event.workflow_run.head_branch == 'master' &&
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run failed macOS job if Windows succeeded
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+        run: |
+          set -euo pipefail
+
+          # Only retry if this is still the latest Release run on master.
+          LATEST_ID="$(gh api "repos/${GH_REPO}/actions/workflows/${WORKFLOW_ID}/runs?branch=master&per_page=1" --jq '.workflow_runs[0].id')"
+          if [[ "$LATEST_ID" != "$RUN_ID" ]]; then
+            echo "Run ${RUN_ID} is superseded by ${LATEST_ID}; skipping auto-retry."
+            exit 0
+          fi
+
+          # Check job conclusions: only auto-retry when Windows succeeded and macOS failed/cancelled.
+          JOBS_JSON="$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs")"
+          WIN_CONCLUSION="$(echo "$JOBS_JSON" | jq -r '.jobs[] | select(.name == "Windows x64 portable") | .conclusion' | head -n 1)"
+          MAC_CONCLUSION="$(echo "$JOBS_JSON" | jq -r '.jobs[] | select(.name == "macOS Universal (x86_64 + arm64)") | .conclusion' | head -n 1)"
+
+          echo "Windows=${WIN_CONCLUSION}, macOS=${MAC_CONCLUSION}"
+          if [[ "$WIN_CONCLUSION" == "success" && ("$MAC_CONCLUSION" == "cancelled" || "$MAC_CONCLUSION" == "failure" || "$MAC_CONCLUSION" == "timed_out") ]]; then
+            echo "Auto-retrying failed jobs for Release run ${RUN_ID}..."
+            sleep 15
+            gh run rerun "$RUN_ID" --failed
+          else
+            echo "Not a macOS-only failure/cancellation; skipping auto-retry."
+          fi

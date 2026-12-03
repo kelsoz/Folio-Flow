@@ -3,6 +3,15 @@ name: Release
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - "site/**"
+      - "docs/**"
+      - "README.md"
+      - "README.en.md"
+      - "LICENSE"
+      - "AGENTS.md"
+      - ".github/workflows/pages.yml"
+      - ".github/workflows/release-retry.yml"
   workflow_dispatch:
 
 permissions:
@@ -17,7 +26,7 @@ jobs:
     if: github.ref == 'refs/heads/master'
     name: Windows x64 portable
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
@@ -28,6 +37,11 @@ jobs:
 
       - name: Install repository Rust toolchain
         run: rustup show active-toolchain
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-release
 
       - name: Download PDFium
         run: ./scripts/fetch-pdfium.ps1
@@ -58,7 +72,7 @@ jobs:
           "$hash  $([IO.Path]::GetFileName($archive))" | Set-Content -LiteralPath $checksum -Encoding ascii
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-release
           path: |
@@ -70,7 +84,7 @@ jobs:
     if: github.ref == 'refs/heads/master'
     name: macOS Universal (x86_64 + arm64)
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
@@ -80,6 +94,11 @@ jobs:
         run: |
           rustup show active-toolchain
           rustup target add x86_64-apple-darwin aarch64-apple-darwin
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-universal-release
 
       - name: Check formatting
         run: cargo fmt --check
@@ -96,7 +115,7 @@ jobs:
           bash ./scripts/package-macos.sh "$TAG"
 
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: macos-release
           path: |
@@ -121,7 +140,7 @@ jobs:
           persist-credentials: false
 
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true

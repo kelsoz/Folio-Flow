@@ -11,10 +11,11 @@ use pdfium_render::prelude::*;
 
 use crate::engine::text::PageText;
 use crate::engine::{
-    DocInfo, EditRequest, Event, ImportRequest, ImportSource, OutlineItem, Wanted, raster,
+    DocInfo, EditRequest, Event, ImportRequest, ImportSource, NormalizedCrop, OutlineItem, Wanted,
+    raster,
 };
 
-use super::extract::{extract, links};
+use super::extract::{ViewMap, extract, links};
 use super::{Session, TEMP_SEQUENCE, describe, describe_open_error, next_document_id};
 
 impl<'p> Session<'_, 'p> {
@@ -201,7 +202,7 @@ impl<'p> Session<'_, 'p> {
             return;
         }
 
-        match self.rebuild(&edit.sources, &edit.rotations) {
+        match self.rebuild(&edit.sources, &edit.rotations, &edit.crops) {
             Ok(document) => {
                 self.commit_rebuilt_document(document, &edit.sources);
                 (self.emit)(Event::Edited {
@@ -221,6 +222,7 @@ impl<'p> Session<'_, 'p> {
         &self,
         sources: &[u32],
         rotations: &[(u32, u8)],
+        crops: &[(u32, NormalizedCrop)],
     ) -> Result<PdfDocument<'p>, String> {
         let baseline = if let Some(source) = &self.source_baseline {
             self.pdfium
@@ -232,7 +234,7 @@ impl<'p> Session<'_, 'p> {
             crate::i18n::Language::Zh => format!("无法重新加载源 PDF：{error}"),
             crate::i18n::Language::En => format!("Could not reload source PDF: {error}"),
         })?;
-        self.rebuild_from(baseline, sources, rotations)
+        self.rebuild_from(baseline, sources, rotations, crops)
     }
 
     fn rebuild_from(
@@ -240,6 +242,7 @@ impl<'p> Session<'_, 'p> {
         baseline: PdfDocument<'p>,
         sources: &[u32],
         rotations: &[(u32, u8)],
+        crops: &[(u32, NormalizedCrop)],
     ) -> Result<PdfDocument<'p>, String> {
         let page_count = baseline.pages().len() as u32;
 
@@ -269,9 +272,39 @@ impl<'p> Session<'_, 'p> {
             )
             .into());
         }
+        if crops
+            .iter()
+            .any(|(source, crop)| *source >= page_count || !crop.is_valid())
+        {
+            return Err(crate::i18n::pick(
+                "页面裁切参数已失效。",
+                "Page crop parameters are invalid.",
+            )
+            .into());
+        }
 
         if sources.len() == page_count as usize && sources.iter().copied().eq(0..page_count) {
             let mut output = baseline;
+            for (source, crop) in crops {
+                let mut page =
+                    output
+                        .pages_mut()
+                        .get(*source as PdfPageIndex)
+                        .map_err(|error| match crate::i18n::current() {
+                            crate::i18n::Language::Zh => {
+                                format!("无法裁切第 {} 页：{error}", source + 1)
+                            }
+                            crate::i18n::Language::En => {
+                                format!("Could not crop page {}: {error}", source + 1)
+                            }
+                        })?;
+                apply_crop(&mut page, *crop).map_err(|error| match crate::i18n::current() {
+                    crate::i18n::Language::Zh => format!("无法裁切第 {} 页：{error}", source + 1),
+                    crate::i18n::Language::En => {
+                        format!("Could not crop page {}: {error}", source + 1)
+                    }
+                })?;
+            }
             for (source, turns) in rotations {
                 let mut page =
                     output
@@ -314,20 +347,40 @@ impl<'p> Session<'_, 'p> {
             })?;
 
         for (slot, source) in sources.iter().copied().enumerate() {
-            if let Some((_, turns)) = rotations.iter().find(|(page, _)| *page == source) {
+            let crop = crops
+                .iter()
+                .find(|(page, _)| *page == source)
+                .map(|(_, c)| *c);
+            let turns = rotations
+                .iter()
+                .find(|(page, _)| *page == source)
+                .map(|(_, t)| *t);
+            if crop.is_some() || turns.is_some() {
                 let mut page = output
                     .pages_mut()
                     .get(slot as PdfPageIndex)
                     .map_err(|error| match crate::i18n::current() {
                         crate::i18n::Language::Zh => {
-                            format!("无法旋转第 {} 页：{error}", slot + 1)
+                            format!("无法编辑第 {} 页：{error}", slot + 1)
                         }
                         crate::i18n::Language::En => {
-                            format!("Could not rotate page {}: {error}", slot + 1)
+                            format!("Could not edit page {}: {error}", slot + 1)
                         }
                     })?;
-                let original = page.rotation().unwrap_or(PdfPageRenderRotation::None);
-                page.set_rotation(rotate(original, *turns));
+                if let Some(crop) = crop {
+                    apply_crop(&mut page, crop).map_err(|error| match crate::i18n::current() {
+                        crate::i18n::Language::Zh => {
+                            format!("无法裁切第 {} 页：{error}", slot + 1)
+                        }
+                        crate::i18n::Language::En => {
+                            format!("Could not crop page {}: {error}", slot + 1)
+                        }
+                    })?;
+                }
+                if let Some(turns) = turns {
+                    let original = page.rotation().unwrap_or(PdfPageRenderRotation::None);
+                    page.set_rotation(rotate(original, turns));
+                }
             }
         }
 
@@ -466,7 +519,8 @@ impl<'p> Session<'_, 'p> {
                 .pdfium
                 .load_pdf_from_byte_vec(combined.save_to_bytes().map_err(|e| e.to_string())?, None)
                 .map_err(|e| e.to_string())?;
-            let document = self.rebuild_from(copy, &sources, &request.edit.rotations)?;
+            let document =
+                self.rebuild_from(copy, &sources, &request.edit.rotations, &request.edit.crops)?;
             self.source_baseline = Some(combined);
             self.commit_rebuilt_document(document, &sources);
             (self.emit)(Event::Imported {
@@ -486,6 +540,27 @@ impl<'p> Session<'_, 'p> {
             });
         }
     }
+}
+
+fn apply_crop(page: &mut PdfPage, crop: NormalizedCrop) -> Result<(), String> {
+    if crop.is_full() {
+        return Ok(());
+    }
+    let width = page.width().value;
+    let height = page.height().value;
+    if width <= 0.0 || height <= 0.0 {
+        return Ok(());
+    }
+    let map = ViewMap::new(page);
+    let pdf_rect = map.inverse_rect(
+        crop.x0 * width,
+        crop.y0 * height,
+        crop.x1 * width,
+        crop.y1 * height,
+    );
+    page.boundaries_mut()
+        .set_crop(pdf_rect)
+        .map_err(|error| error.to_string())
 }
 
 fn rotate(original: PdfPageRenderRotation, quarter_turns: u8) -> PdfPageRenderRotation {

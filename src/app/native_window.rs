@@ -1937,8 +1937,9 @@ unsafe extern "system" fn frame_subclass(
 #[cfg(windows)]
 fn restore_and_focus_window(hwnd: windows::Win32::Foundation::HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, SW_RESTORE, SW_SHOW, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+        BringWindowToTop, GWL_EXSTYLE, GetWindowLongW, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic,
+        SW_RESTORE, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
+        SetWindowPos, ShowWindow, WS_EX_TOPMOST,
     };
 
     // SAFETY: `hwnd` is the live subclassed window handle.
@@ -1948,7 +1949,9 @@ fn restore_and_focus_window(hwnd: windows::Win32::Foundation::HWND) {
         } else {
             let _ = ShowWindow(hwnd, SW_SHOW);
         }
-        if !SetForegroundWindow(hwnd).as_bool() {
+        if !SetForegroundWindow(hwnd).as_bool()
+            && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0
+        {
             let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
             let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);

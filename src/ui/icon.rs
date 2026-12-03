@@ -45,7 +45,7 @@ macro_rules! icons {
 icons! {
     Sidebar => "panel-left",
     Open => "folder-open",
-    Print => "printer",
+    Pin => "pin",
     Export => "external-link",
     Settings => "settings",
     ChevronRight => "chevron-right",
@@ -64,6 +64,7 @@ icons! {
     Redo => "redo-2",
     RotateLeft => "rotate-ccw",
     RotateRight => "rotate-cw",
+    Crop => "crop",
     Extract => "scissors",
     CirclePlus => "circle-plus",
     Delete => "trash-2",

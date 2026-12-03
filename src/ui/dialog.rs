@@ -23,6 +23,7 @@ pub enum Kind {
 #[serde(rename_all = "lowercase")]
 pub enum ExportFormat {
     Markdown,
+    Pdf,
     Jpg,
     Png,
 }
@@ -36,6 +37,7 @@ pub enum ExportScope {
 #[derive(Debug, Clone, Copy)]
 pub enum Operation {
     Markdown,
+    Pdf,
     Compact,
     Raster(Settings),
 }
@@ -84,6 +86,7 @@ impl State {
                 quality: self.quality,
             }),
             Kind::Export if self.format == ExportFormat::Markdown => Operation::Markdown,
+            Kind::Export if self.format == ExportFormat::Pdf => Operation::Pdf,
             Kind::Export => Operation::Raster(Settings {
                 format: if self.format == ExportFormat::Png {
                     Format::Png
@@ -728,6 +731,14 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                             p
                         ),
                         format_card(
+                            "PDF",
+                            lang.pick("原生文档", "Native PDF"),
+                            state.format == ExportFormat::Pdf,
+                            enabled,
+                            Message::DialogFormat(ExportFormat::Pdf),
+                            p
+                        ),
+                        format_card(
                             "JPG",
                             lang.pick("体积更小", "Smaller size"),
                             state.format == ExportFormat::Jpg,
@@ -746,12 +757,12 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                     ]
                     .spacing(8),
                 ));
+                let scope_hint = match state.scope {
+                    ExportScope::All => lang.pick("导出全部页", "Export all pages").into(),
+                    ExportScope::Selected => lang.export_selected_summary(&state.selected_pages),
+                };
                 content = content.push(field(
-                    dimension_label(
-                        lang.pick("导出范围", "Page range"),
-                        lang.export_selected_summary(&state.selected_pages),
-                        p,
-                    ),
+                    dimension_label(lang.pick("导出范围", "Page range"), scope_hint, p),
                     segment(
                         vec![
                             choice(
@@ -778,6 +789,21 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
                             "保留文字与基本排版，保存为 .md 文件。",
                             "Preserve text and basic layout as a .md file.",
                         ),
+                        p,
+                    ));
+                } else if state.format == ExportFormat::Pdf {
+                    content = content.push(note(
+                        if state.scope == ExportScope::Selected {
+                            lang.pick(
+                                "将所选页面提取并保存为新的 .pdf 文件。",
+                                "Extract selected pages into a new .pdf file.",
+                            )
+                        } else {
+                            lang.pick(
+                                "保留原样与当前编辑，另存为新的 .pdf 文件。",
+                                "Save all pages with current edits as a new .pdf file.",
+                            )
+                        },
                         p,
                     ));
                 } else if let Operation::Raster(settings) = state.operation() {
@@ -1102,6 +1128,8 @@ fn format_card<'a>(
                 "✓"
             } else if name == "Markdown" {
                 "≡"
+            } else if name == "PDF" {
+                "▤"
             } else {
                 "▧"
             })
@@ -1117,7 +1145,7 @@ fn format_card<'a>(
         ]
         .spacing(0),
     )
-    .padding([14, 10])
+    .padding([14, 8])
     .width(Fill)
     .on_press_maybe(enabled.then_some(message))
     .style(move |_, status| {
@@ -1649,10 +1677,14 @@ mod tests {
                     size,
                     super::super::view_at(&app, size),
                 );
+                assert!(ui.find("Markdown").is_ok());
+                assert!(ui.find("PDF").is_ok());
+                assert!(ui.find("JPG").is_ok());
+                assert!(ui.find("PNG").is_ok());
                 assert!(ui.find("导出范围").is_ok());
                 assert!(ui.find("全部页面").is_ok());
                 assert!(ui.find("选定页面").is_ok());
-                assert!(ui.find("已选：第 1 页").is_ok());
+                assert!(ui.find("导出全部页").is_ok());
                 assert!(ui.find("全部 3 页").is_ok());
             }
 
@@ -1672,12 +1704,19 @@ mod tests {
                     size,
                     super::super::view_at(&app, size),
                 );
+                assert!(ui.find("已选：第 1 页").is_ok());
                 assert!(ui.find("选定 1 页").is_ok());
             }
+
+            let _ = app.update(Message::DialogFormat(ExportFormat::Pdf));
+            assert!(matches!(
+                app.dialog.as_ref().unwrap().operation(),
+                Operation::Pdf
+            ));
             app.dialog = None;
         }
 
-        // 2. Organizer mode with multi-selection [0, 2]: defaults to All, displays selected pages.
+        // 2. Organizer mode with multi-selection [0, 2]: defaults to All, displays scope hint & selected pages.
         let _ = app.update(Message::SetView(ViewMode::Organizer));
         app.organizer.selected.clear();
         app.organizer.selected.insert(app.order.source_at(0));
@@ -1697,7 +1736,7 @@ mod tests {
                 size,
                 super::super::view_at(&app, size),
             );
-            assert!(ui.find("已选：第 1, 3 页（2 页）").is_ok());
+            assert!(ui.find("导出全部页").is_ok());
         }
 
         let _ = app.update(Message::DialogScope(ExportScope::Selected));
@@ -1705,6 +1744,17 @@ mod tests {
             app.dialog.as_ref().unwrap().export_pages(),
             Some(vec![0, 2])
         );
+        {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings {
+                    default_font: super::super::font(),
+                    ..iced::Settings::default()
+                },
+                size,
+                super::super::view_at(&app, size),
+            );
+            assert!(ui.find("已选：第 1, 3 页（2 页）").is_ok());
+        }
         {
             let mut ui = iced_test::Simulator::with_size(
                 iced::Settings {
@@ -1732,7 +1782,7 @@ mod tests {
             size,
             super::super::view_at(&app, size),
         );
-        assert!(ui.find("未选择页面").is_ok());
+        assert!(ui.find("导出全部页").is_ok());
     }
 
     #[test]

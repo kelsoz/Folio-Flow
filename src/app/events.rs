@@ -671,6 +671,15 @@ impl App {
     ) -> Task<Message> {
         use shortcuts::ShortcutAction;
 
+        if self.crop.is_some()
+            && self.dialog.is_none()
+            && !self.find.open
+            && modifiers.is_empty()
+            && matches!(key, Key::Named(Named::Enter))
+        {
+            return self.handle(Message::CropApply);
+        }
+
         let Some(action) = shortcuts::resolve(self.shortcut_context(), &key, modifiers) else {
             return Task::none();
         };

@@ -355,11 +355,11 @@ pub(super) fn read_tools_at(
             ))
             .push(tool(
                 app,
-                ToolbarControl::Extract,
-                Icon::Extract,
-                lang.pick("提取页面", "Extract pages"),
-                (editable && has_target).then_some(Message::Extract),
-                false,
+                ToolbarControl::Crop,
+                Icon::Crop,
+                lang.pick("裁切页面", "Crop pages"),
+                (editable && has_target).then_some(Message::CropToggle),
+                app.crop.is_some(),
             ))
             .push(tool(
                 app,
@@ -404,11 +404,11 @@ const ACTION_ITEMS: &[ActionItem] = &[
         message: |app| app.viewer.document().is_some().then_some(Message::Find),
     },
     ActionItem {
-        control: ToolbarControl::Print,
-        icon: Icon::Print,
-        label_zh: "打印",
-        label_en: "Print",
-        message: |app| app.viewer.document().is_some().then_some(Message::Print),
+        control: ToolbarControl::Pin,
+        icon: Icon::Pin,
+        label_zh: "窗口置顶",
+        label_en: "Keep window on top",
+        message: |_| Some(Message::WindowAction(WindowAction::ToggleAlwaysOnTop)),
     },
     ActionItem {
         control: ToolbarControl::Compress,
@@ -436,30 +436,41 @@ const ACTION_ITEMS: &[ActionItem] = &[
     },
 ];
 
+impl ActionItem {
+    fn view<'a>(&self, app: &'a App) -> Element<'a, Message> {
+        let active = self.control == ToolbarControl::Pin && app.always_on_top;
+        let label = if active {
+            app.language.pick("取消窗口置顶", "Unpin window")
+        } else {
+            app.language.pick(self.label_zh, self.label_en)
+        };
+        tool(
+            app,
+            self.control,
+            self.icon,
+            label,
+            (self.message)(app),
+            active,
+        )
+    }
+}
+
 pub(super) fn action_tools(app: &App) -> Element<'_, Message> {
-    let lang = app.language;
     let mut items = row![].spacing(TOOL_GAP).align_y(Center);
     for item in ACTION_ITEMS {
-        items = items.push(tool(
-            app,
-            item.control,
-            item.icon,
-            lang.pick(item.label_zh, item.label_en),
-            (item.message)(app),
-            false,
-        ));
+        items = items.push(item.view(app));
     }
     items.width(Length::Shrink).into()
 }
 
 /// Action-tool drop priority when the Windows top bar narrows:
-/// drop Compress -> Export -> Print -> Search -> Settings, keeping
+/// drop Compress -> Export -> Pin -> Search -> Settings, keeping
 /// Minimize / Maximize / Close visible at all widths.
 pub(super) fn action_visible_at(control: ToolbarControl, kept_count: usize) -> bool {
     let min_count = match control {
-        ToolbarControl::Theme => 1,    // Settings stays longest
-        ToolbarControl::Search => 2,   // Find
-        ToolbarControl::Print => 3,    // Print
+        ToolbarControl::Theme => 1,  // Settings stays longest
+        ToolbarControl::Search => 2, // Find
+        ToolbarControl::Pin => 3,
         ToolbarControl::Export => 4,   // Export
         ToolbarControl::Compress => 5, // Compress drops first
         _ => 1,
@@ -481,18 +492,10 @@ pub(super) fn action_capsule_limited(app: &App, kept_actions: usize) -> Element<
         return window_controls(app);
     }
     let palette = app.palette;
-    let lang = app.language;
     let mut items = row![].spacing(TOOL_GAP).align_y(Center);
     for item in ACTION_ITEMS {
         if action_visible_at(item.control, kept_actions) {
-            items = items.push(tool(
-                app,
-                item.control,
-                item.icon,
-                lang.pick(item.label_zh, item.label_en),
-                (item.message)(app),
-                false,
-            ));
+            items = items.push(item.view(app));
         }
     }
     row![

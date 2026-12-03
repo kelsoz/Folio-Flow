@@ -84,6 +84,7 @@ impl App {
         self.external_drop = file_drop::State::default();
         self.clone_drag_slot = None;
         self.dialog = None;
+        self.crop = None;
         self.dialog_motion = Tween::new(0.0);
         self.dialog_serial += 1;
         self.edit_animation = None;
@@ -398,6 +399,7 @@ impl App {
         self.external_drop = file_drop::State::default();
         self.clone_drag_slot = None;
         self.dialog = None;
+        self.crop = None;
         self.dialog_motion = Tween::new(0.0);
         self.dialog_serial += 1;
         self.estimate_revision += 1;
@@ -568,6 +570,7 @@ impl App {
             doc: doc.id,
             sources: state.order.as_sources().to_vec(),
             rotations: state.rotations().collect(),
+            crops: state.crops().collect(),
         });
         self.pending_edit = Some(PendingEdit {
             request,
@@ -638,6 +641,7 @@ impl App {
         self.organizer.clamp(self.viewer.page_count());
 
         if mode != self.view_mode && mode == ViewMode::Organizer {
+            self.crop = None;
             self.cancel_sidebar_resize();
             native_window::set_grabbing_cursor(false);
             self.reader_sidebar_open = self.sidebar.open;

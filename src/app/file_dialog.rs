@@ -158,7 +158,7 @@ impl App {
                                 changed = true;
                             }
                         }
-                        dialog::ExportFormat::Markdown => {}
+                        dialog::ExportFormat::Markdown | dialog::ExportFormat::Pdf => {}
                     }
                 }
             }
@@ -310,6 +310,24 @@ impl App {
                                 lang.pick("Markdown 文档", "Markdown Document"),
                                 "md",
                             ),
+                            dialog::Operation::Pdf => match pages.as_deref() {
+                                Some(list) => (
+                                    lang.pick("提取页面", "Extract Pages"),
+                                    if list.len() == 1 {
+                                        format!("{stem}-page-{}.pdf", list[0] + 1)
+                                    } else {
+                                        format!("{stem}-extracted.pdf")
+                                    },
+                                    lang.pick("PDF 文档", "PDF Document"),
+                                    "pdf",
+                                ),
+                                None => (
+                                    lang.pick("导出 PDF", "Export PDF"),
+                                    format!("{stem}.pdf"),
+                                    lang.pick("PDF 文档", "PDF Document"),
+                                    "pdf",
+                                ),
+                            },
                             dialog::Operation::Compact => (
                                 lang.pick("保存压缩副本", "Save Compressed Copy"),
                                 lang.compact_filename(&stem),
@@ -390,10 +408,18 @@ impl App {
             expires: None,
             progress: Some(0.0),
         });
+        let page_count = self
+            .document()
+            .map_or(0, |current| current.pages.len() as u32);
         let job_path = path.clone();
         let annotations = self.annotation_export_snapshot();
         let request = match operation {
             dialog::Operation::Markdown => self.engine.export_markdown_pages(path, pages),
+            dialog::Operation::Pdf => {
+                let target_pages = pages.unwrap_or_else(|| (0..page_count).collect());
+                self.engine
+                    .extract_with_annotations(path, target_pages, Some(annotations))
+            }
             dialog::Operation::Compact => self
                 .engine
                 .compact_with_annotations(path, Some(annotations)),
@@ -404,6 +430,7 @@ impl App {
         };
         let kind = match operation {
             dialog::Operation::Markdown => JobKind::Export,
+            dialog::Operation::Pdf => JobKind::Extract,
             dialog::Operation::Compact => JobKind::Compact,
             dialog::Operation::Raster(_) => JobKind::Raster,
         };

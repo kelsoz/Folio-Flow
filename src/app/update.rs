@@ -377,6 +377,7 @@ impl App {
                     if !self.annotation.mode_open {
                         self.annotation_space_held = false;
                     } else {
+                        self.crop = None;
                         // Entering annotation mode: snap popover spring to its initial
                         // expanded/hidden target so the whole cluster slides in together.
                         let want = self.annotation.should_show_properties();
@@ -678,6 +679,15 @@ impl App {
             }
             Message::WindowAction(action) => {
                 return match action {
+                    WindowAction::ToggleAlwaysOnTop => {
+                        self.always_on_top = !self.always_on_top;
+                        let level = if self.always_on_top {
+                            window::Level::AlwaysOnTop
+                        } else {
+                            window::Level::Normal
+                        };
+                        window::oldest().and_then(move |id| window::set_level(id, level))
+                    }
                     WindowAction::Minimize => window::oldest()
                         .and_then(|id| window::minimize::<Message>(id, true))
                         .discard(),
@@ -821,6 +831,7 @@ impl App {
             Message::Undo => self.perform_undo(),
             Message::Redo => self.perform_redo(),
             Message::Rotate(quarter_turns) => {
+                self.crop = None;
                 let targets = self.target_slots();
                 if targets.is_empty() {
                     return Task::none();
@@ -835,6 +846,83 @@ impl App {
                     },
                 );
                 self.commit_edit(next);
+            }
+            Message::CropToggle => {
+                self.close_more_menu();
+                if self.crop.is_some() {
+                    self.crop = None;
+                    return Task::none();
+                }
+                if self.document().is_none() || self.opening.is_some() || self.document_busy() {
+                    return Task::none();
+                }
+                let targets = self.target_slots();
+                if targets.is_empty() {
+                    return Task::none();
+                }
+                if self.annotation.mode_open {
+                    if self.annotation.commit_text_edit() {
+                        self.record_annotation_undo();
+                    }
+                    let _ = self.annotation.cancel_drag();
+                    self.annotation.mode_open = false;
+                    self.annotation_space_held = false;
+                    self.motion.set_annotation(false);
+                }
+                let page = targets[0];
+                if self.view_mode != ViewMode::Reader {
+                    self.set_view(ViewMode::Reader);
+                    self.viewer.go_to_page(page);
+                }
+                self.crop = Some(ui::crop::CropSession::new(page, targets));
+            }
+            Message::CropUpdate(rect) => {
+                if let Some(session) = &mut self.crop {
+                    session.rect = rect;
+                }
+            }
+            Message::CropScope(scope) => {
+                if let Some(session) = &mut self.crop {
+                    session.scope = scope;
+                }
+            }
+            Message::CropReset => {
+                let Some(session) = self.crop.as_mut() else {
+                    return Task::none();
+                };
+                let targets = session.target_slots(self.viewer.page_count());
+                let has_existing_crop = targets.iter().any(|&slot| {
+                    self.edits
+                        .current()
+                        .crop_of(self.edits.current().order.source_at(slot))
+                        .is_some()
+                });
+                if has_existing_crop {
+                    let mut next = self.edits.current().clone();
+                    next.reset_crop_slots(&targets);
+                    self.crop = None;
+                    self.commit_edit(next);
+                } else {
+                    session.rect = engine::NormalizedCrop::FULL;
+                }
+            }
+            Message::CropApply => {
+                let Some(session) = self.crop.take() else {
+                    return Task::none();
+                };
+                if session.rect.is_full() || !session.rect.is_valid() {
+                    return Task::none();
+                }
+                let targets = session.target_slots(self.viewer.page_count());
+                if targets.is_empty() {
+                    return Task::none();
+                }
+                let mut next = self.edits.current().clone();
+                next.crop_slots(&targets, session.rect);
+                self.commit_edit(next);
+            }
+            Message::CropCancel => {
+                self.crop = None;
             }
             Message::InsertBlankPage => {
                 let Some(doc) = self.document().cloned() else {
@@ -858,6 +946,7 @@ impl App {
                         doc: doc.id,
                         sources: self.edits.current().order.as_sources().to_vec(),
                         rotations: self.edits.current().rotations().collect(),
+                        crops: self.edits.current().crops().collect(),
                     },
                     slot,
                     width_pt,
@@ -1573,6 +1662,9 @@ impl App {
                 if self.more_open {
                     self.close_more_menu();
                     return Task::none();
+                } else if self.crop.is_some() {
+                    self.crop = None;
+                    return Task::none();
                 } else if self.find.open {
                     return self.close_find();
                 } else if self.annotation.is_text_editing() {
@@ -1702,6 +1794,7 @@ impl App {
                             doc: doc.id,
                             sources: self.edits.current().order.as_sources().to_vec(),
                             rotations: self.edits.current().rotations().collect(),
+                            crops: self.edits.current().crops().collect(),
                         },
                         source: engine::ImportSource::File(path),
                         slot: target.slot,
@@ -1882,6 +1975,7 @@ impl App {
                 doc: doc.id,
                 sources: self.edits.current().order.as_sources().to_vec(),
                 rotations: self.edits.current().rotations().collect(),
+                crops: self.edits.current().crops().collect(),
             },
             source,
             rotation,

@@ -130,7 +130,7 @@ impl ExportPreferences {
     pub fn scale_for(self, format: ExportFormat) -> f32 {
         match format {
             ExportFormat::Png => self.png_scale,
-            ExportFormat::Jpg | ExportFormat::Markdown => self.jpg_scale,
+            ExportFormat::Jpg | ExportFormat::Markdown | ExportFormat::Pdf => self.jpg_scale,
         }
     }
 

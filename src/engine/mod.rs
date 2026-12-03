@@ -270,11 +270,102 @@ pub(crate) struct SearchRequest {
     pub from: u32,
 }
 
+/// Normalized crop rectangle in baseline visual page space (top-left origin, `0.0..=1.0`).
+#[derive(Debug, Clone, Copy)]
+pub struct NormalizedCrop {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+
+impl NormalizedCrop {
+    pub const FULL: Self = Self {
+        x0: 0.0,
+        y0: 0.0,
+        x1: 1.0,
+        y1: 1.0,
+    };
+
+    pub const MIN_SPAN: f32 = 0.02;
+
+    pub fn new(x0: f32, y0: f32, x1: f32, y1: f32) -> Self {
+        let clamp = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let (x0, x1) = (clamp(x0.min(x1)), clamp(x0.max(x1)));
+        let (y0, y1) = (clamp(y0.min(y1)), clamp(y0.max(y1)));
+        Self { x0, y0, x1, y1 }
+    }
+
+    pub fn is_full(self) -> bool {
+        self.x0 <= 1e-4 && self.y0 <= 1e-4 && self.x1 >= 1.0 - 1e-4 && self.y1 >= 1.0 - 1e-4
+    }
+
+    pub fn is_valid(self) -> bool {
+        self.x0.is_finite()
+            && self.y0.is_finite()
+            && self.x1.is_finite()
+            && self.y1.is_finite()
+            && self.x0 >= 0.0
+            && self.y0 >= 0.0
+            && self.x1 <= 1.0
+            && self.y1 <= 1.0
+            && (self.x1 - self.x0) >= Self::MIN_SPAN
+            && (self.y1 - self.y0) >= Self::MIN_SPAN
+    }
+
+    /// Maps a visual crop rectangle drawn on a page rotated by `clockwise_turns`
+    /// (0..4) back into the unrotated baseline visual page space.
+    pub fn unrotate(self, clockwise_turns: u8) -> Self {
+        match clockwise_turns % 4 {
+            0 => self,
+            1 => Self::new(self.y0, 1.0 - self.x1, self.y1, 1.0 - self.x0),
+            2 => Self::new(1.0 - self.x1, 1.0 - self.y1, 1.0 - self.x0, 1.0 - self.y0),
+            _ => Self::new(1.0 - self.y1, self.x0, 1.0 - self.y0, self.x1),
+        }
+    }
+
+    /// Composes a new baseline-oriented crop rectangle `inner` inside `self`.
+    pub fn compose(self, inner: Self) -> Self {
+        let w = self.x1 - self.x0;
+        let h = self.y1 - self.y0;
+        Self::new(
+            self.x0 + w * inner.x0,
+            self.y0 + h * inner.y0,
+            self.x0 + w * inner.x1,
+            self.y0 + h * inner.y1,
+        )
+    }
+
+    fn key(self) -> [u32; 4] {
+        [
+            self.x0.to_bits(),
+            self.y0.to_bits(),
+            self.x1.to_bits(),
+            self.y1.to_bits(),
+        ]
+    }
+}
+
+impl PartialEq for NormalizedCrop {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for NormalizedCrop {}
+
 #[derive(Debug, Clone)]
 pub(crate) struct EditRequest {
     pub doc: u64,
     pub sources: Vec<u32>,
     pub rotations: Vec<(u32, u8)>,
+    pub crops: Vec<(u32, NormalizedCrop)>,
 }
 
 #[derive(Debug, Clone)]
@@ -824,6 +915,7 @@ pub(crate) mod tests {
             doc: original.id,
             sources: vec![2, 0],
             rotations: Vec::new(),
+            crops: Vec::new(),
         });
         let edited = fixture.wait(|event| match event {
             Event::Edited { info: doc, .. } => Some(doc),
@@ -851,6 +943,7 @@ pub(crate) mod tests {
             doc: original.id,
             sources: vec![2, 1, 0],
             rotations: vec![(2, 1)],
+            crops: Vec::new(),
         });
         let edited = fixture.wait(|event| match event {
             Event::Edited { info: doc, .. } => Some(doc),
@@ -885,6 +978,7 @@ pub(crate) mod tests {
             doc: original.id,
             sources: (0..original.pages.len() as u32).collect(),
             rotations: vec![(0, 1)],
+            crops: Vec::new(),
         });
         fixture.wait(|event| match event {
             Event::Edited { .. } => Some(()),
@@ -972,6 +1066,7 @@ pub(crate) mod tests {
             doc: original.id,
             sources: vec![2, 0, 1],
             rotations: Vec::new(),
+            crops: Vec::new(),
         });
         fixture.wait(|event| match event {
             Event::Edited { .. } => Some(()),
@@ -1033,6 +1128,7 @@ pub(crate) mod tests {
             doc: original.id,
             sources: vec![2, 0],
             rotations: vec![(2, 1)],
+            crops: Vec::new(),
         });
         fixture.doc = fixture.wait(|event| match event {
             Event::Edited { info, .. } => Some(info),
@@ -1043,6 +1139,7 @@ pub(crate) mod tests {
                 doc: fixture.doc.id,
                 sources: vec![2, 0],
                 rotations: vec![(2, 1)],
+                crops: Vec::new(),
             },
             source: ImportSource::File(import_path),
             slot: 1,
@@ -1067,6 +1164,7 @@ pub(crate) mod tests {
             doc: fixture.doc.id,
             sources: vec![4, 2, 0, 1],
             rotations: vec![(4, 1)],
+            crops: Vec::new(),
         });
         fixture.doc = fixture.wait(|event| match event {
             Event::Edited { info, .. } => Some(info),
@@ -1169,6 +1267,7 @@ pub(crate) mod tests {
             doc: original.id,
             sources: vec![last_page, 0, middle_page],
             rotations: vec![(last_page, 1)],
+            crops: Vec::new(),
         });
         let edited = fixture.wait(|event| match event {
             Event::Edited { info: doc, .. } => Some(doc),
@@ -1357,6 +1456,7 @@ pub(crate) mod tests {
             doc: original.id,
             sources: vec![0, 1, 2],
             rotations: vec![(0, 1)],
+            crops: Vec::new(),
         });
         fixture.doc = fixture.wait(|event| match event {
             Event::Edited { info, .. } => Some(info),
@@ -2016,6 +2116,7 @@ pub(crate) mod tests {
             doc: fixture.doc.id,
             sources: sources.clone(),
             rotations: vec![(sources[0], 1)],
+            crops: Vec::new(),
         });
         fixture.doc = fixture.wait(|event| {
             if let Event::Edited { info, .. } = event {
@@ -2116,6 +2217,7 @@ pub(crate) mod tests {
             doc: fixture.doc.id,
             sources: vec![2, 1, 0],
             rotations: vec![],
+            crops: Vec::new(),
         });
         fixture.doc = fixture.wait(|event| {
             if let Event::Edited { info, .. } = event {
@@ -2217,6 +2319,7 @@ pub(crate) mod tests {
                 doc: fixture.doc.id,
                 sources: vec![0, 1, 2],
                 rotations: vec![],
+                crops: Vec::new(),
             },
             source: ImportSource::File(image_path.clone()),
             slot: 1,
@@ -2276,6 +2379,7 @@ pub(crate) mod tests {
             doc: fixture.doc.id,
             sources: vec![0, 1, 2],
             rotations: vec![],
+            crops: Vec::new(),
         });
         fixture.doc = fixture.wait(|event| {
             if let Event::Edited { info, .. } = event {
@@ -2289,6 +2393,7 @@ pub(crate) mod tests {
             doc: fixture.doc.id,
             sources: vec![3, 2, 0, 1],
             rotations: vec![(3, 1)],
+            crops: Vec::new(),
         });
         fixture.doc = fixture.wait(|event| {
             if let Event::Edited { info, .. } = event {
@@ -2369,6 +2474,7 @@ pub(crate) mod tests {
                 doc: fixture.doc.id,
                 sources: vec![2, 0, 1],
                 rotations: vec![],
+                crops: Vec::new(),
             },
             source: ImportSource::File(fixture_path()),
             slot: 1,
@@ -2389,6 +2495,7 @@ pub(crate) mod tests {
             doc: fixture.doc.id,
             sources: vec![0, 1],
             rotations: vec![],
+            crops: Vec::new(),
         });
         fixture.doc = fixture.wait(|event| {
             if let Event::Edited { info, .. } = event {
@@ -2417,5 +2524,80 @@ pub(crate) mod tests {
             Ok(Event::OpenFailed { error, .. }) => assert!(error.contains("不是有效的 PDF")),
             other => panic!("expected a failure, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn crops_page_and_persists_across_save_and_undo() {
+        let mut fixture = open_fixture();
+        let original = fixture.doc.pages[0];
+
+        let crop = NormalizedCrop::new(0.25, 0.1, 0.75, 0.6);
+        let req = fixture.engine.apply_edit(EditRequest {
+            doc: fixture.doc.id,
+            sources: (0..fixture.doc.pages.len() as u32).collect(),
+            rotations: Vec::new(),
+            crops: vec![(0, crop)],
+        });
+        let edited = fixture.wait(|event| match event {
+            Event::Edited { request, info } if request == req => Some(info),
+            _ => None,
+        });
+        let cropped = edited.pages[0];
+        assert!(
+            (cropped.width - original.width * 0.5).abs() < 1.0,
+            "expected half width: got {}, orig {}",
+            cropped.width,
+            original.width
+        );
+        assert!(
+            (cropped.height - original.height * 0.5).abs() < 1.0,
+            "expected half height: got {}, orig {}",
+            cropped.height,
+            original.height
+        );
+
+        // Undo (empty crops) restores original dimensions before saving.
+        fixture.doc = edited;
+        let undo_req = fixture.engine.apply_edit(EditRequest {
+            doc: fixture.doc.id,
+            sources: (0..fixture.doc.pages.len() as u32).collect(),
+            rotations: Vec::new(),
+            crops: Vec::new(),
+        });
+        let restored = fixture.wait(|event| match event {
+            Event::Edited { request, info } if request == undo_req => Some(info),
+            _ => None,
+        });
+        assert!((restored.pages[0].width - original.width).abs() < 1.0);
+        assert!((restored.pages[0].height - original.height).abs() < 1.0);
+
+        // Re-apply crop, save to a new file, and verify reopened dimensions match.
+        fixture.doc = restored;
+        let redo_req = fixture.engine.apply_edit(EditRequest {
+            doc: fixture.doc.id,
+            sources: (0..fixture.doc.pages.len() as u32).collect(),
+            rotations: Vec::new(),
+            crops: vec![(0, crop)],
+        });
+        fixture.doc = fixture.wait(|event| match event {
+            Event::Edited { request, info } if request == redo_req => Some(info),
+            _ => None,
+        });
+
+        let dest = std::env::temp_dir().join(format!(
+            "folio-cropped-{}-{}.pdf",
+            std::process::id(),
+            next_request_id()
+        ));
+        fixture.engine.save(dest.clone());
+        fixture.wait(|event| match event {
+            Event::Saved { info, .. } if info.path == dest => Some(()),
+            _ => None,
+        });
+
+        let reopened = open_path(dest.clone());
+        assert!((reopened.doc.pages[0].width - cropped.width).abs() < 1.0);
+        assert!((reopened.doc.pages[0].height - cropped.height).abs() < 1.0);
+        let _ = std::fs::remove_file(&dest);
     }
 }

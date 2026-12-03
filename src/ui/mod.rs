@@ -1,6 +1,7 @@
 //! View composition: floating chrome, sidebar, page views and overlays.
 
 pub mod chrome;
+pub mod crop;
 pub mod dialog;
 pub mod file_drop;
 pub mod frosted;
@@ -254,6 +255,17 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
 
         below_chrome =
             below_chrome.push(container(content).width(Fill).height(Fill).padding(padding));
+        if app.view_mode == ViewMode::Reader
+            && !app.immersive
+            && let Some(crop_overlay) = crop::overlay_view(app)
+        {
+            below_chrome = below_chrome.push(
+                container(crop_overlay)
+                    .width(Fill)
+                    .height(Fill)
+                    .padding(padding),
+            );
+        }
         if let Some(text_overlay) = crate::annotation::ui::text_editor_overlay(app, size) {
             below_chrome = below_chrome.push(text_overlay);
         }
@@ -355,6 +367,13 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
 
     if let Some(annotation_overlay) = crate::annotation::ui::view(app, size, top_layout) {
         layers = layers.push(annotation_overlay);
+    }
+
+    if !app.immersive
+        && app.view_mode == ViewMode::Reader
+        && let Some(crop_bar) = crop::action_bar(app)
+    {
+        layers = layers.push(crop_bar);
     }
 
     if !app.presenting()

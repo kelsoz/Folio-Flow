@@ -10,6 +10,42 @@ use iced::advanced::mouse;
 use iced::widget::{button, slider, text};
 
 #[test]
+fn pin_button_toggles_without_an_open_document_in_both_toolbars() {
+    let (mut app, _) = App::boot(crate::app::Options::default());
+    for compact in [false, true] {
+        assert!(!app.always_on_top);
+        for expected in [true, false] {
+            let toolbar = if compact {
+                super::controls::action_capsule_limited(&app, 3)
+            } else {
+                super::controls::action_tools(&app)
+            };
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                Size::new(300.0, TOOL_SIZE),
+                toolbar,
+            );
+            ui.point_at(Point::new(
+                TOOL_SIZE + TOOL_GAP + TOOL_SIZE / 2.0,
+                TOOL_SIZE / 2.0,
+            ));
+            ui.simulate(iced_test::simulator::click());
+            let toggle = ui
+                .into_messages()
+                .find(|message| {
+                    matches!(
+                        message,
+                        Message::WindowAction(WindowAction::ToggleAlwaysOnTop)
+                    )
+                })
+                .expect("pin button should toggle the window level");
+            let _ = app.update(toggle);
+            assert_eq!(app.always_on_top, expected);
+        }
+    }
+}
+
+#[test]
 fn hover_wrapper_keeps_tool_clicks() {
     let (app, _) = crate::app::App::boot(crate::app::Options::default());
     let mut ui = iced_test::Simulator::with_size(

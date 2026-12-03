@@ -55,6 +55,30 @@ impl ViewMap {
         )
     }
 
+    /// Maps a point in view space (top-left origin, rotated as displayed)
+    /// back into unrotated PDF page user space (bottom-left origin).
+    pub(super) fn inverse_point(&self, vx: f32, vy: f32) -> (f32, f32) {
+        let dx = vx - self.origin.0;
+        let dy = vy - self.origin.1;
+        (
+            dx * self.x_axis.0 + dy * self.x_axis.1,
+            dx * self.y_axis.0 + dy * self.y_axis.1,
+        )
+    }
+
+    /// Maps a rectangle in view space (`[x0..x1, y0..y1]`, top-left origin)
+    /// back into unrotated PDF page user space.
+    pub(super) fn inverse_rect(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> PdfRect {
+        let a = self.inverse_point(x0, y0);
+        let b = self.inverse_point(x1, y1);
+        PdfRect::new(
+            PdfPoints::new(a.1.min(b.1)),
+            PdfPoints::new(a.0.min(b.0)),
+            PdfPoints::new(a.1.max(b.1)),
+            PdfPoints::new(a.0.max(b.0)),
+        )
+    }
+
     /// Whether text running at `angle` in page space ends up anything other
     /// than left-to-right on screen.
     fn is_rotated(&self, angle: f32) -> bool {

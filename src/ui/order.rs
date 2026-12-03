@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::engine::NormalizedCrop;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageOrder {
     sources: Vec<u32>,
@@ -82,6 +84,7 @@ impl PageOrder {
 pub struct EditState {
     pub order: PageOrder,
     rotations: BTreeMap<u32, u8>,
+    crops: BTreeMap<u32, NormalizedCrop>,
 }
 
 impl EditState {
@@ -91,6 +94,7 @@ impl EditState {
         Self {
             order,
             rotations: BTreeMap::new(),
+            crops: BTreeMap::new(),
         }
     }
 
@@ -105,6 +109,31 @@ impl EditState {
         }
     }
 
+    pub fn crop_slots(&mut self, slots: &[u32], visual_crop: NormalizedCrop) {
+        if !visual_crop.is_valid() || visual_crop.is_full() {
+            return;
+        }
+        for &slot in slots {
+            let source = self.order.source_at(slot);
+            let turns = self.rotation_of(source);
+            let inner = visual_crop.unrotate(turns);
+            let existing = self.crop_of(source).unwrap_or(NormalizedCrop::FULL);
+            let combined = existing.compose(inner);
+            if combined.is_full() {
+                self.crops.remove(&source);
+            } else if combined.is_valid() {
+                self.crops.insert(source, combined);
+            }
+        }
+    }
+
+    pub fn reset_crop_slots(&mut self, slots: &[u32]) {
+        for &slot in slots {
+            let source = self.order.source_at(slot);
+            self.crops.remove(&source);
+        }
+    }
+
     pub fn delete_slots(&mut self, slots: &[u32]) {
         let removed: Vec<_> = slots
             .iter()
@@ -112,6 +141,7 @@ impl EditState {
             .collect();
         self.order.retain(|source| !removed.contains(&source));
         self.rotations.retain(|source, _| !removed.contains(source));
+        self.crops.retain(|source, _| !removed.contains(source));
     }
 
     pub fn rotations(&self) -> impl Iterator<Item = (u32, u8)> + '_ {
@@ -122,6 +152,14 @@ impl EditState {
 
     pub fn rotation_of(&self, source: u32) -> u8 {
         self.rotations.get(&source).copied().unwrap_or(0)
+    }
+
+    pub fn crops(&self) -> impl Iterator<Item = (u32, NormalizedCrop)> + '_ {
+        self.crops.iter().map(|(source, crop)| (*source, *crop))
+    }
+
+    pub fn crop_of(&self, source: u32) -> Option<NormalizedCrop> {
+        self.crops.get(&source).copied()
     }
 }
 
@@ -167,6 +205,7 @@ impl EditHistory {
             .copied()
             .eq(0..self.saved_pages)
             || !self.present.rotations.is_empty()
+            || !self.present.crops.is_empty()
     }
 
     pub fn can_undo(&self) -> bool {
@@ -298,6 +337,51 @@ mod tests {
         assert!(history.redo());
         assert_eq!(history.current().order.as_sources(), &[1]);
         assert!(!history.can_redo());
+    }
+
+    #[test]
+    fn crop_history_composes_unrotates_resets_and_undoes() {
+        let mut history = EditHistory::default();
+        history.reset(2);
+
+        // Rotate page 0 by 90° CW, then crop its visual top half (y: 0..0.5).
+        let mut next = history.current().clone();
+        next.rotate_slots(&[0], 1);
+        next.crop_slots(&[0], NormalizedCrop::new(0.0, 0.0, 1.0, 0.5));
+        assert!(history.commit(next));
+        assert!(history.dirty());
+
+        // Visual top half after 90° CW corresponds to baseline left half (x: 0..0.5, y: 0..1).
+        let crop = history.current().crop_of(0).expect("page 0 cropped");
+        assert!((crop.x0 - 0.0).abs() < 1e-5);
+        assert!((crop.x1 - 0.5).abs() < 1e-5);
+        assert!((crop.y0 - 0.0).abs() < 1e-5);
+        assert!((crop.y1 - 1.0).abs() < 1e-5);
+
+        // Cropping again composes inside the previous crop.
+        let mut again = history.current().clone();
+        again.crop_slots(&[1], NormalizedCrop::new(0.1, 0.2, 0.9, 0.8));
+        again.crop_slots(&[1], NormalizedCrop::new(0.5, 0.0, 1.0, 1.0));
+        assert!(history.commit(again));
+        let crop1 = history.current().crop_of(1).expect("page 1 cropped");
+        assert!((crop1.x0 - 0.5).abs() < 1e-5);
+        assert!((crop1.x1 - 0.9).abs() < 1e-5);
+        assert!((crop1.y0 - 0.2).abs() < 1e-5);
+        assert!((crop1.y1 - 0.8).abs() < 1e-5);
+
+        // Resetting crop removes it cleanly.
+        let mut reset = history.current().clone();
+        reset.reset_crop_slots(&[0, 1]);
+        assert!(history.commit(reset));
+        assert_eq!(history.current().crop_of(0), None);
+        assert_eq!(history.current().crop_of(1), None);
+
+        // Undo restores crops and full undo returns to clean state.
+        assert!(history.undo());
+        assert!(history.current().crop_of(0).is_some());
+        assert!(history.undo());
+        assert!(history.undo());
+        assert!(!history.dirty());
     }
 }
 #[test]

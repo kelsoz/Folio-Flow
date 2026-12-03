@@ -538,6 +538,7 @@ impl App {
             }
             self.active_tab = index;
             self.hovered_tab = None;
+            self.crop = None;
             return self.finish_tab_activation();
         }
 
@@ -551,6 +552,7 @@ impl App {
             }
             self.active_tab = index;
             self.hovered_tab = None;
+            self.crop = None;
             self.tab_drag = None;
             self.annotation_consumed_press = false;
             self.annotation_space_held = false;

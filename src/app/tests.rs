@@ -17,7 +17,7 @@ fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
 }
 
 fn settle_scroll(app: &mut App) {
-    if app.viewer.scrolling() {
+    if app.tab.viewer.scrolling() {
         let _ = app.update(Message::Animate(
             Instant::now() + Duration::from_millis(500),
         ));
@@ -26,13 +26,13 @@ fn settle_scroll(app: &mut App) {
 
 fn settle_thumbnails(app: &mut App) {
     settle(app, |app| {
-        (0..app.viewer.page_count()).all(|page| app.viewer.thumbnail(page).is_some())
+        (0..app.tab.viewer.page_count()).all(|page| app.tab.viewer.thumbnail(page).is_some())
     });
 }
 
 fn seed_thumbnails(app: &mut App) {
-    for page in 0..app.viewer.page_count() {
-        app.viewer.insert_thumbnail(
+    for page in 0..app.tab.viewer.page_count() {
+        app.tab.viewer.insert_thumbnail(
             page,
             engine::Bitmap {
                 width: 1,
@@ -44,7 +44,7 @@ fn seed_thumbnails(app: &mut App) {
 }
 
 fn assert_thumbnail_source(app: &App, slot: u32, source: u32) {
-    let iced_image::Handle::Rgba { pixels, .. } = app.viewer.thumbnail(slot).unwrap() else {
+    let iced_image::Handle::Rgba { pixels, .. } = app.tab.viewer.thumbnail(slot).unwrap() else {
         panic!("expected rgba pixels");
     };
     assert_eq!(pixels[0], source as u8 * 40);
@@ -60,11 +60,11 @@ fn reading_record_restores_through_the_app_open_lifecycle() {
     first.remember_reading = true;
     first.reading_path = Some(record_path.clone());
     first.open(fixture_path());
-    settle(&mut first, |app| app.viewer.document().is_some());
+    settle(&mut first, |app| app.tab.viewer.document().is_some());
     let _ = first.update(Message::GoTo(1));
     let _ = first.update(Message::Viewer(Interaction::Panned { dx: 0.0, dy: 150.0 }));
     let _ = first.update(Message::Tick(Instant::now() + Duration::from_secs(5)));
-    let expected = first.viewer.reading_position();
+    let expected = first.tab.viewer.reading_position();
     assert!(
         !record_path.exists(),
         "Reading operations must not write a record"
@@ -78,12 +78,12 @@ fn reading_record_restores_through_the_app_open_lifecycle() {
     reopened.remember_reading = true;
     reopened.reading_path = Some(record_path);
     reopened.open(fixture_path());
-    settle(&mut reopened, |app| app.viewer.document().is_some());
-    assert_eq!(reopened.viewer.reading_position().page, expected.page);
-    assert!((reopened.viewer.reading_position().top - expected.top).abs() < 0.1);
+    settle(&mut reopened, |app| app.tab.viewer.document().is_some());
+    assert_eq!(reopened.tab.viewer.reading_position().page, expected.page);
+    assert!((reopened.tab.viewer.reading_position().top - expected.top).abs() < 0.1);
     for size in [Size::new(900.0, 700.0), Size::new(1100.0, 850.0)] {
         let _ = reopened.update(Message::Viewer(Interaction::Resized(size)));
-        assert_eq!(reopened.viewer.reading_position().page, expected.page);
+        assert_eq!(reopened.tab.viewer.reading_position().page, expected.page);
     }
 }
 
@@ -103,15 +103,15 @@ fn user_reading_record_probe_when_requested() {
         let (mut app, _) = App::boot(Options::default());
         app.remember_reading = true;
         app.reading_path = Some(path.clone());
-        app.reading_suppressed = true;
+        app.tab.reading_suppressed = true;
         app.open(file);
-        app.reading_suppressed = true;
-        settle(&mut app, |app| app.viewer.document().is_some());
-        assert_eq!(app.viewer.reading_position().page, saved.page);
-        assert!((app.viewer.reading_position().top - saved.top).abs() < 1.0);
+        app.tab.reading_suppressed = true;
+        settle(&mut app, |app| app.tab.viewer.document().is_some());
+        assert_eq!(app.tab.viewer.reading_position().page, saved.page);
+        assert!((app.tab.viewer.reading_position().top - saved.top).abs() < 1.0);
         for size in [Size::new(1100.0, 850.0), Size::new(800.0, 600.0)] {
             let _ = app.update(Message::Viewer(Interaction::Resized(size)));
-            assert_eq!(app.viewer.reading_position().page, saved.page);
+            assert_eq!(app.tab.viewer.reading_position().page, saved.page);
         }
         println!(
             "User record restored at page {}, offset {}",
@@ -142,7 +142,7 @@ fn middle_pan_takes_over_animations_tracks_the_mouse_and_clamps_each_axis() {
             sidebar: Some("hidden".into()),
             ..Options::default()
         });
-        app.viewer.set_document(Arc::new(engine::DocInfo {
+        app.tab.viewer.set_document(Arc::new(engine::DocInfo {
             id: 1,
             path: PathBuf::new(),
             title: String::new(),
@@ -155,30 +155,30 @@ fn middle_pan_takes_over_animations_tracks_the_mouse_and_clamps_each_axis() {
             ],
             outline: Vec::new(),
         }));
-        app.order.reset(30);
-        app.viewer_order.reset(30);
+        app.tab.order.reset(30);
+        app.tab.viewer_order.reset(30);
         let _ = app.update(Message::SetReadingLayout(double));
-        app.viewer.zoom_to(3.0, None);
-        app.viewer.scroll_by(500.0, 500.0);
-        app.viewer.animate_to_page(20);
+        app.tab.viewer.zoom_to(3.0, None);
+        app.tab.viewer.scroll_by(500.0, 500.0);
+        app.tab.viewer.animate_to_page(20);
         let _ = app.update(Message::Viewer(Interaction::Panned { dx: 0.0, dy: 0.0 }));
-        assert!(!app.viewer.scrolling());
+        assert!(!app.tab.viewer.scrolling());
         assert!(app.view_transition.is_none());
-        let before = app.viewer.page_rect(0);
+        let before = app.tab.viewer.page_rect(0);
         let _ = app.update(Message::Viewer(Interaction::Panned {
             dx: -100.0,
             dy: -80.0,
         }));
-        let after = app.viewer.page_rect(0);
+        let after = app.tab.viewer.page_rect(0);
         assert!((after.x - before.x - 100.0).abs() < 1.0);
         assert!((after.y - before.y - 80.0).abs() < 1.0);
-        app.viewer.set_fit(Fit::Width);
-        let before = app.viewer.page_rect(0);
+        app.tab.viewer.set_fit(Fit::Width);
+        let before = app.tab.viewer.page_rect(0);
         let _ = app.update(Message::Viewer(Interaction::Panned {
             dx: 100000.0,
             dy: -100000.0,
         }));
-        let at_top = app.viewer.page_rect(0);
+        let at_top = app.tab.viewer.page_rect(0);
         assert_eq!(at_top.x, before.x, "a fitting horizontal axis stays still");
         assert!(at_top.y >= 0.0, "panning stops at the top boundary");
     }
@@ -191,7 +191,7 @@ fn thumbnail_click_scrolls_in_reading_but_keeps_magic_move_from_organizer() {
             sidebar: Some("hidden".into()),
             ..Options::default()
         });
-        app.viewer.set_document(Arc::new(engine::DocInfo {
+        app.tab.viewer.set_document(Arc::new(engine::DocInfo {
             id: 1,
             path: PathBuf::new(),
             title: String::new(),
@@ -204,33 +204,33 @@ fn thumbnail_click_scrolls_in_reading_but_keeps_magic_move_from_organizer() {
             ],
             outline: Vec::new(),
         }));
-        app.order.reset(20);
-        app.viewer_order.reset(20);
-        app.organizer.set_document(20);
+        app.tab.order.reset(20);
+        app.tab.viewer_order.reset(20);
+        app.tab.organizer.set_document(20);
         let _ = app.update(Message::SetReadingLayout(double));
-        app.viewer.go_to_page(0);
+        app.tab.viewer.go_to_page(0);
         let _ = app.update(Message::SidebarPageClicked { source: 12 });
-        assert_eq!(app.view_mode, ViewMode::Reader);
-        assert_eq!(app.viewer.is_double_page(), double);
+        assert_eq!(app.tab.view_mode, ViewMode::Reader);
+        assert_eq!(app.tab.viewer.is_double_page(), double);
         assert_eq!(
-            app.viewer.current_page(),
+            app.tab.viewer.current_page(),
             0,
             "the initial frame stays in place"
         );
-        assert!(app.viewer.scrolling());
+        assert!(app.tab.viewer.scrolling());
         assert!(app.view_transition.is_none());
         let _ = app.update(Message::Animate(
             Instant::now() + Duration::from_millis(500),
         ));
-        assert_eq!(app.viewer.current_page(), 12);
-        assert!(!app.viewer.scrolling());
+        assert_eq!(app.tab.viewer.current_page(), 12);
+        assert!(!app.tab.viewer.scrolling());
         let _ = app.update(Message::SetView(ViewMode::Organizer));
         let _ = app.update(Message::ToggleSidebar);
         let _ = app.update(Message::SidebarPageClicked { source: 3 });
-        assert_eq!(app.view_mode, ViewMode::Reader);
-        assert_eq!(app.viewer.is_double_page(), double);
-        assert_eq!(app.viewer.current_page(), 3);
-        assert!(!app.viewer.scrolling());
+        assert_eq!(app.tab.view_mode, ViewMode::Reader);
+        assert_eq!(app.tab.viewer.is_double_page(), double);
+        assert_eq!(app.tab.viewer.current_page(), 3);
+        assert!(!app.tab.viewer.scrolling());
         assert!(app.view_transition.is_some());
     }
 }
@@ -242,7 +242,7 @@ fn navigation_resolves_sources_against_loaded_order_and_preserves_slot_top() {
         window_size: Some(Size::new(1200.0, 800.0)),
         ..Options::default()
     });
-    app.viewer.set_document(Arc::new(engine::DocInfo {
+    app.tab.viewer.set_document(Arc::new(engine::DocInfo {
         id: 1,
         path: PathBuf::new(),
         title: String::new(),
@@ -255,13 +255,13 @@ fn navigation_resolves_sources_against_loaded_order_and_preserves_slot_top() {
         ],
         outline: Vec::new(),
     }));
-    app.order.reset(20);
-    app.edits.reset(20);
-    app.viewer_order.reset(20);
-    app.order.move_source(3, 0);
-    app.viewer_order.move_source(12, 0);
-    app.viewer.set_viewport(Size::new(1200.0, 800.0));
-    app.viewer.go_to_page(0);
+    app.tab.order.reset(20);
+    app.tab.edits.reset(20);
+    app.tab.viewer_order.reset(20);
+    app.tab.order.move_source(3, 0);
+    app.tab.viewer_order.move_source(12, 0);
+    app.tab.viewer.set_viewport(Size::new(1200.0, 800.0));
+    app.tab.viewer.go_to_page(0);
     assert_eq!(app.current_page(), 0);
     assert_eq!(app.current_source(), 12);
 
@@ -271,13 +271,13 @@ fn navigation_resolves_sources_against_loaded_order_and_preserves_slot_top() {
         record: false,
     });
     assert_eq!(app.current_page(), 0);
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
     let _ = app.update(Message::Animate(
         Instant::now() + Duration::from_millis(500),
     ));
     assert_eq!(app.current_page(), 4);
     assert_eq!(app.current_source(), 3);
-    assert!(!app.viewer.scrolling());
+    assert!(!app.tab.viewer.scrolling());
 
     app.navigate(navigation::Request {
         destination: navigation::Destination::LoadedSlot {
@@ -288,7 +288,7 @@ fn navigation_resolves_sources_against_loaded_order_and_preserves_slot_top() {
         record: false,
     });
     assert_eq!(app.current_page(), 4);
-    assert!((app.viewer.reading_position().top - 180.0).abs() < 0.01);
+    assert!((app.tab.viewer.reading_position().top - 180.0).abs() < 0.01);
 
     app.navigate(navigation::Request {
         destination: navigation::Destination::Source(99),
@@ -306,7 +306,7 @@ fn passive_scroll_observation_refreshes_page_input_without_starting_navigation()
         window_size: Some(Size::new(1200.0, 800.0)),
         ..Options::default()
     });
-    app.viewer.set_document(Arc::new(engine::DocInfo {
+    app.tab.viewer.set_document(Arc::new(engine::DocInfo {
         id: 1,
         path: PathBuf::new(),
         title: String::new(),
@@ -319,21 +319,21 @@ fn passive_scroll_observation_refreshes_page_input_without_starting_navigation()
         ],
         outline: Vec::new(),
     }));
-    app.order.reset(20);
-    app.edits.reset(20);
-    app.viewer_order.reset(20);
-    app.viewer.set_viewport(Size::new(1200.0, 800.0));
-    app.viewer.go_to_page(0);
+    app.tab.order.reset(20);
+    app.tab.edits.reset(20);
+    app.tab.viewer_order.reset(20);
+    app.tab.viewer.set_viewport(Size::new(1200.0, 800.0));
+    app.tab.viewer.go_to_page(0);
     app.refresh_page_input();
 
     let _ = app.update(Message::Viewer(Interaction::ScrolledTo { fraction: 0.5 }));
 
     assert!(app.current_page() > 0);
-    assert_eq!(app.page_input, (app.current_page() + 1).to_string());
-    assert!(!app.viewer.scrolling());
-    let expected = reader_wanted(&mut app.viewer, &[]);
+    assert_eq!(app.tab.page_input, (app.current_page() + 1).to_string());
+    assert!(!app.tab.viewer.scrolling());
+    let expected = reader_wanted(&mut app.tab.viewer, &[]);
     assert_eq!(
-        app.last_wanted.as_ref().map(|(_, wanted)| wanted),
+        app.tab.last_wanted.as_ref().map(|(_, wanted)| wanted),
         Some(&expected)
     );
 }
@@ -346,18 +346,18 @@ fn animate_drains_pending_engine_events_before_sync() {
         ..Options::default()
     });
     settle(&mut app, |app| {
-        app.document().is_some() && app.viewer.is_complete()
+        app.document().is_some() && app.tab.viewer.is_complete()
     });
 
     let _ = app.update(Message::SetReadingLayout(true));
     let _ = app.update(Message::GoTo(2));
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
 
-    let before_received = app.viewer.wanted(0..0).received;
+    let before_received = app.tab.viewer.wanted(0..0).received;
 
     // Wait until the worker emits at least one tile and flags `pending`.
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !app.pending.load(Ordering::Acquire) {
+    while !app.tab.pending.load(Ordering::Acquire) {
         assert!(
             Instant::now() < deadline,
             "engine should emit events after jumping"
@@ -368,8 +368,8 @@ fn animate_drains_pending_engine_events_before_sync() {
     let _ = app.update(Message::Animate(
         Instant::now() + Duration::from_millis(500),
     ));
-    assert!(!app.viewer.scrolling());
-    let after_received = app.viewer.wanted(0..0).received;
+    assert!(!app.tab.viewer.scrolling());
+    let after_received = app.tab.viewer.wanted(0..0).received;
     assert!(
         after_received > before_received,
         "Animate must drain pending engine tiles before sync ({after_received} <= {before_received})"
@@ -390,13 +390,13 @@ fn immersive_toggle_restores_sidebar_and_toasts_in_both_views() {
         assert!(!app.immersive);
         assert!(app.toast.as_ref().unwrap().text.contains("已退出沉浸模式"));
         assert_eq!(app.sidebar.open, sidebar);
-        assert_eq!(app.view_mode, mode);
+        assert_eq!(app.tab.view_mode, mode);
     }
     let _ = app.update(Message::SetReadingLayout(true));
-    assert_eq!(app.view_mode, ViewMode::Reader);
-    assert!(app.viewer.is_double_page());
+    assert_eq!(app.tab.view_mode, ViewMode::Reader);
+    assert!(app.tab.viewer.is_double_page());
     let _ = app.update(Message::SetReadingLayout(false));
-    assert!(!app.viewer.is_double_page());
+    assert!(!app.tab.viewer.is_double_page());
 }
 
 #[test]
@@ -407,7 +407,7 @@ fn presentation_starts_from_first_or_current_and_restores_reading_state() {
             window_size: Some(Size::new(1200.0, 800.0)),
             ..Options::default()
         });
-        app.viewer.set_document(Arc::new(engine::DocInfo {
+        app.tab.viewer.set_document(Arc::new(engine::DocInfo {
             id: 1,
             path: PathBuf::new(),
             title: String::new(),
@@ -420,13 +420,13 @@ fn presentation_starts_from_first_or_current_and_restores_reading_state() {
             ],
             outline: Vec::new(),
         }));
-        app.order.reset(20);
-        app.viewer_order.reset(20);
-        app.viewer.set_viewport(Size::new(1200.0, 800.0));
-        app.viewer.set_double_page(true);
-        app.viewer.zoom_to(1.4, None);
-        app.viewer.go_to_page(7);
-        let before = app.viewer.reading_position();
+        app.tab.order.reset(20);
+        app.tab.viewer_order.reset(20);
+        app.tab.viewer.set_viewport(Size::new(1200.0, 800.0));
+        app.tab.viewer.set_double_page(true);
+        app.tab.viewer.zoom_to(1.4, None);
+        app.tab.viewer.go_to_page(7);
+        let before = app.tab.viewer.reading_position();
         let _ = app.update(Message::ToggleImmersive);
         assert!(app.immersive);
         let modifiers = if from_current {
@@ -439,11 +439,11 @@ fn presentation_starts_from_first_or_current_and_restores_reading_state() {
 
         assert!(app.presenting());
         assert!(app.immersive);
-        assert_eq!(app.view_mode, ViewMode::Reader);
-        assert!(app.viewer.is_presenting());
-        assert!(!app.viewer.is_double_page());
-        assert_eq!(app.viewer.fit(), Fit::Page);
-        assert_eq!(app.viewer.current_page(), expected);
+        assert_eq!(app.tab.view_mode, ViewMode::Reader);
+        assert!(app.tab.viewer.is_presenting());
+        assert!(!app.tab.viewer.is_double_page());
+        assert_eq!(app.tab.viewer.fit(), Fit::Page);
+        assert_eq!(app.tab.viewer.current_page(), expected);
         assert!(!app.presentation.as_ref().unwrap().cursor_visible);
         assert!(app.presentation.as_ref().unwrap().mouse_since.is_some());
 
@@ -470,37 +470,37 @@ fn presentation_starts_from_first_or_current_and_restores_reading_state() {
             Key::Named(Named::ArrowRight),
             keyboard::Modifiers::default(),
         );
-        assert_eq!(app.viewer.current_page(), expected + 1);
+        assert_eq!(app.tab.viewer.current_page(), expected + 1);
 
         let _ = app.update(Message::Viewer(Interaction::PresentationStep(1)));
-        assert_eq!(app.viewer.current_page(), expected + 2);
+        assert_eq!(app.tab.viewer.current_page(), expected + 2);
 
         let _ = app.key_pressed(Key::Named(Named::End), keyboard::Modifiers::default());
-        assert_eq!(app.viewer.current_page(), 19);
+        assert_eq!(app.tab.viewer.current_page(), 19);
 
         let sidebar = app.sidebar.open;
         app.more_open = true;
         for key in ["o", "p", "e", "b", "f", "r"] {
             let _ = app.key_pressed(Key::Character(key.into()), keyboard::Modifiers::COMMAND);
         }
-        assert_eq!(app.viewer.current_page(), 19);
+        assert_eq!(app.tab.viewer.current_page(), 19);
         assert!(app.more_open);
         assert_eq!(app.sidebar.open, sidebar);
         assert!(app.dialog.is_none());
-        assert!(!app.find.open);
-        assert!(!app.edits.dirty());
+        assert!(!app.tab.find.open);
+        assert!(!app.tab.edits.dirty());
         assert!(!app.document_busy());
 
         let _ = app.update(Message::Escape);
 
         assert!(!app.presenting());
-        assert!(!app.viewer.is_presenting());
-        assert_eq!(app.view_mode, ViewMode::Reader);
-        assert!(app.viewer.is_double_page());
-        assert_eq!(app.viewer.fit(), Fit::Manual);
+        assert!(!app.tab.viewer.is_presenting());
+        assert_eq!(app.tab.view_mode, ViewMode::Reader);
+        assert!(app.tab.viewer.is_double_page());
+        assert_eq!(app.tab.viewer.fit(), Fit::Manual);
         assert!(app.immersive);
-        let after = app.viewer.reading_position();
-        assert_eq!(app.viewer.current_page(), 19);
+        let after = app.tab.viewer.reading_position();
+        assert_eq!(app.tab.viewer.current_page(), 19);
         assert_eq!(after.zoom, before.zoom);
         assert_eq!(after.fit, before.fit);
         assert_eq!(after.double, before.double);
@@ -513,7 +513,7 @@ fn shift_f5_uses_the_focused_organizer_page_and_escape_restores_organizer() {
         sidebar: Some("hidden".into()),
         ..Options::default()
     });
-    app.viewer.set_document(Arc::new(engine::DocInfo {
+    app.tab.viewer.set_document(Arc::new(engine::DocInfo {
         id: 1,
         path: PathBuf::new(),
         title: String::new(),
@@ -526,17 +526,18 @@ fn shift_f5_uses_the_focused_organizer_page_and_escape_restores_organizer() {
         ],
         outline: Vec::new(),
     }));
-    app.order.reset(12);
-    app.viewer_order.reset(12);
-    app.organizer.set_document(12);
-    app.view_mode = ViewMode::Organizer;
-    app.organizer
-        .select(5, keyboard::Modifiers::default(), &app.order);
+    app.tab.order.reset(12);
+    app.tab.viewer_order.reset(12);
+    app.tab.organizer.set_document(12);
+    app.tab.view_mode = ViewMode::Organizer;
+    app.tab
+        .organizer
+        .select(5, keyboard::Modifiers::default(), &app.tab.order);
 
     let _ = app.key_pressed(Key::Named(Named::F5), keyboard::Modifiers::SHIFT);
 
-    assert_eq!(app.view_mode, ViewMode::Reader);
-    assert_eq!(app.viewer.current_page(), 5);
+    assert_eq!(app.tab.view_mode, ViewMode::Reader);
+    assert_eq!(app.tab.viewer.current_page(), 5);
     let _ = app.key_pressed(
         Key::Named(Named::ArrowRight),
         keyboard::Modifiers::default(),
@@ -545,11 +546,11 @@ fn shift_f5_uses_the_focused_organizer_page_and_escape_restores_organizer() {
         Key::Named(Named::ArrowRight),
         keyboard::Modifiers::default(),
     );
-    assert_eq!(app.viewer.current_page(), 7);
+    assert_eq!(app.tab.viewer.current_page(), 7);
     let _ = app.update(Message::Escape);
-    assert_eq!(app.view_mode, ViewMode::Organizer);
-    assert_eq!(app.viewer.current_page(), 7);
-    assert_eq!(app.organizer.focused(), Some(7));
+    assert_eq!(app.tab.view_mode, ViewMode::Organizer);
+    assert_eq!(app.tab.viewer.current_page(), 7);
+    assert_eq!(app.tab.organizer.focused(), Some(7));
 }
 
 #[test]
@@ -560,7 +561,7 @@ fn shift_f5_after_reorder_uses_only_the_focused_source_in_a_multi_selection() {
         ..Options::default()
     });
     settle(&mut app, |app| {
-        app.document().is_some() && app.viewer.is_complete()
+        app.document().is_some() && app.tab.viewer.is_complete()
     });
     let _ = app.update(Message::SetView(ViewMode::Organizer));
     let opened = app.document().unwrap().id;
@@ -574,8 +575,8 @@ fn shift_f5_after_reorder_uses_only_the_focused_source_in_a_multi_selection() {
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != opened)
     });
-    assert_eq!(app.order.as_sources(), &[1, 2, 0]);
-    assert_eq!(app.viewer_order.as_sources(), &[1, 2, 0]);
+    assert_eq!(app.tab.order.as_sources(), &[1, 2, 0]);
+    assert_eq!(app.tab.viewer_order.as_sources(), &[1, 2, 0]);
 
     let _ = app.update(Message::SetView(ViewMode::Organizer));
     let _ = app.update(Message::OrganizerClicked {
@@ -588,26 +589,26 @@ fn shift_f5_after_reorder_uses_only_the_focused_source_in_a_multi_selection() {
         modifiers: keyboard::Modifiers::COMMAND,
         double_click: false,
     });
-    assert_eq!(app.organizer.selected.len(), 2);
-    assert_eq!(app.organizer.focused(), Some(0));
-    let selected = app.organizer.selected.clone();
+    assert_eq!(app.tab.organizer.selected.len(), 2);
+    assert_eq!(app.tab.organizer.focused(), Some(0));
+    let selected = app.tab.organizer.selected.clone();
 
     let _ = app.key_pressed(Key::Named(Named::F5), keyboard::Modifiers::SHIFT);
 
-    assert_eq!(app.viewer.current_page(), 2);
+    assert_eq!(app.tab.viewer.current_page(), 2);
     assert_eq!(app.viewer_source(2), 0);
-    assert_eq!(app.organizer.selected, selected);
+    assert_eq!(app.tab.organizer.selected, selected);
     let _ = app.key_pressed(Key::Named(Named::Home), keyboard::Modifiers::default());
-    assert_eq!(app.viewer.current_page(), 0);
+    assert_eq!(app.tab.viewer.current_page(), 0);
     let _ = app.key_pressed(Key::Named(Named::End), keyboard::Modifiers::default());
-    assert_eq!(app.viewer.current_page(), 2);
+    assert_eq!(app.tab.viewer.current_page(), 2);
 
     let _ = app.update(Message::Escape);
 
-    assert_eq!(app.view_mode, ViewMode::Organizer);
-    assert_eq!(app.viewer.current_page(), 2);
-    assert_eq!(app.organizer.focused(), Some(0));
-    assert_eq!(app.organizer.selected, [0].into());
+    assert_eq!(app.tab.view_mode, ViewMode::Organizer);
+    assert_eq!(app.tab.viewer.current_page(), 2);
+    assert_eq!(app.tab.organizer.focused(), Some(0));
+    assert_eq!(app.tab.organizer.selected, [0].into());
 }
 
 #[test]
@@ -617,7 +618,7 @@ fn presentation_ignores_tab_and_queued_layout_changes_then_restores_reading() {
             sidebar: Some("hidden".into()),
             ..Options::default()
         });
-        app.viewer.set_document(Arc::new(engine::DocInfo {
+        app.tab.viewer.set_document(Arc::new(engine::DocInfo {
             id: 1,
             path: PathBuf::new(),
             title: String::new(),
@@ -630,19 +631,19 @@ fn presentation_ignores_tab_and_queued_layout_changes_then_restores_reading() {
             ],
             outline: Vec::new(),
         }));
-        app.order.reset(3);
-        app.viewer_order.reset(3);
-        app.viewer.set_double_page(true);
-        app.viewer.zoom_to(1.75, None);
-        app.viewer.go_to_page(1);
+        app.tab.order.reset(3);
+        app.tab.viewer_order.reset(3);
+        app.tab.viewer.set_double_page(true);
+        app.tab.viewer.zoom_to(1.75, None);
+        app.tab.viewer.go_to_page(1);
         app.immersive = immersive;
 
         let _ = app.key_pressed(Key::Named(Named::F5), keyboard::Modifiers::default());
         assert!(app.presenting());
         assert!(app.immersive);
-        assert!(app.viewer.is_presenting());
-        assert!(!app.viewer.is_double_page());
-        let page = app.viewer.current_page();
+        assert!(app.tab.viewer.is_presenting());
+        assert!(!app.tab.viewer.is_double_page());
+        let page = app.tab.viewer.current_page();
 
         for status in [iced::event::Status::Ignored, iced::event::Status::Captured] {
             for _ in 0..2 {
@@ -661,14 +662,14 @@ fn presentation_ignores_tab_and_queued_layout_changes_then_restores_reading() {
         let _ = app.update(Message::SetView(ViewMode::Organizer));
 
         assert!(app.presentation.is_some());
-        assert!(app.viewer.is_presenting());
+        assert!(app.tab.viewer.is_presenting());
         assert!(app.immersive);
-        assert_eq!(app.view_mode, ViewMode::Reader);
-        assert!(!app.viewer.is_double_page());
-        assert_eq!(app.viewer.current_page(), page);
+        assert_eq!(app.tab.view_mode, ViewMode::Reader);
+        assert!(!app.tab.viewer.is_double_page());
+        assert_eq!(app.tab.viewer.current_page(), page);
 
         let _ = app.update(Message::Viewer(Interaction::PresentationStep(1)));
-        let end_page = app.viewer.current_page();
+        let end_page = app.tab.viewer.current_page();
         assert_ne!(end_page, page);
         let message = escape(
             iced_test::simulator::press_key(Key::Named(Named::Escape), None),
@@ -679,12 +680,12 @@ fn presentation_ignores_tab_and_queued_layout_changes_then_restores_reading() {
         let _ = app.update(message);
 
         assert!(!app.presenting());
-        assert!(!app.viewer.is_presenting());
-        assert_eq!(app.view_mode, ViewMode::Reader);
+        assert!(!app.tab.viewer.is_presenting());
+        assert_eq!(app.tab.view_mode, ViewMode::Reader);
         assert_eq!(app.immersive, immersive);
-        assert!(app.viewer.is_double_page());
-        assert_eq!(app.viewer.zoom(), 1.75);
-        assert_eq!(app.viewer.current_page(), end_page);
+        assert!(app.tab.viewer.is_double_page());
+        assert_eq!(app.tab.viewer.zoom(), 1.75);
+        assert_eq!(app.tab.viewer.current_page(), end_page);
     }
 }
 
@@ -696,9 +697,9 @@ fn dialog_and_find_field_key_boundaries_preserve_baseline_dispatch() {
     });
     settle(&mut app, |app| app.document().is_some());
     app.show_dialog(dialog::Kind::Compress);
-    let serial = app.dialog_serial;
+    let serial = app.jobs.dialog_serial;
     let _ = app.key_pressed(Key::Named(Named::Tab), keyboard::Modifiers::default());
-    assert_eq!(app.dialog_serial, serial);
+    assert_eq!(app.jobs.dialog_serial, serial);
     assert!(!app.immersive);
     let tab = escape(
         iced_test::simulator::press_key(Key::Named(Named::Tab), None),
@@ -707,7 +708,7 @@ fn dialog_and_find_field_key_boundaries_preserve_baseline_dispatch() {
     )
     .unwrap();
     let _ = app.update(tab);
-    assert_eq!(app.dialog_serial, serial);
+    assert_eq!(app.jobs.dialog_serial, serial);
     assert!(!app.immersive);
     assert!(app.dialog.is_some());
 
@@ -716,21 +717,21 @@ fn dialog_and_find_field_key_boundaries_preserve_baseline_dispatch() {
     for key in ["o", "p", "e", "b", "f", "r"] {
         let _ = app.key_pressed(Key::Character(key.into()), keyboard::Modifiers::COMMAND);
     }
-    assert_eq!(app.dialog_serial, serial);
+    assert_eq!(app.jobs.dialog_serial, serial);
     assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Compress);
     assert_eq!(app.sidebar.open, sidebar);
     assert!(app.more_open);
-    assert!(!app.find.open);
-    assert!(!app.edits.dirty());
+    assert!(!app.tab.find.open);
+    assert!(!app.tab.edits.dirty());
 
     let _ = app.key_pressed(Key::Named(Named::Escape), keyboard::Modifiers::default());
-    assert_eq!(app.dialog_serial, serial + 1);
+    assert_eq!(app.jobs.dialog_serial, serial + 1);
     let end = app.dialog_motion.started + Duration::from_millis(200);
     let _ = app.handle(Message::Animate(end));
     assert!(app.dialog.is_none());
 
     let _ = app.update(Message::Find);
-    assert!(app.find.open);
+    assert!(app.tab.find.open);
     let _ = app.key_pressed(Key::Named(Named::Tab), keyboard::Modifiers::default());
     assert!(!app.immersive);
     let tab = escape(
@@ -741,7 +742,7 @@ fn dialog_and_find_field_key_boundaries_preserve_baseline_dispatch() {
     .unwrap();
     let _ = app.update(tab);
     assert!(app.immersive);
-    assert!(app.find.open);
+    assert!(app.tab.find.open);
 
     let escape_message = escape(
         iced_test::simulator::press_key(Key::Named(Named::Escape), None),
@@ -750,7 +751,7 @@ fn dialog_and_find_field_key_boundaries_preserve_baseline_dispatch() {
     )
     .unwrap();
     let _ = app.update(escape_message);
-    assert!(!app.find.open);
+    assert!(!app.tab.find.open);
 }
 
 #[test]
@@ -765,7 +766,7 @@ fn baseline_dialog_escape_has_one_or_two_consumers_by_capture_status() {
         });
         settle(&mut app, |app| app.document().is_some());
         app.show_dialog(dialog::Kind::Compress);
-        let serial = app.dialog_serial;
+        let serial = app.jobs.dialog_serial;
 
         if matches!(status, iced::event::Status::Ignored) {
             let _ = app.key_pressed(Key::Named(Named::Escape), keyboard::Modifiers::default());
@@ -777,7 +778,7 @@ fn baseline_dialog_escape_has_one_or_two_consumers_by_capture_status() {
         )
         .unwrap();
         let _ = app.update(message);
-        assert_eq!(app.dialog_serial, serial + closes);
+        assert_eq!(app.jobs.dialog_serial, serial + closes);
 
         let end = app.dialog_motion.started + Duration::from_millis(200);
         let _ = app.handle(Message::Animate(end));
@@ -792,7 +793,7 @@ fn presentation_does_not_render_a_pending_toast() {
         window_size: Some(Size::new(1200.0, 800.0)),
         ..Options::default()
     });
-    app.viewer.set_document(Arc::new(engine::DocInfo {
+    app.tab.viewer.set_document(Arc::new(engine::DocInfo {
         id: 1,
         path: PathBuf::new(),
         title: String::new(),
@@ -802,8 +803,8 @@ fn presentation_does_not_render_a_pending_toast() {
         }],
         outline: Vec::new(),
     }));
-    app.order.reset(1);
-    app.viewer_order.reset(1);
+    app.tab.order.reset(1);
+    app.tab.viewer_order.reset(1);
     let _ = app.key_pressed(Key::Named(Named::F5), keyboard::Modifiers::default());
     let hash =
         std::env::temp_dir().join(format!("folio-presentation-toast-{}", std::process::id()));
@@ -879,15 +880,15 @@ fn v038_transition_snapshots_when_requested() {
         app.change_view(mode(from), (from != 2).then_some(from == 1));
         app.view_transition = None;
         app.motion.view = Tween::new(1.0);
-        app.viewer.go_to_start();
+        app.tab.viewer.go_to_start();
         app.sync();
         settle(&mut app, |app| {
-            app.view_mode == ViewMode::Organizer || app.viewer.is_complete()
+            app.tab.view_mode == ViewMode::Organizer || app.tab.viewer.is_complete()
         });
         app.change_view(mode(to), (to != 2).then_some(to == 1));
         app.sync();
         settle(&mut app, |app| {
-            app.view_mode == ViewMode::Organizer || app.viewer.is_complete()
+            app.tab.view_mode == ViewMode::Organizer || app.tab.viewer.is_complete()
         });
         let start = app.view_transition.as_ref().unwrap().progress.started;
         for elapsed in [0, 115, 230, 345, 500] {
@@ -932,7 +933,7 @@ fn v037_visual_snapshots_when_requested() {
         ("organizer", ViewMode::Organizer, true, false),
     ] {
         app.set_view(mode);
-        app.viewer.set_double_page(double);
+        app.tab.viewer.set_double_page(double);
         app.immersive = false;
         app.toast = None;
         if immersive {
@@ -940,22 +941,23 @@ fn v037_visual_snapshots_when_requested() {
         }
         app.motion.view = Tween::new(1.0);
         app.view_transition = None;
-        app.viewer.set_viewport(if immersive {
+        app.tab.viewer.set_viewport(if immersive {
             Size::new(1360.0, 870.0)
         } else {
             ui::page_view_size(Size::new(1360.0, 870.0), 0.0, None)
         });
-        app.organizer.set_size(
+        app.tab.organizer.set_size(
             Size::new(1360.0, 768.0),
-            app.viewer.page_count(),
-            &app.order,
+            app.tab.viewer.page_count(),
+            &app.tab.order,
         );
         app.sync();
         settle(&mut app, |app| {
             if mode == ViewMode::Reader {
-                app.viewer.is_complete()
+                app.tab.viewer.is_complete()
             } else {
-                (0..app.viewer.page_count()).all(|page| app.viewer.thumbnail(page).is_some())
+                (0..app.tab.viewer.page_count())
+                    .all(|page| app.tab.viewer.thumbnail(page).is_some())
             }
         });
         let mut simulator = iced_test::Simulator::with_size(
@@ -1028,21 +1030,21 @@ fn switching_documents_offers_cancel_or_save_before_continuing() {
     settle(&mut app, |app| app.document().is_some());
     let _ = app.update(Message::Rotate(1));
     settle(&mut app, |app| !app.document_busy());
-    assert!(app.edits.dirty());
+    assert!(app.tab.edits.dirty());
 
     // Closing a dirty document offers Cancel or Save before closing.
     let _ = app.update(Message::CloseDocument);
     assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Leave);
     assert_eq!(app.document().unwrap().path, path);
     let _ = app.update(Message::DialogClose);
-    assert!(app.leave_action.is_none());
-    assert!(app.edits.dirty());
+    assert!(app.jobs.leave_action.is_none());
+    assert!(app.tab.edits.dirty());
     let _ = app.update(Message::CloseDocument);
     let _ = app.update(Message::LeaveChoice(LeaveChoice::Save));
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_none()
     });
-    assert!(!app.edits.dirty());
+    assert!(!app.tab.edits.dirty());
     let saved = crate::engine::tests::open_path(path.clone());
     assert_eq!(
         saved.doc.pages[0],
@@ -1087,26 +1089,26 @@ fn external_image_drop_previews_then_inserts_and_undoes_as_one_edit() {
         })
     );
     assert_eq!(app.document().unwrap().id, id);
-    assert!(!app.edits.can_undo());
+    assert!(!app.tab.edits.can_undo());
     assert_thumbnail_source(&app, 0, 0);
     let _ = app.update(Message::DropAt {
         path: image_path.clone(),
         point: Some(point),
     });
     settle(&mut app, |app| !app.document_busy());
-    assert_eq!(app.viewer.page_count(), 4);
-    assert_eq!(app.order.as_sources(), &[3, 0, 1, 2]);
-    assert!(app.edits.dirty());
+    assert_eq!(app.tab.viewer.page_count(), 4);
+    assert_eq!(app.tab.order.as_sources(), &[3, 0, 1, 2]);
+    assert!(app.tab.edits.dirty());
     assert_thumbnail_source(&app, 1, 0);
     let _ = app.update(Message::Undo);
     settle(&mut app, |app| !app.document_busy());
-    assert_eq!(app.order.as_sources(), &[0, 1, 2]);
-    assert!(!app.edits.dirty());
-    assert!(!app.edits.can_undo());
+    assert_eq!(app.tab.order.as_sources(), &[0, 1, 2]);
+    assert!(!app.tab.edits.dirty());
+    assert!(!app.tab.edits.can_undo());
     let _ = app.update(Message::Redo);
     settle(&mut app, |app| !app.document_busy());
-    assert_eq!(app.viewer.page_count(), 4);
-    assert!(app.edits.dirty());
+    assert_eq!(app.tab.viewer.page_count(), 4);
+    assert!(app.tab.edits.dirty());
     std::fs::remove_file(image_path).unwrap();
 }
 
@@ -1114,20 +1116,20 @@ fn external_image_drop_previews_then_inserts_and_undoes_as_one_edit() {
 fn single_page_fit_width_button_resets_zoom_and_pan() {
     for (width, height) in [(400.0, 900.0), (1200.0, 400.0)] {
         let (mut app, _) = App::boot(Options::default());
-        app.viewer.set_viewport(Size::new(800.0, 600.0));
-        app.viewer.set_document(Arc::new(DocInfo {
+        app.tab.viewer.set_viewport(Size::new(800.0, 600.0));
+        app.tab.viewer.set_document(Arc::new(DocInfo {
             id: 1,
             path: PathBuf::new(),
             title: String::new(),
             pages: vec![engine::PageSize { width, height }],
             outline: Vec::new(),
         }));
-        app.viewer.zoom_by(3.0, Some(Point::new(270.0, 200.0)));
+        app.tab.viewer.zoom_by(3.0, Some(Point::new(270.0, 200.0)));
         for _ in 0..2 {
-            app.viewer.scroll_by(10000.0, 10000.0);
+            app.tab.viewer.scroll_by(10000.0, 10000.0);
             let _ = app.handle(Message::Fit(Fit::Width));
-            let rect = app.viewer.page_rect(0);
-            assert_eq!(app.viewer.fit(), Fit::Width);
+            let rect = app.tab.viewer.page_rect(0);
+            assert_eq!(app.tab.viewer.fit(), Fit::Width);
             assert!((rect.center_x() - 400.0).abs() < 1.1);
             assert!(rect.width > 700.0 && rect.width <= 800.0);
             if height > width {
@@ -1160,12 +1162,12 @@ fn image_open_drop_undo_and_save_preserve_original() {
         point: Some(Point::new(800., 400.)),
     });
     settle(&mut app, |a| a.document().is_some_and(|d| d.path == source));
-    assert_eq!(app.viewer.page_count(), 1);
-    assert!(!app.viewer.is_double_page() && !app.sidebar.open);
-    assert_eq!(app.viewer.fit(), Fit::Page);
+    assert_eq!(app.tab.viewer.page_count(), 1);
+    assert!(!app.tab.viewer.is_double_page() && !app.sidebar.open);
+    assert_eq!(app.tab.viewer.fit(), Fit::Page);
     app.toast = None;
     let _ = app.update(Message::Save);
-    assert!(app.toast.is_none() && app.pending_job.is_none());
+    assert!(app.toast.is_none() && app.jobs.pending_job.is_none());
     let _ = app.update(Message::ToggleSidebar);
     let bounds = Rectangle::new(Point::new(20.0, 158.0), Size::new(222.0, 500.0));
     let _ = app.update(Message::SidebarPagesFrame {
@@ -1178,29 +1180,29 @@ fn image_open_drop_undo_and_save_preserve_original() {
         point: Some(Point::new(100., 160.)),
     });
     settle(&mut app, |a| !a.document_busy());
-    assert_eq!(app.viewer.page_count(), 4);
+    assert_eq!(app.tab.viewer.page_count(), 4);
     let _ = app.update(Message::Undo);
     settle(&mut app, |a| !a.document_busy());
-    assert!(!app.edits.dirty());
+    assert!(!app.tab.edits.dirty());
     let _ = app.update(Message::Redo);
     settle(&mut app, |a| !a.document_busy());
-    assert!(app.edits.dirty());
+    assert!(app.tab.edits.dirty());
     let id = app.document().unwrap().id;
     let broken = root.join("broken.jpg");
     std::fs::write(&broken, b"invalid").unwrap();
     app.open(broken);
-    settle(&mut app, |a| a.opening.is_none());
+    settle(&mut app, |a| a.tab.opening.is_none());
     assert_eq!(app.document().unwrap().id, id);
-    assert!(app.edits.dirty());
+    assert!(app.tab.edits.dirty());
     let _ = app.update(Message::Save);
-    let serial = app.dialog_serial;
+    let serial = app.jobs.dialog_serial;
     let _ = app.update(Message::SaveTo {
         doc: id,
         serial,
         path: Some(source.clone()),
     });
     settle(&mut app, |a| !a.document_busy());
-    assert!(app.edits.dirty());
+    assert!(app.tab.edits.dirty());
     assert_eq!(std::fs::read(&source).unwrap(), original);
     let pdf = root.join("combined.pdf");
     let _ = app.update(Message::SaveTo {
@@ -1210,12 +1212,12 @@ fn image_open_drop_undo_and_save_preserve_original() {
     });
     settle(&mut app, |a| !a.document_busy());
     assert_eq!(app.document().unwrap().path, pdf);
-    assert!(!app.edits.dirty());
+    assert!(!app.tab.edits.dirty());
     app.open(pdf.clone());
-    settle(&mut app, |a| a.opening.is_none());
-    assert_eq!(app.viewer.page_count(), 4);
+    settle(&mut app, |a| a.tab.opening.is_none());
+    assert_eq!(app.tab.viewer.page_count(), 4);
     assert_eq!(app.sidebar.open, sidebar);
-    assert!(app.viewer.is_double_page());
+    assert!(app.tab.viewer.is_double_page());
     assert_eq!(std::fs::read(source).unwrap(), original);
 }
 
@@ -1242,9 +1244,9 @@ fn failed_external_drop_preserves_document_and_history() {
     });
     settle(&mut app, |app| !app.document_busy());
     assert_eq!(app.document().unwrap().id, original);
-    assert_eq!(app.viewer.page_count(), 3);
-    assert!(!app.edits.can_undo());
-    assert!(!app.edits.dirty());
+    assert_eq!(app.tab.viewer.page_count(), 3);
+    assert!(!app.tab.edits.can_undo());
+    assert!(!app.tab.edits.dirty());
     assert!(app.external_drop.target.is_none());
     assert!(matches!(app.toast.as_ref().unwrap().tone, Tone::Error));
     std::fs::remove_file(path).unwrap();
@@ -1258,12 +1260,12 @@ fn dialogs_block_edit_shortcuts_and_ignore_stale_results() {
     });
     settle(&mut app, |app| app.document().is_some());
     app.show_dialog(dialog::Kind::Compress);
-    let serial = app.dialog_serial;
+    let serial = app.jobs.dialog_serial;
     let doc = app.document().unwrap().id;
     let _ = app.key_pressed(Key::Character("r".into()), keyboard::Modifiers::COMMAND);
-    assert!(!app.edits.dirty());
+    assert!(!app.tab.edits.dirty());
     assert!(!app.document_busy());
-    app.estimate_revision = 20;
+    app.jobs.estimate_revision = 20;
     let _ = app.engine_event(engine::Event::RasterEstimated {
         doc,
         request: 19,
@@ -1375,8 +1377,8 @@ fn shared_document_shortcuts_keep_reader_and_organizer_behavior() {
         assert_eq!(app.sidebar.open, !sidebar);
 
         let _ = app.key_pressed(Key::Character("f".into()), keyboard::Modifiers::COMMAND);
-        assert_eq!(app.view_mode, ViewMode::Reader);
-        assert!(app.find.open);
+        assert_eq!(app.tab.view_mode, ViewMode::Reader);
+        assert!(app.tab.find.open);
     }
 }
 
@@ -1388,7 +1390,7 @@ fn find_shortcuts_reuse_step_messages_and_preserve_shift_direction() {
     });
     settle(&mut app, |app| app.document().is_some());
     let _ = app.key_pressed(Key::Named(Named::F3), keyboard::Modifiers::default());
-    assert!(app.find.open);
+    assert!(app.tab.find.open);
 
     let matches = || {
         vec![
@@ -1414,49 +1416,49 @@ fn find_shortcuts_reuse_step_messages_and_preserve_shift_direction() {
             },
         ]
     };
-    app.viewer.add_matches(matches());
-    app.viewer.finish_search();
-    assert_eq!(app.viewer.current_match(), Some(1));
+    app.tab.viewer.add_matches(matches());
+    app.tab.viewer.finish_search();
+    assert_eq!(app.tab.viewer.current_match(), Some(1));
 
     let _ = app.key_pressed(Key::Named(Named::F3), keyboard::Modifiers::default());
-    assert_eq!(app.viewer.current_match(), Some(2));
+    assert_eq!(app.tab.viewer.current_match(), Some(2));
     let _ = app.key_pressed(Key::Named(Named::F3), keyboard::Modifiers::SHIFT);
-    assert_eq!(app.viewer.current_match(), Some(1));
+    assert_eq!(app.tab.viewer.current_match(), Some(1));
     let _ = app.key_pressed(Key::Character("g".into()), keyboard::Modifiers::COMMAND);
-    assert_eq!(app.viewer.current_match(), Some(2));
+    assert_eq!(app.tab.viewer.current_match(), Some(2));
     let _ = app.key_pressed(Key::Named(Named::Enter), keyboard::Modifiers::default());
-    assert_eq!(app.viewer.current_match(), Some(1));
+    assert_eq!(app.tab.viewer.current_match(), Some(1));
 
     app.modifiers = keyboard::Modifiers::SHIFT;
     let _ = app.handle(Message::FindSubmit);
-    assert_eq!(app.viewer.current_match(), Some(2));
+    assert_eq!(app.tab.viewer.current_match(), Some(2));
     app.modifiers = keyboard::Modifiers::default();
     let _ = app.handle(Message::FindSubmit);
-    assert_eq!(app.viewer.current_match(), Some(1));
+    assert_eq!(app.tab.viewer.current_match(), Some(1));
 
     let _ = app.update(Message::SetView(ViewMode::Organizer));
     let _ = app.key_pressed(Key::Character("g".into()), keyboard::Modifiers::COMMAND);
-    assert_eq!(app.view_mode, ViewMode::Reader);
-    assert_eq!(app.viewer.current_match(), Some(2));
+    assert_eq!(app.tab.view_mode, ViewMode::Reader);
+    assert_eq!(app.tab.viewer.current_match(), Some(2));
     let _ = app.update(Message::SetView(ViewMode::Organizer));
     let _ = app.key_pressed(Key::Named(Named::F3), keyboard::Modifiers::default());
-    assert_eq!(app.view_mode, ViewMode::Reader);
-    assert_eq!(app.viewer.current_match(), Some(1));
+    assert_eq!(app.tab.view_mode, ViewMode::Reader);
+    assert_eq!(app.tab.viewer.current_match(), Some(1));
     let _ = app.update(Message::SetView(ViewMode::Organizer));
     let _ = app.key_pressed(Key::Named(Named::Enter), keyboard::Modifiers::default());
-    assert_eq!(app.view_mode, ViewMode::Reader);
-    assert_eq!(app.viewer.current_match(), Some(2));
+    assert_eq!(app.tab.view_mode, ViewMode::Reader);
+    assert_eq!(app.tab.viewer.current_match(), Some(2));
     let _ = app.update(Message::SetView(ViewMode::Organizer));
     let _ = app.key_pressed(Key::Named(Named::Enter), keyboard::Modifiers::SHIFT);
-    assert_eq!(app.view_mode, ViewMode::Reader);
-    assert_eq!(app.viewer.current_match(), Some(1));
+    assert_eq!(app.tab.view_mode, ViewMode::Reader);
+    assert_eq!(app.tab.viewer.current_match(), Some(1));
 
     let _ = app.update(Message::Escape);
-    assert!(!app.find.open);
+    assert!(!app.tab.find.open);
     let _ = app.update(Message::SetView(ViewMode::Organizer));
     let _ = app.key_pressed(Key::Named(Named::F3), keyboard::Modifiers::default());
-    assert_eq!(app.view_mode, ViewMode::Reader);
-    assert!(app.find.open);
+    assert_eq!(app.tab.view_mode, ViewMode::Reader);
+    assert!(app.tab.find.open);
 }
 
 #[test]
@@ -1467,26 +1469,26 @@ fn context_specific_digit_shortcuts_keep_their_distinct_actions() {
     });
     settle(&mut app, |app| app.document().is_some());
 
-    app.viewer.zoom_to(2.0, None);
+    app.tab.viewer.zoom_to(2.0, None);
     let _ = app.key_pressed(Key::Character("0".into()), keyboard::Modifiers::COMMAND);
-    assert_eq!(app.viewer.zoom(), 1.0);
+    assert_eq!(app.tab.viewer.zoom(), 1.0);
 
-    app.viewer.set_fit(Fit::Page);
+    app.tab.viewer.set_fit(Fit::Page);
     let _ = app.key_pressed(Key::Character("1".into()), keyboard::Modifiers::COMMAND);
-    assert_eq!(app.viewer.fit(), Fit::Width);
+    assert_eq!(app.tab.viewer.fit(), Fit::Width);
     let _ = app.key_pressed(Key::Character("2".into()), keyboard::Modifiers::COMMAND);
-    assert_eq!(app.viewer.fit(), Fit::Page);
+    assert_eq!(app.tab.viewer.fit(), Fit::Page);
 
     let _ = app.update(Message::SetView(ViewMode::Organizer));
-    app.organizer.track = organizer::DEFAULT_TRACK + 40.0;
+    app.tab.organizer.track = organizer::DEFAULT_TRACK + 40.0;
     let _ = app.key_pressed(Key::Character("0".into()), keyboard::Modifiers::COMMAND);
-    assert_eq!(app.organizer.track, organizer::DEFAULT_TRACK);
+    assert_eq!(app.tab.organizer.track, organizer::DEFAULT_TRACK);
     let _ = app.key_pressed(Key::Character("1".into()), keyboard::Modifiers::COMMAND);
-    assert_eq!(app.view_mode, ViewMode::Reader);
+    assert_eq!(app.tab.view_mode, ViewMode::Reader);
 
     let _ = app.update(Message::SetView(ViewMode::Organizer));
     let _ = app.key_pressed(Key::Character("2".into()), keyboard::Modifiers::COMMAND);
-    assert_eq!(app.view_mode, ViewMode::Organizer);
+    assert_eq!(app.tab.view_mode, ViewMode::Organizer);
 }
 
 #[test]
@@ -1496,7 +1498,7 @@ fn edits_undo_redo_and_save_through_the_app() {
         ..Options::default()
     });
     settle(&mut app, |app| {
-        app.document().is_some() && app.viewer.is_complete()
+        app.document().is_some() && app.tab.viewer.is_complete()
     });
     let opened = app.document().unwrap().id;
     app.sidebar.tab = sidebar::Tab::Pages;
@@ -1507,10 +1509,10 @@ fn edits_undo_redo_and_save_through_the_app() {
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != opened)
     });
-    assert!(app.edits.dirty());
+    assert!(app.tab.edits.dirty());
     assert!(app.edit_animation.is_some());
     assert_eq!(app.sidebar.tab, sidebar::Tab::Pages);
-    assert!(app.viewer.thumbnail(0).is_none());
+    assert!(app.tab.viewer.thumbnail(0).is_none());
     assert_thumbnail_source(&app, 1, 1);
     assert_thumbnail_source(&app, 2, 2);
     let rotated = app.document().unwrap().id;
@@ -1519,19 +1521,19 @@ fn edits_undo_redo_and_save_through_the_app() {
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != rotated)
     });
-    assert!(!app.edits.dirty());
+    assert!(!app.tab.edits.dirty());
 
     let restored = app.document().unwrap().id;
     let _ = app.handle(Message::Redo);
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != restored)
     });
-    assert!(app.edits.dirty());
+    assert!(app.tab.edits.dirty());
     app.sidebar.show(sidebar::Tab::Outline);
 
     let saved = std::env::temp_dir().join(format!("folio-app-save-{}.pdf", std::process::id()));
     let doc = app.document().unwrap().id;
-    let serial = app.dialog_serial;
+    let serial = app.jobs.dialog_serial;
     let _ = app.handle(Message::SaveTo {
         doc,
         serial,
@@ -1544,8 +1546,8 @@ fn edits_undo_redo_and_save_through_the_app() {
                 .as_ref()
                 .is_some_and(|toast| toast.text.starts_with("已保存"))
     });
-    assert!(!app.edits.dirty());
-    assert_eq!(app.viewer.page_count(), 3);
+    assert!(!app.tab.edits.dirty());
+    assert_eq!(app.tab.viewer.page_count(), 3);
     assert_eq!(app.sidebar.tab, sidebar::Tab::Outline);
 
     let before_delete = app.document().unwrap().id;
@@ -1553,7 +1555,7 @@ fn edits_undo_redo_and_save_through_the_app() {
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != before_delete)
     });
-    assert_eq!(app.viewer.page_count(), 2);
+    assert_eq!(app.tab.viewer.page_count(), 2);
     assert!(app.edit_animation.is_some());
     assert_thumbnail_source(&app, 0, 1);
     assert_thumbnail_source(&app, 1, 2);
@@ -1563,7 +1565,7 @@ fn edits_undo_redo_and_save_through_the_app() {
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != deleted)
     });
-    assert_eq!(app.viewer.page_count(), 3);
+    assert_eq!(app.tab.viewer.page_count(), 3);
 }
 
 #[test]
@@ -1575,7 +1577,7 @@ fn raster_export_completion_clears_its_pending_job() {
     settle(&mut app, |app| app.document().is_some());
     let doc = app.document().unwrap().id;
     let path = std::env::temp_dir().join(format!("folio-app-raster-{}.pdf", std::process::id()));
-    app.pending_job = Some(PendingJob {
+    app.jobs.pending_job = Some(PendingJob {
         request: 91,
         doc,
         kind: JobKind::Raster,
@@ -1585,7 +1587,7 @@ fn raster_export_completion_clears_its_pending_job() {
 
     let _ = app.engine_event(engine::Event::Exported { request: 91, path });
 
-    assert!(app.pending_job.is_none());
+    assert!(app.jobs.pending_job.is_none());
     assert!(!app.document_busy());
     assert!(
         app.toast
@@ -1611,25 +1613,25 @@ fn saves_are_blocked_while_another_document_is_opening() {
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != opened)
     });
-    assert!(app.edits.dirty());
-    app.opening = Some(Opening {
+    assert!(app.tab.edits.dirty());
+    app.tab.opening = Some(Opening {
         request: u64::MAX,
         path: root.join("opening.pdf"),
     });
 
     let _ = app.handle(Message::WindowAction(WindowAction::Close));
-    assert!(app.leave_action.is_none());
-    assert!(!app.leave_after_save);
+    assert!(app.jobs.leave_action.is_none());
+    assert!(!app.jobs.leave_after_save);
     let _ = app.handle(Message::Save);
     let _ = app.handle(Message::SaveTo {
         doc: app.document().unwrap().id,
-        serial: app.dialog_serial,
+        serial: app.jobs.dialog_serial,
         path: Some(root.join("save-as.pdf")),
     });
 
-    assert!(app.pending_job.is_none());
+    assert!(app.jobs.pending_job.is_none());
     assert!(!app.document_busy());
-    assert!(app.edits.dirty());
+    assert!(app.tab.edits.dirty());
     assert_eq!(std::fs::read(&path).unwrap(), original);
     assert!(!root.join("save-as.pdf").exists());
     std::fs::remove_dir_all(root).unwrap();
@@ -1650,7 +1652,7 @@ fn failed_save_keeps_edits_history_and_busy_recovery() {
         ..Options::default()
     });
     settle(&mut app, |app| {
-        app.document().is_some() && app.viewer.is_complete()
+        app.document().is_some() && app.tab.viewer.is_complete()
     });
     let opened = app.document().unwrap().id;
     let _ = app.handle(Message::Rotate(1));
@@ -1658,8 +1660,8 @@ fn failed_save_keeps_edits_history_and_busy_recovery() {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != opened)
     });
     let edited = app.document().unwrap().clone();
-    let state = app.edits.current().clone();
-    assert!(app.edits.can_undo());
+    let state = app.tab.edits.current().clone();
+    assert!(app.tab.edits.can_undo());
 
     let lock = std::fs::OpenOptions::new()
         .read(true)
@@ -1677,10 +1679,10 @@ fn failed_save_keeps_edits_history_and_busy_recovery() {
     });
     assert_eq!(std::fs::read(&path).unwrap(), original);
     assert_eq!(app.document().unwrap().id, edited.id);
-    assert_eq!(app.edits.current(), &state);
-    assert!(app.edits.dirty());
-    assert!(app.edits.can_undo());
-    assert!(!app.edits.can_redo());
+    assert_eq!(app.tab.edits.current(), &state);
+    assert!(app.tab.edits.dirty());
+    assert!(app.tab.edits.can_undo());
+    assert!(!app.tab.edits.can_redo());
 
     drop(lock);
     let _ = app.handle(Message::Save);
@@ -1691,8 +1693,8 @@ fn failed_save_keeps_edits_history_and_busy_recovery() {
                 .as_ref()
                 .is_some_and(|toast| toast.text.starts_with("已保存"))
     });
-    assert!(!app.edits.dirty());
-    assert!(!app.edits.can_undo());
+    assert!(!app.tab.edits.dirty());
+    assert!(!app.tab.edits.can_undo());
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -1703,10 +1705,10 @@ fn baseline_deleting_current_reader_page_resets_to_first_survivor_and_undo_keeps
         ..Options::default()
     });
     settle(&mut app, |app| {
-        app.document().is_some() && app.viewer.is_complete()
+        app.document().is_some() && app.tab.viewer.is_complete()
     });
     let _ = app.update(Message::GoTo(1));
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
     settle_scroll(&mut app);
     assert_eq!(app.viewer_source(1), 1);
 
@@ -1715,20 +1717,20 @@ fn baseline_deleting_current_reader_page_resets_to_first_survivor_and_undo_keeps
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != before_delete)
     });
-    assert_eq!(app.order.as_sources(), &[0, 2]);
-    assert_eq!(app.viewer.current_page(), 0);
+    assert_eq!(app.tab.order.as_sources(), &[0, 2]);
+    assert_eq!(app.tab.viewer.current_page(), 0);
     assert_eq!(app.viewer_source(0), 0);
-    assert_eq!(app.page_input, "1");
+    assert_eq!(app.tab.page_input, "1");
 
     let before_undo = app.document().unwrap().id;
     let _ = app.update(Message::Undo);
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != before_undo)
     });
-    assert_eq!(app.order.as_sources(), &[0, 1, 2]);
-    assert_eq!(app.viewer.current_page(), 0);
+    assert_eq!(app.tab.order.as_sources(), &[0, 1, 2]);
+    assert_eq!(app.tab.viewer.current_page(), 0);
     assert_eq!(app.viewer_source(0), 0);
-    assert_eq!(app.page_input, "1");
+    assert_eq!(app.tab.page_input, "1");
 }
 
 #[test]
@@ -1740,16 +1742,16 @@ fn stale_document_scoped_events_do_not_change_the_current_document() {
     settle(&mut app, |app| app.document().is_some());
     let current = app.document().unwrap().id;
     let stale = current + 1;
-    let cache = app.viewer.cache_report();
-    let matches = app.viewer.match_count();
-    app.find.searching = true;
+    let cache = app.tab.viewer.cache_report();
+    let matches = app.tab.viewer.match_count();
+    app.tab.find.searching = true;
     app.show_dialog(dialog::Kind::Compress);
-    app.estimate_revision = 7;
-    app.pending_edit = Some(PendingEdit {
+    app.jobs.estimate_revision = 7;
+    app.jobs.pending_edit = Some(PendingEdit {
         request: 77,
         doc: current,
         imported: false,
-        previous: app.edits.clone(),
+        previous: app.tab.edits.clone(),
         animation: None,
         focus: None,
         selection: Vec::new(),
@@ -1771,7 +1773,7 @@ fn stale_document_scoped_events_do_not_change_the_current_document() {
     });
     let _ = app.engine_event(engine::Event::Matches {
         doc: stale,
-        search: app.find.id,
+        search: app.tab.find.id,
         matches: vec![engine::Match {
             page: 0,
             start: 0,
@@ -1780,12 +1782,12 @@ fn stale_document_scoped_events_do_not_change_the_current_document() {
     });
     let _ = app.engine_event(engine::Event::SearchDone {
         doc: stale,
-        search: app.find.id,
+        search: app.tab.find.id,
         capped: false,
     });
     let _ = app.engine_event(engine::Event::RasterEstimated {
         doc: stale,
-        request: app.estimate_revision,
+        request: app.jobs.estimate_revision,
         bytes: Ok(123),
     });
     let _ = app.engine_event(engine::Event::EditFailed {
@@ -1795,12 +1797,12 @@ fn stale_document_scoped_events_do_not_change_the_current_document() {
     });
 
     assert_eq!(app.document().unwrap().id, current);
-    assert_eq!(app.viewer.cache_report(), cache);
-    assert_eq!(app.viewer.match_count(), matches);
-    assert!(app.find.searching);
+    assert_eq!(app.tab.viewer.cache_report(), cache);
+    assert_eq!(app.tab.viewer.match_count(), matches);
+    assert!(app.tab.find.searching);
     assert!(app.dialog.as_ref().unwrap().estimate.is_none());
     assert!(app.document_busy());
-    assert_eq!(app.pending_edit.as_ref().unwrap().request, 77);
+    assert_eq!(app.jobs.pending_edit.as_ref().unwrap().request, 77);
 }
 
 #[test]
@@ -1812,7 +1814,7 @@ fn stale_unscoped_open_and_job_events_cannot_take_over_newer_work() {
     settle(&mut app, |app| app.document().is_some());
     let current = app.document().unwrap().id;
     let requested = PathBuf::from("new-request.pdf");
-    app.opening = Some(Opening {
+    app.tab.opening = Some(Opening {
         request: 10,
         path: requested.clone(),
     });
@@ -1830,12 +1832,15 @@ fn stale_unscoped_open_and_job_events_cannot_take_over_newer_work() {
         }),
     });
     assert_eq!(
-        app.opening.as_ref().map(|opening| opening.path.as_path()),
+        app.tab
+            .opening
+            .as_ref()
+            .map(|opening| opening.path.as_path()),
         Some(requested.as_path())
     );
     assert_eq!(app.document().unwrap().id, current);
 
-    app.pending_job = Some(PendingJob {
+    app.jobs.pending_job = Some(PendingJob {
         request: 20,
         doc: current,
         kind: engine::JobKind::Export,
@@ -1846,18 +1851,18 @@ fn stale_unscoped_open_and_job_events_cannot_take_over_newer_work() {
         path: PathBuf::from("late.md"),
     });
     assert!(app.document_busy());
-    assert_eq!(app.pending_job.as_ref().unwrap().request, 20);
+    assert_eq!(app.jobs.pending_job.as_ref().unwrap().request, 20);
 
-    app.leave_action = Some(LeaveAction::Close);
-    app.leave_after_save = true;
+    app.jobs.leave_action = Some(LeaveAction::Close);
+    app.jobs.leave_after_save = true;
     let _ = app.engine_event(engine::Event::JobFailed {
         request: 18,
         kind: engine::JobKind::Save,
         error: "late failure".into(),
     });
     assert!(app.document_busy());
-    assert!(app.leave_action.is_some());
-    assert!(app.leave_after_save);
+    assert!(app.jobs.leave_action.is_some());
+    assert!(app.jobs.leave_after_save);
 }
 
 #[test]
@@ -1869,11 +1874,11 @@ fn stale_edit_failure_cannot_roll_back_a_retry() {
     settle(&mut app, |app| app.document().is_some());
     let opened = app.document().unwrap().id;
     let attempt = |app: &mut App, request| {
-        let previous = app.edits.clone();
+        let previous = app.tab.edits.clone();
         let mut next = previous.current().clone();
         next.rotate_slots(&[0], 1);
-        app.edits.commit(next);
-        app.pending_edit = Some(PendingEdit {
+        app.tab.edits.commit(next);
+        app.jobs.pending_edit = Some(PendingEdit {
             request,
             doc: opened,
             imported: false,
@@ -1891,7 +1896,7 @@ fn stale_edit_failure_cannot_roll_back_a_retry() {
         error: "first attempt failed".into(),
     });
     assert!(!app.document_busy());
-    assert!(!app.edits.dirty());
+    assert!(!app.tab.edits.dirty());
 
     attempt(&mut app, 102);
     let _ = app.engine_event(engine::Event::EditFailed {
@@ -1899,9 +1904,9 @@ fn stale_edit_failure_cannot_roll_back_a_retry() {
         doc: opened,
         error: "duplicate old failure".into(),
     });
-    assert_eq!(app.pending_edit.as_ref().unwrap().request, 102);
+    assert_eq!(app.jobs.pending_edit.as_ref().unwrap().request, 102);
     assert!(app.document_busy());
-    assert!(app.edits.dirty());
+    assert!(app.tab.edits.dirty());
 }
 
 #[test]
@@ -1912,12 +1917,12 @@ fn wrong_edit_event_family_cannot_complete_the_pending_owner() {
     });
     settle(&mut app, |app| app.document().is_some());
     let info = app.document().unwrap().clone();
-    let order = app.order.as_sources().to_vec();
-    app.pending_edit = Some(PendingEdit {
+    let order = app.tab.order.as_sources().to_vec();
+    app.jobs.pending_edit = Some(PendingEdit {
         request: 51,
         doc: info.id,
         imported: false,
-        previous: app.edits.clone(),
+        previous: app.tab.edits.clone(),
         animation: None,
         focus: None,
         selection: Vec::new(),
@@ -1930,10 +1935,10 @@ fn wrong_edit_event_family_cannot_complete_the_pending_owner() {
         count: 1,
         slot: 0,
     });
-    assert_eq!(app.pending_edit.as_ref().unwrap().request, 51);
-    assert_eq!(app.order.as_sources(), order);
+    assert_eq!(app.jobs.pending_edit.as_ref().unwrap().request, 51);
+    assert_eq!(app.tab.order.as_sources(), order);
 
-    app.pending_edit.as_mut().unwrap().imported = true;
+    app.jobs.pending_edit.as_mut().unwrap().imported = true;
     let _ = app.engine_event(engine::Event::Edited {
         request: 51,
         info: info.clone(),
@@ -1943,9 +1948,9 @@ fn wrong_edit_event_family_cannot_complete_the_pending_owner() {
         doc: info.id + 1,
         error: "wrong document".into(),
     });
-    assert_eq!(app.pending_edit.as_ref().unwrap().request, 51);
+    assert_eq!(app.jobs.pending_edit.as_ref().unwrap().request, 51);
     assert!(app.document_busy());
-    assert_eq!(app.order.as_sources(), order);
+    assert_eq!(app.tab.order.as_sources(), order);
 }
 
 #[test]
@@ -1956,7 +1961,7 @@ fn stale_file_picker_results_cannot_target_a_new_document() {
     });
     settle(&mut app, |app| app.document().is_some());
     let old_doc = app.document().unwrap().id;
-    let old_serial = app.dialog_serial;
+    let old_serial = app.jobs.dialog_serial;
     let root = std::env::temp_dir().join(format!("folio-stale-picker-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let saved = root.join("stale-save.pdf");
@@ -1966,7 +1971,7 @@ fn stale_file_picker_results_cannot_target_a_new_document() {
 
     let _ = app.handle(Message::Open(Some(second)));
     settle(&mut app, |app| {
-        app.opening.is_none() && app.document().is_some_and(|doc| doc.id != old_doc)
+        app.tab.opening.is_none() && app.document().is_some_and(|doc| doc.id != old_doc)
     });
     let _ = app.handle(Message::SaveTo {
         doc: old_doc,
@@ -1986,11 +1991,11 @@ fn stale_file_picker_results_cannot_target_a_new_document() {
     });
     let _ = app.handle(Message::SaveTo {
         doc: app.document().unwrap().id,
-        serial: app.dialog_serial + 1,
+        serial: app.jobs.dialog_serial + 1,
         path: Some(saved.clone()),
     });
 
-    assert!(app.pending_job.is_none());
+    assert!(app.jobs.pending_job.is_none());
     assert!(!app.document_busy());
     assert!(!saved.exists());
     assert!(!extracted.exists());
@@ -2100,14 +2105,11 @@ fn animation_frame_demand_ends_after_the_final_frame() {
         control: ToolbarControl::Open,
         hovered: true,
     });
-    let now = app.toolbar_hover_amount.started;
+    let now = app.hover.amount.started;
     assert!(app.needs_animation_frames(now + Duration::from_millis(119)));
     let _ = app.handle(Message::Animate(now + Duration::from_millis(120)));
     assert_eq!(app.toolbar_hover(ToolbarControl::Open), 1.0);
-    assert!(
-        !app.toolbar_hover_amount
-            .is_active(now + Duration::from_millis(120))
-    );
+    assert!(!app.hover.amount.is_active(now + Duration::from_millis(120)));
 }
 
 #[test]
@@ -2133,12 +2135,12 @@ fn presentation_repeated_sync_keeps_the_wanted_request_stable() {
         ..Options::default()
     });
     settle(&mut app, |app| {
-        app.document().is_some() && app.viewer.is_complete()
+        app.document().is_some() && app.tab.viewer.is_complete()
     });
 
     let _ = app.start_presentation(false);
     let _ = app.update(Message::Viewer(Interaction::PresentationStep(1)));
-    let before_sync = app.last_wanted.as_ref().map(|(_, wanted)| {
+    let before_sync = app.tab.last_wanted.as_ref().map(|(_, wanted)| {
         (
             wanted.received,
             wanted.tiles.clone(),
@@ -2148,7 +2150,7 @@ fn presentation_repeated_sync_keeps_the_wanted_request_stable() {
     });
     app.sync();
     assert_eq!(
-        app.last_wanted.as_ref().map(|(_, wanted)| {
+        app.tab.last_wanted.as_ref().map(|(_, wanted)| {
             (
                 wanted.received,
                 wanted.tiles.clone(),
@@ -2297,7 +2299,7 @@ fn shows_a_document_given_at_start_up() {
 
     // There is no window, so no layout: the view is the size assumed.
     assert_eq!(
-        app.viewer.viewport(),
+        app.tab.viewer.viewport(),
         ui::page_view_size_for(
             app.chrome_style,
             WINDOW,
@@ -2305,16 +2307,16 @@ fn shows_a_document_given_at_start_up() {
             app.sidebar.width
         )
     );
-    assert!(app.opening.is_some());
+    assert!(app.tab.opening.is_some());
 
     settle(&mut app, |app| {
-        app.document().is_some() && app.viewer.is_complete()
+        app.document().is_some() && app.tab.viewer.is_complete()
     });
 
-    assert!(app.opening.is_none());
+    assert!(app.tab.opening.is_none());
     assert_eq!(app.title(), "Sample Document — Folio Flow");
-    assert_eq!(app.viewer.current_page(), 1);
-    assert_eq!(app.page_input, "2");
+    assert_eq!(app.tab.viewer.current_page(), 1);
+    assert_eq!(app.tab.page_input, "2");
     assert_eq!(app.sidebar.tab, sidebar::Tab::Pages);
 }
 
@@ -2339,7 +2341,7 @@ fn opens_another_document_over_the_first() {
 
     let first = app.document().map(|doc| doc.id);
 
-    app.viewer.go_to_page(2);
+    app.tab.viewer.go_to_page(2);
     app.sidebar.show(sidebar::Tab::Outline);
 
     let second = std::env::temp_dir().join(format!("folio-open-second-{}.pdf", std::process::id()));
@@ -2347,14 +2349,14 @@ fn opens_another_document_over_the_first() {
     let _ = app.update(Message::Open(Some(second.clone())));
 
     settle(&mut app, |app| {
-        app.opening.is_none()
+        app.tab.opening.is_none()
             && app.document().is_some_and(|doc| Some(doc.id) != first)
-            && app.viewer.is_complete()
+            && app.tab.viewer.is_complete()
     });
 
     // New tab starts from the top and whole.
-    assert_eq!(app.viewer.current_page(), 0);
-    assert!(app.opening.is_none());
+    assert_eq!(app.tab.viewer.current_page(), 0);
+    assert!(app.tab.opening.is_none());
     assert_eq!(app.sidebar.tab, sidebar::Tab::Pages);
     let _ = std::fs::remove_file(second);
 }
@@ -2366,7 +2368,7 @@ fn failed_replacement_keeps_the_previous_document_editable_and_savable() {
         ..Options::default()
     });
     settle(&mut app, |app| {
-        app.document().is_some() && app.viewer.is_complete()
+        app.document().is_some() && app.tab.viewer.is_complete()
     });
 
     let opened = app.document().unwrap().id;
@@ -2375,8 +2377,8 @@ fn failed_replacement_keeps_the_previous_document_editable_and_savable() {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != opened)
     });
     let previous = app.document().unwrap().clone();
-    assert!(app.edits.dirty());
-    assert!(app.edits.can_undo());
+    assert!(app.tab.edits.dirty());
+    assert!(app.tab.edits.can_undo());
 
     let missing = std::env::temp_dir().join(format!(
         "folio-app-failed-switch-{}-missing.pdf",
@@ -2384,7 +2386,7 @@ fn failed_replacement_keeps_the_previous_document_editable_and_savable() {
     ));
     let _ = app.update(Message::Open(Some(missing.clone())));
     settle(&mut app, |app| {
-        app.opening.is_none()
+        app.tab.opening.is_none()
             && app
                 .toast
                 .as_ref()
@@ -2395,10 +2397,10 @@ fn failed_replacement_keeps_the_previous_document_editable_and_savable() {
     assert_eq!(current.id, previous.id);
     assert_eq!(current.path, previous.path);
     assert_eq!(app.tab_slots.len(), 1);
-    assert!(app.edits.dirty());
-    assert!(app.edits.can_undo());
+    assert!(app.tab.edits.dirty());
+    assert!(app.tab.edits.can_undo());
     assert!(!app.document_busy());
-    assert!(app.pending_edit.is_none());
+    assert!(app.jobs.pending_edit.is_none());
 
     let saved = std::env::temp_dir().join(format!(
         "folio-app-failed-switch-{}-saved.pdf",
@@ -2406,7 +2408,7 @@ fn failed_replacement_keeps_the_previous_document_editable_and_savable() {
     ));
     let _ = app.handle(Message::SaveTo {
         doc: previous.id,
-        serial: app.dialog_serial,
+        serial: app.jobs.dialog_serial,
         path: Some(saved.clone()),
     });
     settle(&mut app, |app| {
@@ -2417,27 +2419,27 @@ fn failed_replacement_keeps_the_previous_document_editable_and_savable() {
                 .is_some_and(|toast| toast.text.starts_with("已保存"))
     });
     assert!(saved.is_file());
-    assert!(!app.edits.dirty());
+    assert!(!app.tab.edits.dirty());
 
     let before_rotate = app.document().unwrap().id;
     let _ = app.handle(Message::Rotate(1));
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != before_rotate)
     });
-    assert!(app.edits.dirty());
+    assert!(app.tab.edits.dirty());
     let replacement = app.document().unwrap().id;
 
     let _ = app.update(Message::Open(Some(fixture_path())));
     settle(&mut app, |app| {
-        app.opening.is_none()
+        app.tab.opening.is_none()
             && app
                 .document()
                 .is_some_and(|doc| doc.id != replacement && doc.path == fixture_path())
-            && app.viewer.is_complete()
+            && app.tab.viewer.is_complete()
     });
     assert_eq!(app.tab_slots.len(), 2);
-    assert!(!app.edits.dirty());
-    assert!(!app.edits.can_undo());
+    assert!(!app.tab.edits.dirty());
+    assert!(!app.tab.edits.can_undo());
     assert!(!app.document_busy());
     let _ = std::fs::remove_file(saved);
 
@@ -2446,7 +2448,7 @@ fn failed_replacement_keeps_the_previous_document_editable_and_savable() {
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != before_edit)
     });
-    assert!(app.edits.dirty());
+    assert!(app.tab.edits.dirty());
 }
 
 #[test]
@@ -2457,7 +2459,7 @@ fn organizer_drag_previews_order_and_commits_once_on_release() {
     });
 
     settle(&mut app, |app| {
-        app.document().is_some() && app.viewer.is_complete()
+        app.document().is_some() && app.tab.viewer.is_complete()
     });
     let opened = app.document().unwrap().id;
     settle_thumbnails(&mut app);
@@ -2473,25 +2475,25 @@ fn organizer_drag_previews_order_and_commits_once_on_release() {
             commit: false,
         });
         assert_eq!(app.document().unwrap().id, opened);
-        assert_eq!(app.edits.current().order.as_sources(), &[0, 1, 2]);
+        assert_eq!(app.tab.edits.current().order.as_sources(), &[0, 1, 2]);
         assert!(!app.document_busy());
         for page in 0..3 {
-            assert!(app.viewer.thumbnail(page).is_some());
+            assert!(app.tab.viewer.thumbnail(page).is_some());
         }
     }
-    assert_eq!(app.order.as_sources(), &[1, 0, 2]);
+    assert_eq!(app.tab.order.as_sources(), &[1, 0, 2]);
 
     let _ = app.update(Message::OrganizerClicked {
         slot: 1,
         modifiers: keyboard::Modifiers::default(),
         double_click: true,
     });
-    assert_eq!(app.view_mode, ViewMode::Reader);
-    assert_eq!(app.viewer.current_page(), 0);
+    assert_eq!(app.tab.view_mode, ViewMode::Reader);
+    assert_eq!(app.tab.viewer.current_page(), 0);
     assert_eq!(app.viewer_source(0), 0);
-    assert_eq!(app.viewer_order.as_sources(), &[0, 1, 2]);
-    assert_eq!(app.edits.current().order.as_sources(), &[0, 1, 2]);
-    assert_eq!(app.order.as_sources(), &[1, 0, 2]);
+    assert_eq!(app.tab.viewer_order.as_sources(), &[0, 1, 2]);
+    assert_eq!(app.tab.edits.current().order.as_sources(), &[0, 1, 2]);
+    assert_eq!(app.tab.order.as_sources(), &[1, 0, 2]);
     let _ = app.update(Message::SetView(ViewMode::Organizer));
 
     let _ = app.update(Message::OrganizerDrag {
@@ -2502,17 +2504,18 @@ fn organizer_drag_previews_order_and_commits_once_on_release() {
         commit: true,
     });
     assert!(app.document_busy());
-    assert_eq!(app.edits.current().order.as_sources(), &[1, 0, 2]);
+    assert_eq!(app.tab.edits.current().order.as_sources(), &[1, 0, 2]);
 
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != opened)
     });
-    assert_eq!(app.viewer.page_count(), 3);
+    assert_eq!(app.tab.viewer.page_count(), 3);
     for (slot, source) in [(0, 1), (1, 0), (2, 2)] {
         assert_thumbnail_source(&app, slot, source);
     }
     assert!(
-        app.viewer
+        app.tab
+            .viewer
             .wanted_thumbnails(&[0, 1, 2])
             .thumbnails
             .is_empty()
@@ -2527,7 +2530,7 @@ fn sidebar_drag_previews_order_and_commits_once_on_release() {
     });
 
     settle(&mut app, |app| {
-        app.document().is_some() && app.viewer.is_complete()
+        app.document().is_some() && app.tab.viewer.is_complete()
     });
     let opened = app.document().unwrap().id;
     settle_thumbnails(&mut app);
@@ -2542,13 +2545,13 @@ fn sidebar_drag_previews_order_and_commits_once_on_release() {
             commit: false,
         });
         assert_eq!(app.document().unwrap().id, opened);
-        assert_eq!(app.edits.current().order.as_sources(), &[0, 1, 2]);
+        assert_eq!(app.tab.edits.current().order.as_sources(), &[0, 1, 2]);
         assert!(!app.document_busy());
         for page in 0..3 {
-            assert!(app.viewer.thumbnail(page).is_some());
+            assert!(app.tab.viewer.thumbnail(page).is_some());
         }
     }
-    assert_eq!(app.order.as_sources(), &[1, 0, 2]);
+    assert_eq!(app.tab.order.as_sources(), &[1, 0, 2]);
 
     let _ = app.update(Message::SidebarPageDrag {
         source: 0,
@@ -2558,17 +2561,18 @@ fn sidebar_drag_previews_order_and_commits_once_on_release() {
         commit: true,
     });
     assert!(app.document_busy());
-    assert_eq!(app.edits.current().order.as_sources(), &[1, 0, 2]);
+    assert_eq!(app.tab.edits.current().order.as_sources(), &[1, 0, 2]);
 
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != opened)
     });
-    assert_eq!(app.viewer.page_count(), 3);
+    assert_eq!(app.tab.viewer.page_count(), 3);
     for (slot, source) in [(0, 1), (1, 0), (2, 2)] {
         assert_thumbnail_source(&app, slot, source);
     }
     assert!(
-        app.viewer
+        app.tab
+            .viewer
             .wanted_thumbnails(&[0, 1, 2])
             .thumbnails
             .is_empty()
@@ -2583,7 +2587,7 @@ fn chained_edits_keep_source_identity_for_selection_and_navigation() {
     });
 
     settle(&mut app, |app| {
-        app.document().is_some() && app.viewer.is_complete()
+        app.document().is_some() && app.tab.viewer.is_complete()
     });
     settle_thumbnails(&mut app);
     seed_thumbnails(&mut app);
@@ -2600,22 +2604,22 @@ fn chained_edits_keep_source_identity_for_selection_and_navigation() {
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != before_reorder)
     });
-    assert_eq!(app.order.as_sources(), &[1, 2, 0]);
+    assert_eq!(app.tab.order.as_sources(), &[1, 2, 0]);
 
     let before_delete = app.document().unwrap().id;
     let _ = app.update(Message::DeletePages);
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != before_delete)
     });
-    assert_eq!(app.order.as_sources(), &[1, 2]);
-    assert_eq!(app.viewer.page_count(), 2);
+    assert_eq!(app.tab.order.as_sources(), &[1, 2]);
+    assert_eq!(app.tab.viewer.page_count(), 2);
 
     let _ = app.update(Message::OrganizerClicked {
         slot: 0,
         modifiers: keyboard::Modifiers::default(),
         double_click: true,
     });
-    assert_eq!(app.viewer.current_page(), 0);
+    assert_eq!(app.tab.viewer.current_page(), 0);
     let _ = app.update(Message::SetView(ViewMode::Organizer));
 
     let before_second_reorder = app.document().unwrap().id;
@@ -2632,7 +2636,7 @@ fn chained_edits_keep_source_identity_for_selection_and_navigation() {
                 .document()
                 .is_some_and(|doc| doc.id != before_second_reorder)
     });
-    assert_eq!(app.order.as_sources(), &[2, 1]);
+    assert_eq!(app.tab.order.as_sources(), &[2, 1]);
     let _ = app.update(Message::OrganizerClicked {
         slot: 0,
         modifiers: keyboard::Modifiers::default(),
@@ -2643,29 +2647,29 @@ fn chained_edits_keep_source_identity_for_selection_and_navigation() {
     assert_thumbnail_source(&app, 1, 1);
 
     let _ = app.update(Message::SidebarPageClicked { source: 2 });
-    assert_eq!(app.viewer.current_page(), 0);
+    assert_eq!(app.tab.viewer.current_page(), 0);
 
     let before_undo = app.document().unwrap().id;
     let _ = app.update(Message::Undo);
     assert!(app.document_busy());
-    assert_eq!(app.viewer_order.as_sources(), &[2, 1]);
-    assert_eq!(app.edits.current().order.as_sources(), &[1, 2]);
+    assert_eq!(app.tab.viewer_order.as_sources(), &[2, 1]);
+    assert_eq!(app.tab.edits.current().order.as_sources(), &[1, 2]);
     assert_eq!(app.viewer_source(0), 2);
     assert_eq!(app.viewer_slot(1), Some(1));
     assert_eq!(app.edit_slot(1), Some(0));
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != before_undo)
     });
-    assert_eq!(app.order.as_sources(), &[1, 2]);
-    assert_eq!(app.viewer.current_page(), 1);
+    assert_eq!(app.tab.order.as_sources(), &[1, 2]);
+    assert_eq!(app.tab.viewer.current_page(), 1);
 
     let before_redo = app.document().unwrap().id;
     let _ = app.update(Message::Redo);
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != before_redo)
     });
-    assert_eq!(app.order.as_sources(), &[2, 1]);
-    assert_eq!(app.viewer.current_page(), 0);
+    assert_eq!(app.tab.order.as_sources(), &[2, 1]);
+    assert_eq!(app.tab.viewer.current_page(), 0);
 }
 
 #[test]
@@ -2681,7 +2685,7 @@ fn reports_a_file_it_cannot_open() {
 
     assert_eq!(toast.tone, Tone::Error);
     assert!(toast.text.starts_with("无法打开 no-such-file.pdf。"));
-    assert!(app.document().is_none() && app.opening.is_none());
+    assert!(app.document().is_none() && app.tab.opening.is_none());
 }
 
 #[test]
@@ -2696,20 +2700,20 @@ fn follows_a_link_to_its_place() {
     // The second paragraph of the first page is a link to a heading 52pt
     // down the second. Because 52pt is already in the upper portion of the
     // viewport, the jump keeps the page top intact instead of clipping it.
-    let link = |app: &App| on_screen(&app.viewer, 0, 100.0, 188.0);
+    let link = |app: &App| on_screen(&app.tab.viewer, 0, 100.0, 188.0);
 
-    settle(&mut app, |app| app.viewer.link_at(link(app)).is_some());
+    settle(&mut app, |app| app.tab.viewer.link_at(link(app)).is_some());
 
     let at = link(&app);
     let _ = app.update(Message::Viewer(Interaction::Clicked { at }));
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
     settle_scroll(&mut app);
 
-    assert_eq!(app.viewer.current_page(), 1);
-    assert_eq!(app.page_input, "2");
+    assert_eq!(app.tab.viewer.current_page(), 1);
+    assert_eq!(app.tab.page_input, "2");
 
-    let page_top = on_screen(&app.viewer, 1, 0.0, 0.0);
-    let place = on_screen(&app.viewer, 1, 0.0, 52.0);
+    let page_top = on_screen(&app.tab.viewer, 1, 0.0, 0.0);
+    let place = on_screen(&app.tab.viewer, 1, 0.0, 52.0);
     assert!(page_top.y > 0.0 && page_top.y < 30.0, "{page_top:?}");
     assert!(place.y > page_top.y && place.y < 260.0, "{place:?}");
 
@@ -2719,16 +2723,16 @@ fn follows_a_link_to_its_place() {
         top: Some(500.0),
     });
     settle_scroll(&mut app);
-    let deep = on_screen(&app.viewer, 1, 0.0, 500.0);
+    let deep = on_screen(&app.tab.viewer, 1, 0.0, 500.0);
     assert!(deep.y > 0.0 && deep.y < 30.0, "{deep:?}");
 
-    app.viewer.select_all();
-    assert!(app.viewer.selection().is_some());
+    app.tab.viewer.select_all();
+    assert!(app.tab.viewer.selection().is_some());
     app.follow(Target::Page {
         page: 1,
         top: Some(52.0),
     });
-    assert!(app.viewer.selection().is_none());
+    assert!(app.tab.viewer.selection().is_none());
 }
 
 #[test]
@@ -2758,10 +2762,10 @@ fn finds_as_the_query_is_typed() {
         let _ = app.update(Message::FindInput(query.into()));
     }
 
-    settle(&mut app, |app| !app.find.searching);
+    settle(&mut app, |app| !app.tab.find.searching);
 
-    assert_eq!(app.viewer.match_count(), 2);
-    assert_eq!(app.viewer.current_match(), Some(1));
+    assert_eq!(app.tab.viewer.match_count(), 2);
+    assert_eq!(app.tab.viewer.current_match(), Some(1));
 }
 
 #[test]
@@ -2770,9 +2774,9 @@ fn sidebar_resize_clamps_cancels_on_escape_and_resets() {
     app.sidebar.open = true;
     app.motion.sidebar.value = 1.0;
     app.motion.sidebar.target = 1.0;
-    app.find.open = true;
+    app.tab.find.open = true;
     let initial_viewport = ui::page_view_size_for(app.chrome_style, WINDOW, 1.0, None);
-    app.viewer.set_viewport(initial_viewport);
+    app.tab.viewer.set_viewport(initial_viewport);
 
     // Preview widens sidebar and narrows reader viewport.
     let _ = app.update(Message::SidebarResize(sidebar::Resize::Begin));
@@ -2780,17 +2784,17 @@ fn sidebar_resize_clamps_cancels_on_escape_and_resets() {
     let _ = app.update(Message::SidebarResize(sidebar::Resize::Preview(400.0)));
     assert_eq!(app.sidebar.width, Some(400.0));
     assert_eq!(
-        app.viewer.viewport(),
+        app.tab.viewer.viewport(),
         ui::page_view_size_for(app.chrome_style, WINDOW, 1.0, Some(400.0))
     );
-    assert!(app.viewer.viewport().width < initial_viewport.width);
+    assert!(app.tab.viewer.viewport().width < initial_viewport.width);
 
     // Escape cancels the resize and restores width without closing find bar.
     let _ = app.update(Message::Escape);
     assert!(!app.sidebar_resizing());
     assert_eq!(app.sidebar.width, None);
-    assert_eq!(app.viewer.viewport(), initial_viewport);
-    assert!(app.find.open);
+    assert_eq!(app.tab.viewer.viewport(), initial_viewport);
+    assert!(app.tab.find.open);
 
     // Commit clamps to 45% of window width.
     let _ = app.update(Message::SidebarResize(sidebar::Resize::Begin));
@@ -2818,14 +2822,14 @@ fn sidebar_resize_clamps_cancels_on_escape_and_resets() {
         theme::SIDEBAR_WIDTH + 0.5,
     )));
     assert_eq!(app.sidebar.width, None);
-    assert_eq!(app.viewer.viewport(), initial_viewport);
+    assert_eq!(app.tab.viewer.viewport(), initial_viewport);
 
     // Reset restores default width from a widened state.
     let _ = app.update(Message::SidebarResize(sidebar::Resize::Commit(380.0)));
     assert_eq!(app.sidebar.width, Some(380.0));
     let _ = app.update(Message::SidebarResize(sidebar::Resize::Reset));
     assert_eq!(app.sidebar.width, None);
-    assert_eq!(app.viewer.viewport(), initial_viewport);
+    assert_eq!(app.tab.viewer.viewport(), initial_viewport);
 }
 
 #[test]
@@ -2844,10 +2848,10 @@ fn reader_up_and_down_arrows_step_whole_pages_in_single_and_double_layout() {
         ],
         outline: Vec::new(),
     });
-    app.order.reset(5);
-    app.viewer_order.reset(5);
-    app.viewer.set_viewport(Size::new(1000.0, 800.0));
-    app.viewer.set_document(doc);
+    app.tab.order.reset(5);
+    app.tab.viewer_order.reset(5);
+    app.tab.viewer.set_viewport(Size::new(1000.0, 800.0));
+    app.tab.viewer.set_document(doc);
 
     let press = |app: &mut App, key: Named| {
         let _ = app.update(Message::Key(keyboard::Event::KeyPressed {
@@ -2866,67 +2870,67 @@ fn reader_up_and_down_arrows_step_whole_pages_in_single_and_double_layout() {
     // Single-page layout steps page by page with smooth scroll animation.
     assert_eq!(app.current_page(), 0);
     press(&mut app, Named::ArrowDown);
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
     settle_scroll(&mut app);
     assert_eq!(app.current_page(), 1);
-    assert_eq!(app.page_input, "2");
+    assert_eq!(app.tab.page_input, "2");
     // Rapid consecutive ArrowDown presses retarget across multiple pages mid-flight.
     press(&mut app, Named::ArrowDown);
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
     press(&mut app, Named::ArrowDown);
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
     settle_scroll(&mut app);
     assert_eq!(app.current_page(), 3);
     press(&mut app, Named::ArrowUp);
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
     settle_scroll(&mut app);
     assert_eq!(app.current_page(), 2);
     press(&mut app, Named::ArrowUp);
     settle_scroll(&mut app);
     assert_eq!(app.current_page(), 1);
-    assert_eq!(app.page_input, "2");
+    assert_eq!(app.tab.page_input, "2");
 
     // Pressing Down on the last page scrolled partway down does not jump backward.
-    app.viewer.go_to_page(4);
-    app.viewer.scroll_by(0.0, 120.0);
-    let bottom_y = app.viewer.page_rect(4).y;
+    app.tab.viewer.go_to_page(4);
+    app.tab.viewer.scroll_by(0.0, 120.0);
+    let bottom_y = app.tab.viewer.page_rect(4).y;
     press(&mut app, Named::ArrowDown);
-    assert!(!app.viewer.scrolling());
+    assert!(!app.tab.viewer.scrolling());
     assert_eq!(app.current_page(), 4);
-    assert_eq!(app.viewer.page_rect(4).y, bottom_y);
+    assert_eq!(app.tab.viewer.page_rect(4).y, bottom_y);
 
     // Double-page layout steps spread by spread with smooth scroll animation: [0,1] -> [2,3] -> [4].
-    app.viewer.set_double_page(true);
-    app.viewer.go_to_page(1);
+    app.tab.viewer.set_double_page(true);
+    app.tab.viewer.go_to_page(1);
     assert_eq!(app.current_page(), 1);
     press(&mut app, Named::ArrowDown);
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
     settle_scroll(&mut app);
     assert_eq!(app.current_page(), 2);
     press(&mut app, Named::ArrowDown);
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
     settle_scroll(&mut app);
     assert_eq!(app.current_page(), 4);
     press(&mut app, Named::ArrowUp);
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
     settle_scroll(&mut app);
     assert_eq!(app.current_page(), 2);
     press(&mut app, Named::ArrowUp);
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
     settle_scroll(&mut app);
     assert_eq!(app.current_page(), 0);
 
     // Organizer keeps its own grid focus navigation without starting Reader scroll animation.
     app.set_view(ViewMode::Organizer);
     press(&mut app, Named::ArrowDown);
-    assert!(!app.viewer.scrolling());
+    assert!(!app.tab.viewer.scrolling());
 
     // Presentation keeps its own immediate page stepping without Reader scroll animation.
     app.set_view(ViewMode::Reader);
     let _ = app.start_presentation(false);
-    assert!(!app.viewer.scrolling());
+    assert!(!app.tab.viewer.scrolling());
     press(&mut app, Named::ArrowDown);
-    assert!(!app.viewer.scrolling());
+    assert!(!app.tab.viewer.scrolling());
     assert_eq!(app.current_page(), 1);
     let _ = app.stop_presentation();
 }
@@ -3043,7 +3047,7 @@ fn close_document_menu_item_closes_active_document_without_exiting() {
     assert!(app.document().is_none());
     assert_eq!(app.title(), "Folio Flow");
     assert!(!app.more_open);
-    assert!(app.page_input.is_empty());
+    assert!(app.tab.page_input.is_empty());
 
     // Worker drops the PDFium session so the file can be removed on Windows.
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -3059,7 +3063,9 @@ fn close_document_menu_item_closes_active_document_without_exiting() {
     let _ = app.update(Message::Open(Some(fixture_path())));
     settle(&mut app, |app| app.document().is_some());
     let _ = app.update(Message::Rotate(1));
-    settle(&mut app, |app| !app.document_busy() && app.edits.dirty());
+    settle(&mut app, |app| {
+        !app.document_busy() && app.tab.edits.dirty()
+    });
 
     let _ = app.update(Message::CloseDocument);
     assert!(app.document().is_some());
@@ -3069,7 +3075,7 @@ fn close_document_menu_item_closes_active_document_without_exiting() {
     );
     let _ = app.update(Message::LeaveChoice(LeaveChoice::Discard));
     assert!(app.document().is_none());
-    assert!(!app.edits.dirty());
+    assert!(!app.tab.edits.dirty());
 }
 
 #[test]
@@ -3084,15 +3090,15 @@ fn internal_link_jump_supports_back_forward_shortcuts_and_capsule() {
     assert!(!app.can_navigate_forward());
 
     // Start part-way down page 1, then follow an internal link to page 2.
-    app.viewer.go_to(0, Some(90.0));
-    let origin = app.viewer.reading_position();
+    app.tab.viewer.go_to(0, Some(90.0));
+    let origin = app.tab.viewer.reading_position();
     app.follow(Target::Page {
         page: 1,
         top: Some(52.0),
     });
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
     settle_scroll(&mut app);
-    let jumped = app.viewer.reading_position();
+    let jumped = app.tab.viewer.reading_position();
     assert_eq!(jumped.page, 1);
     assert!(app.can_navigate_back());
     assert_eq!(app.navigation_back_page(), Some(0));
@@ -3166,9 +3172,9 @@ fn internal_link_jump_supports_back_forward_shortcuts_and_capsule() {
         text: None,
         repeat: false,
     }));
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
     settle_scroll(&mut app);
-    let returned = app.viewer.reading_position();
+    let returned = app.tab.viewer.reading_position();
     assert_eq!(returned.page, origin.page);
     assert!((returned.top - origin.top).abs() < 2.0);
     assert!(!app.can_navigate_back());
@@ -3192,9 +3198,9 @@ fn internal_link_jump_supports_back_forward_shortcuts_and_capsule() {
         text: None,
         repeat: false,
     }));
-    assert!(app.viewer.scrolling());
+    assert!(app.tab.viewer.scrolling());
     settle_scroll(&mut app);
-    let forward = app.viewer.reading_position();
+    let forward = app.tab.viewer.reading_position();
     assert_eq!(forward.page, jumped.page);
     assert!((forward.top - jumped.top).abs() < 2.0);
     assert!(app.can_navigate_back());
@@ -3292,7 +3298,7 @@ fn opened_primes_tile_budget_before_batched_prefetch_tiles() {
             scale_factor: Some(1.75),
             ..Options::default()
         });
-        probe.opening = Some(Opening {
+        probe.tab.opening = Some(Opening {
             request: 1,
             path: doc.path.clone(),
         });
@@ -3300,7 +3306,7 @@ fn opened_primes_tile_budget_before_batched_prefetch_tiles() {
             request: 1,
             info: Arc::clone(&doc),
         });
-        probe.viewer.wanted(0..0).tiles
+        probe.tab.viewer.wanted(0..0).tiles
     };
     let tile_bytes = (engine::TILE as usize) * (engine::TILE as usize) * 4;
     assert!(
@@ -3313,7 +3319,7 @@ fn opened_primes_tile_budget_before_batched_prefetch_tiles() {
         scale_factor: Some(1.75),
         ..Options::default()
     });
-    app.opening = Some(Opening {
+    app.tab.opening = Some(Opening {
         request: 1,
         path: doc.path.clone(),
     });
@@ -3335,10 +3341,10 @@ fn opened_primes_tile_budget_before_batched_prefetch_tiles() {
     app.sync();
 
     assert!(
-        app.viewer.is_complete(),
+        app.tab.viewer.is_complete(),
         "prefetch tiles in the initial drain batch must not evict visible page-0 tiles"
     );
-    assert!(app.viewer.wanted(0..0).tiles.is_empty());
+    assert!(app.tab.viewer.wanted(0..0).tiles.is_empty());
 }
 
 #[test]
@@ -3359,11 +3365,11 @@ fn frame_mark_flushes_ready_opening_document_before_first_draw() {
     }
 
     // Opening in progress, but engine has no events queued yet: do not stall.
-    app.opening = Some(Opening {
+    app.tab.opening = Some(Opening {
         request: 1,
         path: PathBuf::from("slow.pdf"),
     });
-    app.pending.store(false, Ordering::SeqCst);
+    app.tab.pending.store(false, Ordering::SeqCst);
     {
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
         ui.simulate([redraw()]);
@@ -3375,7 +3381,7 @@ fn frame_mark_flushes_ready_opening_document_before_first_draw() {
     }
 
     // Opening document already has queued engine events: flush once before Frame 1 draws.
-    app.pending.store(true, Ordering::SeqCst);
+    app.tab.pending.store(true, Ordering::SeqCst);
     {
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
         ui.simulate([redraw(), redraw()]);
@@ -3390,7 +3396,7 @@ fn frame_mark_flushes_ready_opening_document_before_first_draw() {
 #[test]
 fn initial_window_show_runs_once_with_theme_canvas_color() {
     let (mut app, _) = App::boot(Options::default());
-    app.window_shown = false;
+    app.window_rt.shown = false;
 
     assert_ne!(
         native_window::window_canvas_color(Palette::DARK),
@@ -3398,10 +3404,10 @@ fn initial_window_show_runs_once_with_theme_canvas_color() {
     );
 
     let _ = app.update(Message::WindowSize(Size::new(1360.0, 870.0)));
-    assert!(app.window_shown);
+    assert!(app.window_rt.shown);
 
     let _ = app.update(Message::ScaleFactor(1.75));
-    assert!(app.window_shown);
+    assert!(app.window_rt.shown);
 }
 
 #[test]
@@ -3417,7 +3423,9 @@ fn annotation_dirty_leave_prompt_save_reopen_and_raster_export_respect_eye_toggl
         sidebar: Some("hidden".into()),
         ..Options::default()
     });
-    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
     assert!(!app.is_dirty());
 
     // Enter annotation mode, draw a filled red rectangle on page 0.
@@ -3445,14 +3453,15 @@ fn annotation_dirty_leave_prompt_save_reopen_and_raster_export_respect_eye_toggl
         Size::new(612.0, 792.0),
         Point::new(360.0, 320.0),
     );
-    assert!(app.annotation.pointer_down(hit0, false).consumed);
-    app.annotation
+    assert!(app.tab.annotation.pointer_down(hit0, false).consumed);
+    app.tab
+        .annotation
         .pointer_drag(hit1.point_vis, hit1.transform, PointerMods::default());
-    assert!(app.annotation.pointer_up().recorded_edit);
+    assert!(app.tab.annotation.pointer_up().recorded_edit);
     app.record_annotation_undo();
 
     // Annotation-only edit marks App dirty even when page edits are clean.
-    assert!(!app.edits.dirty());
+    assert!(!app.tab.edits.dirty());
     assert!(app.is_dirty());
     assert!(app.title().starts_with("● "));
 
@@ -3466,12 +3475,12 @@ fn annotation_dirty_leave_prompt_save_reopen_and_raster_export_respect_eye_toggl
     // Reopen the saved PDF: lossless annotations load automatically via AnnotationsLoaded!
     app.open(pdf_path.clone());
     settle(&mut app, |a| {
-        a.opening.is_none()
+        a.tab.opening.is_none()
             && a.document().is_some_and(|d| d.path == pdf_path)
-            && a.annotation.total_count() == 1
+            && a.tab.annotation.total_count() == 1
     });
-    assert_eq!(app.annotation.total_count(), 1);
-    assert!(app.annotation.visible);
+    assert_eq!(app.tab.annotation.total_count(), 1);
+    assert!(app.tab.annotation.visible);
     assert!(!app.is_dirty());
 
     // Raster PNG export with Eye ON vs Eye OFF produces different pixels!
@@ -3482,13 +3491,13 @@ fn annotation_dirty_leave_prompt_save_reopen_and_raster_export_respect_eye_toggl
     };
     let out_visible = root.join("export_visible");
     let snap_vis = app.annotation_export_snapshot();
-    let req_vis = app.engine.export_raster_with_annotations(
+    let req_vis = app.tab.engine.export_raster_with_annotations(
         out_visible.clone(),
         settings,
         Some(vec![0]),
         Some(snap_vis),
     );
-    app.pending_job = Some(PendingJob {
+    app.jobs.pending_job = Some(PendingJob {
         request: req_vis,
         doc: app.document().unwrap().id,
         kind: JobKind::Raster,
@@ -3498,16 +3507,16 @@ fn annotation_dirty_leave_prompt_save_reopen_and_raster_export_respect_eye_toggl
 
     // Toggle Eye OFF and export again.
     let _ = app.update(Message::Annotation(AnnotationMessage::ToggleVisible));
-    assert!(!app.annotation.visible);
+    assert!(!app.tab.annotation.visible);
     let out_hidden = root.join("export_hidden");
     let snap_hid = app.annotation_export_snapshot();
-    let req_hid = app.engine.export_raster_with_annotations(
+    let req_hid = app.tab.engine.export_raster_with_annotations(
         out_hidden.clone(),
         settings,
         Some(vec![0]),
         Some(snap_hid),
     );
-    app.pending_job = Some(PendingJob {
+    app.jobs.pending_job = Some(PendingJob {
         request: req_hid,
         doc: app.document().unwrap().id,
         kind: JobKind::Raster,
@@ -3545,7 +3554,7 @@ fn empty_window_opens_document_via_welcome_button_dialog_recent_and_drop() {
             ..Options::default()
         });
         assert!(app.document().is_none());
-        assert!(!app.annotation.is_dirty());
+        assert!(!app.tab.annotation.is_dirty());
         assert!(!app.is_dirty());
 
         // 1. Welcome screen primary button is reachable and emits `Message::OpenDialog`.
@@ -3567,9 +3576,11 @@ fn empty_window_opens_document_via_welcome_button_dialog_recent_and_drop() {
         //    without being swallowed by `request_leave`.
         let _ = app.update(Message::Open(Some(fixture_path())));
         assert!(app.dialog.is_none());
-        assert!(app.opening.is_some());
-        settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
-        assert_eq!(app.viewer.page_count(), 3);
+        assert!(app.tab.opening.is_some());
+        settle(&mut app, |a| {
+            a.tab.opening.is_none() && a.document().is_some()
+        });
+        assert_eq!(app.tab.viewer.page_count(), 3);
         assert!(!app.is_dirty());
 
         // 3. Close document -> return to empty welcome state -> open via File Drop.
@@ -3581,16 +3592,20 @@ fn empty_window_opens_document_via_welcome_button_dialog_recent_and_drop() {
             path: fixture_path(),
             point: Some(Point::new(680.0, 420.0)),
         });
-        settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
-        assert_eq!(app.viewer.page_count(), 3);
+        settle(&mut app, |a| {
+            a.tab.opening.is_none() && a.document().is_some()
+        });
+        assert_eq!(app.tab.viewer.page_count(), 3);
 
         // 4. Close again -> open via `Message::OpenRecent`.
         let _ = app.update(Message::CloseDocument);
         assert!(app.document().is_none());
         assert!(!app.is_dirty());
         let _ = app.update(Message::OpenRecent(fixture_path()));
-        settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
-        assert_eq!(app.viewer.page_count(), 3);
+        settle(&mut app, |a| {
+            a.tab.opening.is_none() && a.document().is_some()
+        });
+        assert_eq!(app.tab.viewer.page_count(), 3);
     }
 }
 
@@ -3601,7 +3616,9 @@ fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edi
         sidebar: Some("hidden".into()),
         ..Options::default()
     });
-    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
 
     // 1. Draw a rectangle on page 0.
     let _ = app.update(Message::Annotation(AnnotationMessage::ToggleMode));
@@ -3622,29 +3639,31 @@ fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edi
         Size::new(612.0, 792.0),
         Point::new(300.0, 260.0),
     );
-    assert!(app.annotation.pointer_down(hit0, false).consumed);
-    app.annotation
+    assert!(app.tab.annotation.pointer_down(hit0, false).consumed);
+    app.tab
+        .annotation
         .pointer_drag(hit1.point_vis, hit1.transform, PointerMods::default());
-    assert!(app.annotation.pointer_up().recorded_edit);
-    assert!(app.annotation.selected().is_none());
+    assert!(app.tab.annotation.pointer_up().recorded_edit);
+    assert!(app.tab.annotation.selected().is_none());
     app.record_annotation_undo();
-    assert_eq!(app.undo_timeline.len(), 1);
+    assert_eq!(app.tab.undo_timeline.len(), 1);
 
     // Select the drawn rectangle before adjusting its stroke width and opacity sliders.
     let _ = app.update(Message::Annotation(AnnotationMessage::SelectTool(
         ToolId::Select,
     )));
-    assert!(app.annotation.pointer_down(hit0, false).consumed);
-    let _ = app.annotation.pointer_up();
-    assert!(app.annotation.selected().is_some());
+    assert!(app.tab.annotation.pointer_down(hit0, false).consumed);
+    let _ = app.tab.annotation.pointer_up();
+    assert!(app.tab.annotation.selected().is_some());
 
     // 2. Drag StrokeWidth slider across 8 ticks -> App::undo_timeline grows by only 1!
     for w in [3.0, 4.0, 5.5, 7.0, 8.5, 9.5, 11.0, 12.0] {
         let _ = app.update(Message::Annotation(AnnotationMessage::SetStrokeWidth(w)));
     }
-    assert_eq!(app.undo_timeline.len(), 2);
+    assert_eq!(app.tab.undo_timeline.len(), 2);
     assert!(
-        (app.annotation
+        (app.tab
+            .annotation
             .selected_annotation()
             .unwrap()
             .style
@@ -3657,30 +3676,41 @@ fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edi
     // 3. Rotate page 0, Undo while busy (guarded without corrupting timeline!), settle,
     //    then Undo that page rotation and drag Opacity: PageEdit redo stack must clear symmetrically.
     let _ = app.update(Message::Rotate(1));
-    assert_eq!(app.undo_timeline.len(), 3);
+    assert_eq!(app.tab.undo_timeline.len(), 3);
     // Pressing Undo while engine edit is still in-flight preserves the timeline entry cleanly!
     let _ = app.update(Message::Undo);
-    assert_eq!(app.undo_timeline.len(), 3);
-    assert!(app.redo_timeline.is_empty());
+    assert_eq!(app.tab.undo_timeline.len(), 3);
+    assert!(app.tab.redo_timeline.is_empty());
 
     settle(&mut app, |a| !a.document_busy());
     let _ = app.update(Message::Undo);
     settle(&mut app, |a| !a.document_busy());
-    assert!(app.edits.can_redo());
+    assert!(app.tab.edits.can_redo());
     assert!(app.can_redo());
 
     for op in [0.85, 0.7, 0.55, 0.4] {
         let _ = app.update(Message::Annotation(AnnotationMessage::SetOpacity(op)));
     }
-    assert!(!app.edits.can_redo());
+    assert!(!app.tab.edits.can_redo());
     assert!(!app.can_redo());
-    assert_eq!(app.undo_timeline.len(), 3);
+    assert_eq!(app.tab.undo_timeline.len(), 3);
 
     // 4. Three Undos cleanly revert: Opacity drag -> StrokeWidth drag -> Creation!
     let _ = app.update(Message::Undo);
-    assert!((app.annotation.selected_annotation().unwrap().style.opacity - 1.0).abs() < 1e-6);
     assert!(
-        (app.annotation
+        (app.tab
+            .annotation
+            .selected_annotation()
+            .unwrap()
+            .style
+            .opacity
+            - 1.0)
+            .abs()
+            < 1e-6
+    );
+    assert!(
+        (app.tab
+            .annotation
             .selected_annotation()
             .unwrap()
             .style
@@ -3692,7 +3722,8 @@ fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edi
 
     let _ = app.update(Message::Undo);
     assert!(
-        (app.annotation
+        (app.tab
+            .annotation
             .selected_annotation()
             .unwrap()
             .style
@@ -3703,7 +3734,7 @@ fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edi
     );
 
     let _ = app.update(Message::Undo);
-    assert!(!app.annotation.has_any_annotations());
+    assert!(!app.tab.annotation.has_any_annotations());
     assert!(!app.is_dirty());
 }
 
@@ -3722,14 +3753,16 @@ fn multi_tab_open_dedup_switch_preserve_state_and_dirty_close_protection() {
         chrome: Some(theme::ChromeStyle::MacOs),
         ..Options::default()
     });
-    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
 
     // Single document: 1 tab slot, tab bar hidden (`secondary_toolbar_height == 0.0`).
     assert_eq!(app.tab_entries().len(), 1);
     assert_eq!(app.secondary_toolbar_height(), 0.0);
 
     // Navigate to page 2 and make an edit on doc A.
-    app.viewer.go_to_page(2);
+    app.tab.viewer.go_to_page(2);
     let _ = app.update(Message::Rotate(1));
     settle(&mut app, |a| !a.document_busy());
     assert!(app.is_dirty());
@@ -3737,7 +3770,7 @@ fn multi_tab_open_dedup_switch_preserve_state_and_dirty_close_protection() {
     // Open doc B -> opens in a 2nd tab without losing doc A's unsaved edit!
     let _ = app.update(Message::Open(Some(doc_b.clone())));
     settle(&mut app, |a| {
-        a.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
+        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
     });
     assert_eq!(app.tab_entries().len(), 2);
     assert_eq!(app.active_tab, 1);
@@ -3752,7 +3785,7 @@ fn multi_tab_open_dedup_switch_preserve_state_and_dirty_close_protection() {
     assert_eq!(app.tab_entries().len(), 2);
     assert_eq!(app.active_tab, 0);
     assert_eq!(app.document().unwrap().path, doc_a);
-    assert_eq!(app.viewer.current_page(), 2);
+    assert_eq!(app.tab.viewer.current_page(), 2);
     assert!(app.is_dirty());
 
     // StepTab cycles cleanly to tab 1.
@@ -3791,7 +3824,9 @@ fn tab_drag_tear_off_and_drag_back_cancel_animate_remaining_tab_width() {
         chrome: Some(theme::ChromeStyle::MacOs),
         ..Options::default()
     });
-    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
     assert_eq!(app.tab_entries().len(), 2);
     assert_eq!(app.secondary_toolbar_height(), theme::TAB_BAR_HEIGHT);
 
@@ -3886,12 +3921,16 @@ fn multi_file_drop_opens_first_active_and_rest_in_background_without_flicker() {
     // All three tabs are registered immediately; only the first is active (no rapid flicker).
     assert_eq!(app.tab_entries().len(), 3);
     assert_eq!(app.active_tab, 0);
-    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
     assert_eq!(app.document().unwrap().path, doc_a);
 
     // Switching to background tab 2 immediately displays doc_c once settled.
     let _ = app.update(Message::TabPress(2));
-    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
     assert_eq!(app.active_tab, 2);
     assert_eq!(app.document().unwrap().path, doc_c);
 
@@ -3915,13 +3954,15 @@ fn open_in_tabs_toggle_controls_external_open_tab_vs_separate_window() {
         chrome: Some(theme::ChromeStyle::MacOs),
         ..Options::default()
     });
-    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
     assert!(app.open_in_tabs);
 
     // With open_in_tabs = true: external open adds a tab in the current window.
     let _ = app.update(Message::OpenExternal(doc_b.clone()));
     settle(&mut app, |a| {
-        a.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
+        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
     });
     assert_eq!(app.tab_entries().len(), 2);
 
@@ -3952,7 +3993,9 @@ fn tab_drag_reorders_tabs_inside_bar_and_preserves_active_tab() {
         chrome: Some(theme::ChromeStyle::MacOs),
         ..Options::default()
     });
-    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
     assert_eq!(app.tab_entries().len(), 3);
     assert_eq!(app.tab_entries()[0].title, "one.pdf");
     assert_eq!(app.tab_entries()[1].title, "two.pdf");
@@ -3991,24 +4034,26 @@ fn insert_blank_page_adds_page_after_active_and_undoes_cleanly() {
         chrome: Some(theme::ChromeStyle::MacOs),
         ..Options::default()
     });
-    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
-    let initial_pages = app.viewer.page_count();
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
+    let initial_pages = app.tab.viewer.page_count();
     assert!(initial_pages >= 2);
 
     // Move to page 1 (0-based index 0) and insert a blank page right after it.
-    app.viewer.go_to_page(0);
+    app.tab.viewer.go_to_page(0);
     let _ = app.update(Message::InsertBlankPage);
     settle(&mut app, |a| !a.document_busy());
-    assert_eq!(app.viewer.page_count(), initial_pages + 1);
+    assert_eq!(app.tab.viewer.page_count(), initial_pages + 1);
     assert!(app.is_dirty());
     // Focus moves to the newly inserted blank page (index 1, 1-based page 2).
     assert_eq!(app.current_page(), 1);
-    assert_eq!(app.page_input, "2");
+    assert_eq!(app.tab.page_input, "2");
 
     // Undo removes the inserted blank page cleanly.
     let _ = app.update(Message::Undo);
     settle(&mut app, |a| !a.document_busy());
-    assert_eq!(app.viewer.page_count(), initial_pages);
+    assert_eq!(app.tab.viewer.page_count(), initial_pages);
     assert!(!app.is_dirty());
 }
 
@@ -4018,10 +4063,12 @@ fn alt_drag_clones_page_with_mid_drag_flyback_and_undo() {
         file: Some(fixture_path()),
         ..Options::default()
     });
-    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
-    let initial_pages = app.viewer.page_count();
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
+    let initial_pages = app.tab.viewer.page_count();
     assert_eq!(initial_pages, 3);
-    assert_eq!(app.order.as_sources(), &[0, 1, 2]);
+    assert_eq!(app.tab.order.as_sources(), &[0, 1, 2]);
 
     // Normal move-drag previews reordering source 0 to slot 2.
     let _ = app.update(Message::SidebarPageDrag {
@@ -4031,7 +4078,7 @@ fn alt_drag_clones_page_with_mid_drag_flyback_and_undo() {
         clone: false,
         commit: false,
     });
-    assert_eq!(app.order.as_sources(), &[1, 2, 0]);
+    assert_eq!(app.tab.order.as_sources(), &[1, 2, 0]);
     assert_eq!(app.clone_drag_slot_for(file_drop::Zone::Sidebar), None);
 
     // Pressing Alt mid-drag restores original order (triggering FLIP fly-back)
@@ -4043,7 +4090,7 @@ fn alt_drag_clones_page_with_mid_drag_flyback_and_undo() {
         clone: true,
         commit: false,
     });
-    assert_eq!(app.order.as_sources(), &[0, 1, 2]);
+    assert_eq!(app.tab.order.as_sources(), &[0, 1, 2]);
     assert_eq!(app.clone_drag_slot_for(file_drop::Zone::Sidebar), Some(2));
 
     // Releasing with Alt held clones source 0 at slot 2.
@@ -4056,16 +4103,16 @@ fn alt_drag_clones_page_with_mid_drag_flyback_and_undo() {
     });
     assert!(app.document_busy());
     settle(&mut app, |a| !a.document_busy());
-    assert_eq!(app.viewer.page_count(), 4);
-    assert_eq!(app.order.as_sources(), &[0, 1, 3, 2]);
+    assert_eq!(app.tab.viewer.page_count(), 4);
+    assert_eq!(app.tab.order.as_sources(), &[0, 1, 3, 2]);
     assert_eq!(app.clone_drag_slot_for(file_drop::Zone::Sidebar), None);
     assert!(app.is_dirty());
 
     // Undo removes only the cloned page and restores the original 3 pages.
     let _ = app.update(Message::Undo);
     settle(&mut app, |a| !a.document_busy());
-    assert_eq!(app.viewer.page_count(), 3);
-    assert_eq!(app.order.as_sources(), &[0, 1, 2]);
+    assert_eq!(app.tab.viewer.page_count(), 3);
+    assert_eq!(app.tab.order.as_sources(), &[0, 1, 2]);
     assert!(!app.is_dirty());
 }
 
@@ -4075,21 +4122,23 @@ fn viewer_wheel_scroll_reveals_active_page_in_sidebar_consistently() {
         file: Some(fixture_path()),
         ..Options::default()
     });
-    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
     // Use a short sidebar height so page 3 is initially below the sidebar viewport.
     app.sidebar.open = true;
     app.sidebar.show(sidebar::Tab::Pages);
     app.sidebar.set_pages_size(
         Size::new(220.0, 160.0),
-        app.viewer.page_count(),
-        &app.order,
-        &app.viewer_order,
+        app.tab.viewer.page_count(),
+        &app.tab.order,
+        &app.tab.viewer_order,
     );
     assert_eq!(app.current_page(), 0);
     assert_eq!(app.sidebar.offset, 0.0);
 
     // Smooth wheel-scroll the viewer down to the last page via Message::Animate.
-    app.viewer.wheel_by(0.0, 10_000.0);
+    app.tab.viewer.wheel_by(0.0, 10_000.0);
     let start = Instant::now();
     for step in 1..=40 {
         let _ = app.update(Message::Animate(start + Duration::from_millis(step * 16)));
@@ -4107,16 +4156,18 @@ fn organizer_selection_syncs_and_animates_sidebar_when_manually_opened() {
         file: Some(fixture_path()),
         ..Options::default()
     });
-    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
     let _ = app.update(Message::SetView(ViewMode::Organizer));
     // Manually open the sidebar in Organizer with a short height so page 3 is offscreen.
     let _ = app.update(Message::ToggleSidebar);
     app.sidebar.show(sidebar::Tab::Pages);
     app.sidebar.set_pages_size(
         Size::new(220.0, 160.0),
-        app.viewer.page_count(),
-        &app.order,
-        &app.viewer_order,
+        app.tab.viewer.page_count(),
+        &app.tab.order,
+        &app.tab.viewer_order,
     );
     assert!(app.sidebar.open);
     assert_eq!(app.sidebar.offset, 0.0);
@@ -4156,10 +4207,12 @@ fn annotation_mode_image_drop_inserts_on_canvas_and_opens_outside_canvas() {
         file: Some(fixture_path()),
         ..Options::default()
     });
-    settle(&mut app, |a| a.opening.is_none() && a.document().is_some());
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
     let pdf_doc_id = app.document().unwrap().id;
     let _ = app.update(Message::Annotation(AnnotationMessage::ToggleMode));
-    assert!(app.annotation.mode_open);
+    assert!(app.tab.annotation.mode_open);
 
     // 1. Dropping image onto the viewer canvas in Annotation Mode inserts an image annotation.
     let canvas = app.viewer_canvas_bounds();
@@ -4169,8 +4222,8 @@ fn annotation_mode_image_drop_inserts_on_canvas_and_opens_outside_canvas() {
         point: Some(canvas_center),
     });
     assert_eq!(app.document().unwrap().id, pdf_doc_id);
-    assert_eq!(app.annotation.total_count(), 1);
-    assert!(app.annotation.selected().is_none());
+    assert_eq!(app.tab.annotation.total_count(), 1);
+    assert!(app.tab.annotation.selected().is_none());
 
     // 2. Clipboard paste in Annotation Mode inserts image and text annotations with Undo.
     let (_, _, png) = crate::annotation::image_store::encode_rgba_image(&rgba).unwrap();
@@ -4182,10 +4235,10 @@ fn annotation_mode_image_drop_inserts_on_canvas_and_opens_outside_canvas() {
     app.insert_clipboard_annotation(crate::annotation::clipboard::ClipboardContent::Text(
         "粘贴文本批注".to_string(),
     ));
-    assert_eq!(app.annotation.total_count(), 3);
-    assert!(app.annotation.selected().is_none());
+    assert_eq!(app.tab.annotation.total_count(), 3);
+    assert!(app.tab.annotation.selected().is_none());
     let _ = app.update(Message::Undo);
-    assert_eq!(app.annotation.total_count(), 2);
+    assert_eq!(app.tab.annotation.total_count(), 2);
 
     // 3. Dropping image OUTSIDE the canvas (top draggable chrome bar) opens the image file normally.
     let top_chrome = Point::new(canvas.center_x(), 10.0);
@@ -4193,7 +4246,7 @@ fn annotation_mode_image_drop_inserts_on_canvas_and_opens_outside_canvas() {
         path: img_path.clone(),
         point: Some(top_chrome),
     });
-    assert!(app.opening.is_some());
+    assert!(app.tab.opening.is_some());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -4223,20 +4276,20 @@ fn check_updates_keeps_about_dialog_open_and_shows_toast() {
 fn trackpad_magnify_and_smart_magnify_handle_reader_organizer_and_guards() {
     let (mut app, _) = App::boot(Options::default());
     app.open(fixture_path());
-    settle(&mut app, |app| app.viewer.document().is_some());
+    settle(&mut app, |app| app.tab.viewer.document().is_some());
     let insets = app.reader_insets_at(app.window_size.width);
     let inside_reader = Point::new(insets.left + 200.0, insets.top + 200.0);
     let outside_reader = Point::new(4.0, 4.0);
 
     // 1. Pinch inside reader zooms in; pinch outside reader (toolbar/chrome) is ignored.
-    let initial_zoom = app.viewer.zoom();
+    let initial_zoom = app.tab.viewer.zoom();
     let _ = app.update(Message::TrackpadGesture(
         native_window::TrackpadGesture::Magnify {
             magnification: 0.2,
             position: outside_reader,
         },
     ));
-    assert!((app.viewer.zoom() - initial_zoom).abs() < 1e-4);
+    assert!((app.tab.viewer.zoom() - initial_zoom).abs() < 1e-4);
 
     let _ = app.update(Message::TrackpadGesture(
         native_window::TrackpadGesture::Magnify {
@@ -4244,8 +4297,8 @@ fn trackpad_magnify_and_smart_magnify_handle_reader_organizer_and_guards() {
             position: inside_reader,
         },
     ));
-    assert!(app.viewer.zoom() > initial_zoom);
-    assert_eq!(app.viewer.fit(), Fit::Manual);
+    assert!(app.tab.viewer.zoom() > initial_zoom);
+    assert_eq!(app.tab.viewer.fit(), Fit::Manual);
 
     // 2. Two-finger smart zoom restores Fit::Width from manual zoom with a smooth transition,
     //    and tiny trackpad tap-release scroll jitter does not kill the transition.
@@ -4254,7 +4307,7 @@ fn trackpad_magnify_and_smart_magnify_handle_reader_organizer_and_guards() {
             position: inside_reader,
         },
     ));
-    assert_eq!(app.viewer.fit(), Fit::Width);
+    assert_eq!(app.tab.viewer.fit(), Fit::Width);
     assert!(app.view_transition.is_some());
     let _ = app.update(Message::Viewer(Interaction::Scrolled { dx: 0.5, dy: 1.0 }));
     assert!(
@@ -4263,7 +4316,7 @@ fn trackpad_magnify_and_smart_magnify_handle_reader_organizer_and_guards() {
     );
 
     // 3. Dialogs block trackpad zoom gestures.
-    let zoom_before_dialog = app.viewer.zoom();
+    let zoom_before_dialog = app.tab.viewer.zoom();
     let _ = app.update(Message::ShowAbout);
     let _ = app.update(Message::TrackpadGesture(
         native_window::TrackpadGesture::Magnify {
@@ -4271,13 +4324,13 @@ fn trackpad_magnify_and_smart_magnify_handle_reader_organizer_and_guards() {
             position: inside_reader,
         },
     ));
-    assert!((app.viewer.zoom() - zoom_before_dialog).abs() < 1e-4);
+    assert!((app.tab.viewer.zoom() - zoom_before_dialog).abs() < 1e-4);
     app.dialog = None;
 
     // 4. Two-finger rotate tracks finger angle 1:1 live, snaps back to 0° if released early,
     //    and commits a 90° rotation seamlessly from the released angle past 30°.
-    let source0 = app.viewer_order.source_at(0);
-    assert_eq!(app.edits.current().rotation_of(source0), 0);
+    let source0 = app.tab.viewer_order.source_at(0);
+    assert_eq!(app.tab.edits.current().rotation_of(source0), 0);
 
     // Tiny twist within deadzone (< 4°) does not enter live rotation.
     let _ = app.update(Message::TrackpadGesture(
@@ -4304,7 +4357,7 @@ fn trackpad_magnify_and_smart_magnify_handle_reader_organizer_and_guards() {
             .is_some_and(|a| a > 0.25 && a < 0.4),
         "expected live clockwise preview angle"
     );
-    assert_eq!(app.edits.current().rotation_of(source0), 0);
+    assert_eq!(app.tab.edits.current().rotation_of(source0), 0);
 
     // Releasing below 30° snaps back to 0° without modifying the document.
     let _ = app.update(Message::TrackpadGesture(
@@ -4314,7 +4367,7 @@ fn trackpad_magnify_and_smart_magnify_handle_reader_organizer_and_guards() {
             ended: true,
         },
     ));
-    assert_eq!(app.edits.current().rotation_of(source0), 0);
+    assert_eq!(app.tab.edits.current().rotation_of(source0), 0);
     assert!(
         app.edit_animation
             .as_ref()
@@ -4358,20 +4411,20 @@ fn trackpad_magnify_and_smart_magnify_handle_reader_organizer_and_guards() {
             ended: true,
         },
     ));
-    assert_eq!(app.edits.current().rotation_of(source0), 1);
+    assert_eq!(app.tab.edits.current().rotation_of(source0), 1);
     settle(&mut app, |app| !app.document_busy());
 
     // 4b. In double-page layout, rotating with the pointer over page 1 rotates page 1
     //     without changing the active page (page 0).
     let _ = app.update(Message::SetReadingLayout(true));
-    app.viewer.focus_page(0);
-    let page1_rect = app.viewer.page_rect(1);
+    app.tab.viewer.focus_page(0);
+    let page1_rect = app.tab.viewer.page_rect(1);
     let page1_window_pt = Point::new(
         insets.left + page1_rect.center_x(),
         insets.top + page1_rect.center_y(),
     );
-    let source1 = app.viewer_order.source_at(1);
-    assert_eq!(app.edits.current().rotation_of(source1), 0);
+    let source1 = app.tab.viewer_order.source_at(1);
+    assert_eq!(app.tab.edits.current().rotation_of(source1), 0);
     let _ = app.update(Message::TrackpadGesture(
         native_window::TrackpadGesture::Rotate {
             degrees: -44.0,
@@ -4386,19 +4439,292 @@ fn trackpad_magnify_and_smart_magnify_handle_reader_organizer_and_guards() {
             ended: true,
         },
     ));
-    assert_eq!(app.edits.current().rotation_of(source1), 1);
-    assert_eq!(app.edits.current().rotation_of(source0), 1);
+    assert_eq!(app.tab.edits.current().rotation_of(source1), 1);
+    assert_eq!(app.tab.edits.current().rotation_of(source0), 1);
     assert_eq!(app.current_page(), 0);
     settle(&mut app, |app| !app.document_busy());
 
     // 5. In Organizer view, pinch adjusts the thumbnail grid track size.
     let _ = app.update(Message::SetView(ViewMode::Organizer));
-    let track_before = app.organizer.track;
+    let track_before = app.tab.organizer.track;
     let _ = app.update(Message::TrackpadGesture(
         native_window::TrackpadGesture::Magnify {
             magnification: 0.15,
             position: inside_reader,
         },
     ));
-    assert!(app.organizer.track > track_before);
+    assert!(app.tab.organizer.track > track_before);
+}
+
+#[test]
+fn switching_tabs_preserves_crop_session_per_tab() {
+    let dir = std::env::temp_dir().join(format!(
+        "folio-crop-tab-preserve-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc_a = dir.join("doc-a.pdf");
+    let doc_b = dir.join("doc-b.pdf");
+    std::fs::copy(fixture_path(), &doc_a).unwrap();
+    std::fs::copy(fixture_path(), &doc_b).unwrap();
+
+    let (mut app, _) = App::boot(Options {
+        file: Some(doc_a.clone()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
+
+    // Open a second tab and wait for it to load, then switch back to Tab 0.
+    let _ = app.update(Message::OpenExternal(doc_b.clone()));
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
+    });
+    assert_eq!(app.tab_slots.len(), 2);
+    assert_eq!(app.active_tab, 1);
+
+    let _ = app.update(Message::SelectTab(0));
+    assert_eq!(app.active_tab, 0);
+
+    // Enable crop mode on Tab 0.
+    let _ = app.update(Message::CropToggle);
+    assert!(app.tab.crop.is_some());
+
+    // Switch to Tab 1: crop must be None.
+    let _ = app.update(Message::SelectTab(1));
+    assert_eq!(app.active_tab, 1);
+    assert!(app.tab.crop.is_none());
+
+    // Switch back to Tab 0: crop must be preserved.
+    let _ = app.update(Message::SelectTab(0));
+    assert_eq!(app.active_tab, 0);
+    assert!(app.tab.crop.is_some());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn closing_tab_with_active_crop_does_not_leak_crop_to_next_tab() {
+    let dir = std::env::temp_dir().join(format!(
+        "folio-crop-tab-close-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc_a = dir.join("doc-a.pdf");
+    let doc_b = dir.join("doc-b.pdf");
+    std::fs::copy(fixture_path(), &doc_a).unwrap();
+    std::fs::copy(fixture_path(), &doc_b).unwrap();
+
+    let (mut app, _) = App::boot(Options {
+        file: Some(doc_a.clone()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
+
+    let _ = app.update(Message::OpenExternal(doc_b.clone()));
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
+    });
+    let _ = app.update(Message::SelectTab(0));
+    assert_eq!(app.active_tab, 0);
+
+    // Enable crop mode on Tab 0, then close Tab 0.
+    let _ = app.update(Message::CropToggle);
+    assert!(app.tab.crop.is_some());
+
+    let _ = app.update(Message::CloseTab(0));
+    assert!(
+        app.tab.crop.is_none(),
+        "Closing a tab with active crop must not leak the crop session to the newly activated tab"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dormant_tab_events_do_not_wake_active_tab_and_drain_on_return() {
+    let dir = std::env::temp_dir().join(format!(
+        "folio-dormant-wake-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc_a = dir.join("doc-a.pdf");
+    let doc_b = dir.join("doc-b.pdf");
+    std::fs::copy(fixture_path(), &doc_a).unwrap();
+    std::fs::copy(fixture_path(), &doc_b).unwrap();
+
+    let (mut app, _) = App::boot(Options {
+        file: Some(doc_a.clone()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
+    let _ = app.update(Message::OpenExternal(doc_b.clone()));
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
+    });
+    assert_eq!(app.active_tab, 1);
+
+    // Tab 0 is dormant: its active_flag must be false, while active Tab 1 is true.
+    let dormant = app.tab_slots[0]
+        .session
+        .as_ref()
+        .expect("tab 0 should hold a dormant session");
+    assert!(!dormant.active_flag.load(Ordering::Acquire));
+    assert!(app.tab.active_flag.load(Ordering::Acquire));
+
+    // Drain any settled events and verify active tab's pending stays false.
+    let _ = app.drain();
+    assert!(!app.tab.pending.load(Ordering::Acquire));
+
+    // Switch back to Tab 0: active_flag must be restored to true.
+    let _ = app.update(Message::SelectTab(0));
+    assert_eq!(app.active_tab, 0);
+    assert!(app.tab.active_flag.load(Ordering::Acquire));
+    let dormant_b = app.tab_slots[1]
+        .session
+        .as_ref()
+        .expect("tab 1 should hold a dormant session");
+    assert!(!dormant_b.active_flag.load(Ordering::Acquire));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn select_tab_and_tab_press_blocked_while_opening() {
+    let dir = std::env::temp_dir().join(format!(
+        "folio-opening-guard-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc_a = dir.join("doc-a.pdf");
+    let doc_b = dir.join("doc-b.pdf");
+    std::fs::copy(fixture_path(), &doc_a).unwrap();
+    std::fs::copy(fixture_path(), &doc_b).unwrap();
+
+    let (mut app, _) = App::boot(Options {
+        file: Some(doc_a.clone()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
+    let _ = app.update(Message::OpenExternal(doc_b.clone()));
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
+    });
+    let _ = app.update(Message::SelectTab(0));
+    assert_eq!(app.active_tab, 0);
+
+    // Simulate an in-flight document open on Tab 0.
+    app.tab.opening = Some(Opening {
+        request: 999,
+        path: doc_a.clone(),
+    });
+    app.toast = None;
+
+    let _ = app.update(Message::SelectTab(1));
+    assert_eq!(app.active_tab, 0);
+    assert!(app.toast.is_some());
+
+    app.toast = None;
+    let _ = app.update(Message::TabPress(1));
+    assert_eq!(app.active_tab, 0);
+    assert!(app.tab_drag.is_none());
+    assert!(app.toast.is_some());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn switching_tabs_invalidates_inflight_dialog_serial() {
+    let dir = std::env::temp_dir().join(format!(
+        "folio-dialog-serial-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc_a = dir.join("doc-a.pdf");
+    let doc_b = dir.join("doc-b.pdf");
+    std::fs::copy(fixture_path(), &doc_a).unwrap();
+    std::fs::copy(fixture_path(), &doc_b).unwrap();
+
+    let (mut app, _) = App::boot(Options {
+        file: Some(doc_a.clone()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
+    let _ = app.update(Message::OpenExternal(doc_b.clone()));
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
+    });
+    let _ = app.update(Message::SelectTab(0));
+    assert_eq!(app.active_tab, 0);
+
+    let serial_before = app.jobs.dialog_serial;
+    let _ = app.update(Message::SelectTab(1));
+    assert_eq!(app.active_tab, 1);
+    assert!(app.jobs.dialog_serial > serial_before);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn external_open_while_document_busy_queues_background_tab() {
+    let dir = std::env::temp_dir().join(format!(
+        "folio-busy-external-open-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc_a = dir.join("doc-a.pdf");
+    let doc_b = dir.join("doc-b.pdf");
+    std::fs::copy(fixture_path(), &doc_a).unwrap();
+    std::fs::copy(fixture_path(), &doc_b).unwrap();
+
+    let (mut app, _) = App::boot(Options {
+        file: Some(doc_a.clone()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
+    let doc_id = app.document().unwrap().id;
+    app.jobs.pending_job = Some(PendingJob {
+        request: 42,
+        doc: doc_id,
+        kind: engine::JobKind::Save,
+        path: doc_a.clone(),
+    });
+    assert!(app.document_busy());
+
+    let _ = app.update(Message::OpenExternal(doc_b.clone()));
+    assert_eq!(app.active_tab, 0);
+    assert_eq!(app.tab_slots.len(), 2);
+    assert_eq!(app.tab_slots[1].path.as_deref(), Some(doc_b.as_path()));
+    assert!(app.tab_slots[1].session.is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

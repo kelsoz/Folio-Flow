@@ -14,15 +14,18 @@ mod tests;
 mod types;
 mod update;
 
+use types::{
+    AsyncJobs, InteractionState, LeaveAction, PendingEdit, PendingJob, ToolbarHover, UndoEntry,
+    WindowRuntime,
+};
 pub(crate) use types::{EditAnimation, EditKind, Opening, PageEditAnimation};
 pub use types::{
     Find, LeaveChoice, Message, Once, Options, Toast, Tone, ToolbarControl, ViewMode, WindowAction,
 };
-use types::{LeaveAction, PendingEdit, PendingJob, UndoEntry};
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use iced::futures::StreamExt;
@@ -35,7 +38,7 @@ use crate::annotation::geometry::PageTransform;
 use crate::annotation::interaction::{PageHit, PointerMods};
 use crate::annotation::state::make_page_hit;
 use crate::annotation::{AnnotationMessage, AnnotationState, tool::ToolId};
-use crate::engine::{self, DocInfo, Engine, JobKind, Target, print};
+use crate::engine::{self, DocInfo, JobKind, Target, print};
 use crate::i18n::Language;
 use crate::motion::{Motion, Tween};
 use crate::preferences::{AccentStyle, FontRendering, HiddenPreferences, ThemeMode, WheelBehavior};
@@ -47,34 +50,14 @@ use crate::ui::{self, dialog, file_drop, icon, organizer, sidebar};
 use crate::web;
 
 pub struct App {
-    engine: Engine,
-    events: std::sync::mpsc::Receiver<engine::Event>,
     /// Shared channel used by every tab's [`Engine`] to wake the Iced loop.
     waker: mpsc::UnboundedSender<()>,
-    /// Set by the engine when it adds to `events`; while it is set, a
-    /// [`Message::Engine`] is on its way.
-    pending: Arc<AtomicBool>,
-    pub viewer: Viewer,
-    pub view_mode: ViewMode,
+    /// Active document tab session (single source of truth for per-tab state).
+    pub(crate) tab: tabs::TabSession,
     pub(crate) window_size: Size,
     pub(crate) view_transition: Option<ui::transition::Transition>,
-    pub order: PageOrder,
-    pub edits: EditHistory,
-    /// Physical source order currently loaded in the viewer.
-    pub(crate) viewer_order: PageOrder,
-    pub(super) navigation: navigation::History,
-    pub organizer: organizer::State,
     pub sidebar: sidebar::State,
-    pub annotation: AnnotationState,
-    pub crop: Option<ui::crop::CropSession>,
-    undo_timeline: Vec<UndoEntry>,
-    redo_timeline: Vec<UndoEntry>,
-    annotation_consumed_press: bool,
-    annotation_space_held: bool,
-    trackpad_rotate_accum: f32,
-    pending_rotate_start_angle: Option<f32>,
-    sidebar_resize_origin: Option<Option<f32>>,
-    reader_sidebar_open: bool,
+    gesture: InteractionState,
     pdf_layout_before_image: Option<(bool, bool)>,
     pub palette: Palette,
     pub(crate) chrome_style: theme::ChromeStyle,
@@ -85,53 +68,32 @@ pub struct App {
     pub motion: Motion,
     pub immersive: bool,
     presentation: Option<presentation::Session>,
-    pub toolbar_hover_control: Option<ToolbarControl>,
-    pub toolbar_hover_amount: Tween,
+    hover: ToolbarHover,
     pub window_maximized: bool,
     pub(crate) always_on_top: bool,
-    window_state_revision: u64,
-    saved_window: crate::preferences::WindowPreferences,
-    pending_initial_maximize_until: Option<Instant>,
-    window_prefs_save_at: Option<Instant>,
-    window_shown: bool,
-    last_menu_state: Option<macos_menu::MenuState>,
-    pub page_input: String,
-    pub find: Find,
+    window_rt: WindowRuntime,
     pub toast: Option<Toast>,
-    pub opening: Option<Opening>,
     pub more_open: bool,
     pub recent_menu_open: bool,
     pub can_merge_windows: bool,
     pub recent_files: Vec<PathBuf>,
     pub remember_reading: bool,
     pub open_in_tabs: bool,
-    window_focused: bool,
-    bring_to_front_on_ready: bool,
     reading_store: crate::reading::Store,
     reading_path: Option<PathBuf>,
-    reading_suppressed: bool,
     export_prefs: Option<crate::preferences::ExportPreferences>,
     pub external_drop: file_drop::State,
     pub(crate) clone_drag_slot: Option<(file_drop::Zone, u32)>,
     pub dialog: Option<dialog::State>,
     pub dialog_motion: Tween,
     pub presentation_fade: Tween,
-    dialog_serial: u64,
-    estimate_revision: u64,
-    leave_action: Option<LeaveAction>,
-    leave_after_save: bool,
-    pending_edit: Option<PendingEdit>,
-    pending_job: Option<PendingJob>,
-    pending_print: Option<(u64, u64)>,
+    jobs: AsyncJobs,
     pub(crate) edit_animation: Option<EditAnimation>,
     sidebar_animating: bool,
     organizer_animating: bool,
-    last_wanted: Option<(u64, engine::Wanted)>,
     modifiers: keyboard::Modifiers,
     options: Options,
-    /// Frames to wait before taking the requested screenshot.
-    screenshot_countdown: Option<u8>,
-    scroll_test: Option<ScrollTest>,
+    probe: DevProbe,
     /// Open document tabs (active slot has `session == None`; dormant slots hold
     /// their isolated [`tabs::TabSession`]). Hidden by UI when `<= 1`.
     pub(crate) tab_slots: Vec<tabs::TabSlot>,
@@ -144,11 +106,6 @@ pub struct App {
     pub(crate) hovered_tab: Option<usize>,
     /// Active drag-to-tear-off gesture on the tab bar.
     pub(crate) tab_drag: Option<tabs::TabDrag>,
-    /// Timestamp of the most recent external file drop, used to group simultaneous
-    /// multi-file OS drops so only the first activates while the rest load in background tabs.
-    recent_drop_batch_at: Option<Instant>,
-    /// When the scroll test finished scrolling.
-    resting_since: Option<Instant>,
 }
 
 /// Time window within which consecutive OS `FileDropped` events are treated as
@@ -176,27 +133,22 @@ struct ScrollTest {
     incomplete: u32,
 }
 
+/// Diagnostic screenshot and scroll-benchmark probe state.
+#[derive(Default)]
+struct DevProbe {
+    /// Frames to wait before taking the requested screenshot.
+    screenshot_countdown: Option<u8>,
+    scroll_test: Option<ScrollTest>,
+    /// When the scroll test finished scrolling.
+    resting_since: Option<Instant>,
+}
+
 impl App {
     pub fn boot(options: Options) -> (Self, Task<Message>) {
         // Events are queued here and taken in a batch; the stream only
         // carries the news that there are some. A burst of tiles is then one
         // update of the interface rather than one each.
-        let (sender, events) = std::sync::mpsc::channel();
         let (waker, woken) = mpsc::unbounded();
-        let pending = Arc::new(AtomicBool::new(false));
-
-        let engine = Engine::spawn({
-            let pending = pending.clone();
-            let waker = waker.clone();
-
-            move |event| {
-                let _ = sender.send(event);
-
-                if !pending.swap(true, Ordering::SeqCst) {
-                    let _ = waker.unbounded_send(());
-                }
-            }
-        });
 
         let language = if cfg!(test) {
             Language::Zh
@@ -221,7 +173,8 @@ impl App {
         } else {
             crate::preferences::load_hidden_preferences()
         };
-        engine.set_lcd_text(hidden.font_rendering == FontRendering::Sharp);
+        let (engine, events, pending, active_flag) =
+            tabs::spawn_engine_for_tab(&waker, hidden.font_rendering == FontRendering::Sharp);
         let chrome_style = options
             .chrome
             .or(hidden.chrome)
@@ -253,30 +206,20 @@ impl App {
             .window_size
             .unwrap_or_else(|| Size::new(saved_window.width, saved_window.height));
         let mut app = Self {
-            engine,
-            events,
             waker,
-            pending,
-            viewer,
-            view_mode: ViewMode::Reader,
+            tab: tabs::TabSession::fresh(
+                engine,
+                events,
+                pending,
+                active_flag,
+                viewer,
+                sidebar::Tab::Pages,
+                true,
+            ),
             window_size: initial_window_size,
             view_transition: None,
-            order: PageOrder::default(),
-            edits: EditHistory::default(),
-            viewer_order: PageOrder::default(),
-            navigation: navigation::History::default(),
-            organizer: organizer::State::default(),
             sidebar: sidebar::State::default(),
-            annotation: AnnotationState::default(),
-            crop: None,
-            undo_timeline: Vec::new(),
-            redo_timeline: Vec::new(),
-            annotation_consumed_press: false,
-            annotation_space_held: false,
-            trackpad_rotate_accum: 0.0,
-            pending_rotate_start_angle: None,
-            sidebar_resize_origin: None,
-            reader_sidebar_open: true,
+            gesture: InteractionState::default(),
             pdf_layout_before_image: None,
             palette,
             chrome_style,
@@ -287,20 +230,20 @@ impl App {
             motion: Motion::default(),
             immersive: false,
             presentation: None,
-            toolbar_hover_control: None,
-            toolbar_hover_amount: Tween::new(0.0),
+            hover: ToolbarHover::new(),
             window_maximized: false,
             always_on_top: false,
-            window_state_revision: 0,
-            saved_window,
-            pending_initial_maximize_until,
-            window_prefs_save_at: None,
-            window_shown: !cfg!(windows) || cfg!(test),
-            last_menu_state: None,
-            page_input: String::new(),
-            find: Find::default(),
+            window_rt: WindowRuntime {
+                state_revision: 0,
+                saved: saved_window,
+                pending_initial_maximize_until,
+                prefs_save_at: None,
+                shown: !cfg!(windows) || cfg!(test),
+                focused: true,
+                bring_to_front_on_ready: options.new_window,
+                last_menu_state: None,
+            },
             toast: None,
-            opening: None,
             more_open: false,
             recent_menu_open: false,
             can_merge_windows: false,
@@ -311,43 +254,30 @@ impl App {
             },
             remember_reading: !cfg!(test) && crate::preferences::load_remember(),
             open_in_tabs: cfg!(test) || crate::preferences::load_open_in_tabs(),
-            window_focused: true,
-            bring_to_front_on_ready: options.new_window,
             reading_store: crate::reading::Store::default(),
             reading_path: if cfg!(test) {
                 None
             } else {
                 crate::preferences::directory().map(|p| p.join("reading.json"))
             },
-            reading_suppressed: false,
             export_prefs: None,
             external_drop: file_drop::State::default(),
             clone_drag_slot: None,
             dialog: None,
             dialog_motion: Tween::new(0.0),
             presentation_fade: Tween::new(0.0),
-            dialog_serial: 0,
-            estimate_revision: 0,
-            leave_action: None,
-            leave_after_save: false,
-            pending_edit: None,
-            pending_job: None,
-            pending_print: None,
+            jobs: AsyncJobs::default(),
             edit_animation: None,
             sidebar_animating: false,
             organizer_animating: false,
-            last_wanted: None,
             modifiers: keyboard::Modifiers::default(),
             options,
-            screenshot_countdown: None,
-            scroll_test: None,
+            probe: DevProbe::default(),
             tab_slots: demo_tabs,
             active_tab: 0,
             tab_activation_seq: 0,
             hovered_tab: None,
             tab_drag: None,
-            recent_drop_batch_at: None,
-            resting_since: None,
         };
 
         if !cfg!(test) {
@@ -361,7 +291,7 @@ impl App {
         // screen while the graphics device is still starting; if the guess
         // is off, the view corrects it when it is first laid out.
         if let Some(scale_factor) = app.options.scale_factor {
-            app.viewer.set_scale_factor(scale_factor);
+            app.tab.viewer.set_scale_factor(scale_factor);
             icon::set_scale_factor(scale_factor);
         }
 
@@ -369,7 +299,7 @@ impl App {
         if !cfg!(test) && app.options.screenshot.is_none() && app.options.scroll_test.is_none() {
             app.sidebar.width = crate::preferences::load_sidebar_width();
         }
-        app.reader_sidebar_open = app.sidebar.open;
+        app.tab.reader_sidebar_open = app.sidebar.open;
         app.motion.sidebar = crate::motion::Spring::new(if app.sidebar.open { 1.0 } else { 0.0 });
 
         let window_size = app.options.window_size.unwrap_or(WINDOW);
@@ -378,20 +308,20 @@ impl App {
 
         // Frosted top-bar backdrop is kept off for now; it can be wired to a
         // dedicated Settings toggle later.
-        app.viewer.set_frosted_backdrop(false);
-        app.viewer.set_viewport(view);
+        app.tab.viewer.set_frosted_backdrop(false);
+        app.tab.viewer.set_viewport(view);
         app.sidebar.height = (window_size.height
             - top_layout.sidebar_top
             - theme::sidebar_bottom_for(app.chrome_style)
             - sidebar::header_height(app.chrome_style)
             - sidebar::footer_height())
         .max(0.0);
-        app.view_mode = if app.options.organizer {
+        app.tab.view_mode = if app.options.organizer {
             ViewMode::Organizer
         } else {
             ViewMode::Reader
         };
-        if app.view_mode == ViewMode::Organizer {
+        if app.tab.view_mode == ViewMode::Organizer {
             app.sidebar.open = false;
             app.motion.sidebar = crate::motion::Spring::new(0.0);
         }
@@ -399,7 +329,7 @@ impl App {
         if let Some(path) = app.options.file.clone() {
             app.open(path);
         } else if app.options.screenshot.is_some() {
-            app.screenshot_countdown = Some(3);
+            app.probe.screenshot_countdown = Some(3);
         }
 
         let events = Task::stream(woken.map(|()| Message::Engine));
@@ -440,7 +370,7 @@ impl App {
         let scale = window::oldest()
             .and_then(window::scale_factor)
             .map(Message::ScaleFactor);
-        let maximized = maximized_state_task(app.window_state_revision);
+        let maximized = maximized_state_task(app.window_rt.state_revision);
         let system_theme = if !cfg!(test) && app.theme_mode == ThemeMode::System {
             iced::system::theme().map(Message::SystemThemeChanged)
         } else {
@@ -458,7 +388,7 @@ impl App {
                 app.open_in_background_tab(path);
             }
         }
-        let restore_maximized = if app.pending_initial_maximize_until.is_some() {
+        let restore_maximized = if app.window_rt.pending_initial_maximize_until.is_some() {
             native_window::maximize_on_boot_task()
         } else {
             Task::none()
@@ -487,7 +417,7 @@ impl App {
     }
 
     pub fn title(&self) -> String {
-        match self.viewer.document() {
+        match self.tab.viewer.document() {
             Some(doc) if !doc.title.is_empty() => format!(
                 "{}{} — Folio Flow",
                 if self.is_dirty() { "● " } else { "" },
@@ -506,7 +436,7 @@ impl App {
     }
 
     pub(crate) fn sidebar_resizing(&self) -> bool {
-        self.sidebar_resize_origin.is_some()
+        self.gesture.sidebar_resize_origin.is_some()
     }
 
     fn normalize_sidebar_width(&self, requested: f32) -> Option<f32> {
@@ -554,87 +484,87 @@ impl App {
     }
 
     fn sync_reader_viewport(&mut self) {
-        if !self.immersive && !self.presenting() && self.view_mode == ViewMode::Reader {
+        if !self.immersive && !self.presenting() && self.tab.view_mode == ViewMode::Reader {
             let view = self.page_view_size_at(self.window_size);
-            self.viewer.set_viewport(view);
+            self.tab.viewer.set_viewport(view);
         }
     }
 
     pub fn can_undo(&self) -> bool {
-        self.edits.can_undo() || self.annotation.can_undo()
+        self.tab.edits.can_undo() || self.tab.annotation.can_undo()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.edits.can_redo() || self.annotation.can_redo()
+        self.tab.edits.can_redo() || self.tab.annotation.can_redo()
     }
 
     fn record_annotation_undo(&mut self) {
-        self.undo_timeline.push(UndoEntry::Annotation);
-        self.redo_timeline.clear();
-        self.edits.clear_redo();
+        self.tab.undo_timeline.push(UndoEntry::Annotation);
+        self.tab.redo_timeline.clear();
+        self.tab.edits.clear_redo();
     }
 
     fn record_page_edit_undo(&mut self) {
-        self.undo_timeline.push(UndoEntry::PageEdit);
-        self.redo_timeline.clear();
-        self.annotation.clear_redo();
+        self.tab.undo_timeline.push(UndoEntry::PageEdit);
+        self.tab.redo_timeline.clear();
+        self.tab.annotation.clear_redo();
     }
 
     fn perform_undo(&mut self) {
-        while let Some(entry) = self.undo_timeline.pop() {
+        while let Some(entry) = self.tab.undo_timeline.pop() {
             match entry {
-                UndoEntry::Annotation if self.annotation.can_undo() => {
-                    if self.annotation.undo() {
-                        self.redo_timeline.push(UndoEntry::Annotation);
+                UndoEntry::Annotation if self.tab.annotation.can_undo() => {
+                    if self.tab.annotation.undo() {
+                        self.tab.redo_timeline.push(UndoEntry::Annotation);
                     }
                     return;
                 }
-                UndoEntry::PageEdit if self.edits.can_undo() => {
+                UndoEntry::PageEdit if self.tab.edits.can_undo() => {
                     if self.undo_edit() {
-                        self.redo_timeline.push(UndoEntry::PageEdit);
+                        self.tab.redo_timeline.push(UndoEntry::PageEdit);
                     } else {
-                        self.undo_timeline.push(UndoEntry::PageEdit);
+                        self.tab.undo_timeline.push(UndoEntry::PageEdit);
                     }
                     return;
                 }
                 _ => continue,
             }
         }
-        if self.annotation.can_undo() {
-            if self.annotation.undo() {
-                self.redo_timeline.push(UndoEntry::Annotation);
+        if self.tab.annotation.can_undo() {
+            if self.tab.annotation.undo() {
+                self.tab.redo_timeline.push(UndoEntry::Annotation);
             }
-        } else if self.edits.can_undo() && self.undo_edit() {
-            self.redo_timeline.push(UndoEntry::PageEdit);
+        } else if self.tab.edits.can_undo() && self.undo_edit() {
+            self.tab.redo_timeline.push(UndoEntry::PageEdit);
         }
     }
 
     fn perform_redo(&mut self) {
-        while let Some(entry) = self.redo_timeline.pop() {
+        while let Some(entry) = self.tab.redo_timeline.pop() {
             match entry {
-                UndoEntry::Annotation if self.annotation.can_redo() => {
-                    if self.annotation.redo() {
-                        self.undo_timeline.push(UndoEntry::Annotation);
+                UndoEntry::Annotation if self.tab.annotation.can_redo() => {
+                    if self.tab.annotation.redo() {
+                        self.tab.undo_timeline.push(UndoEntry::Annotation);
                     }
                     return;
                 }
-                UndoEntry::PageEdit if self.edits.can_redo() => {
+                UndoEntry::PageEdit if self.tab.edits.can_redo() => {
                     if self.redo_edit() {
-                        self.undo_timeline.push(UndoEntry::PageEdit);
+                        self.tab.undo_timeline.push(UndoEntry::PageEdit);
                     } else {
-                        self.redo_timeline.push(UndoEntry::PageEdit);
+                        self.tab.redo_timeline.push(UndoEntry::PageEdit);
                     }
                     return;
                 }
                 _ => continue,
             }
         }
-        if self.annotation.can_redo() {
-            if self.annotation.redo() {
-                self.undo_timeline.push(UndoEntry::Annotation);
+        if self.tab.annotation.can_redo() {
+            if self.tab.annotation.redo() {
+                self.tab.undo_timeline.push(UndoEntry::Annotation);
             }
-        } else if self.edits.can_redo() && self.redo_edit() {
-            self.undo_timeline.push(UndoEntry::PageEdit);
+        } else if self.tab.edits.can_redo() && self.redo_edit() {
+            self.tab.undo_timeline.push(UndoEntry::PageEdit);
         }
     }
 
@@ -642,10 +572,10 @@ impl App {
         &self,
         window: Size,
     ) -> Option<(Point, Option<Size>, f32)> {
-        let edit = self.annotation.active_text_edit()?;
-        let slot = self.viewer_order.slot_of(edit.source)?;
-        let (page_rect, page_size) = self.viewer.page_geometry(slot)?;
-        let tf = PageTransform::new(page_rect, self.edits.current().rotation_of(edit.source));
+        let edit = self.tab.annotation.active_text_edit()?;
+        let slot = self.tab.viewer_order.slot_of(edit.source)?;
+        let (page_rect, page_size) = self.tab.viewer.page_geometry(slot)?;
+        let tf = PageTransform::new(page_rect, self.tab.edits.current().rotation_of(edit.source));
         let insets = if self.immersive {
             iced::Padding::ZERO
         } else {
@@ -691,9 +621,9 @@ impl App {
     }
 
     fn annotation_page_transform(&self, source: u32) -> Option<PageTransform> {
-        let slot = self.viewer_order.slot_of(source)?;
-        let (rect, _) = self.viewer.page_geometry(slot)?;
-        let rotation = self.edits.current().rotation_of(source);
+        let slot = self.tab.viewer_order.slot_of(source)?;
+        let (rect, _) = self.tab.viewer.page_geometry(slot)?;
+        let rotation = self.tab.edits.current().rotation_of(source);
         Some(PageTransform::new(rect, rotation))
     }
 
@@ -710,13 +640,14 @@ impl App {
         )>,
     )> {
         use crate::annotation::geometry::VisPoint;
-        self.viewer
+        self.tab
+            .viewer
             .text_highlight_quads(start, end, granularity)
             .into_iter()
             .filter_map(|(slot, page_size, rects)| {
-                let (page_rect, _) = self.viewer.page_geometry(slot)?;
-                let source = self.viewer_order.source_at(slot);
-                let rotation = self.edits.current().rotation_of(source);
+                let (page_rect, _) = self.tab.viewer.page_geometry(slot)?;
+                let source = self.tab.viewer_order.source_at(slot);
+                let rotation = self.tab.edits.current().rotation_of(source);
                 let tf = PageTransform::new(page_rect, rotation);
                 let aspect = tf.aspect();
                 let w = page_size.width.max(1e-4);
@@ -735,9 +666,9 @@ impl App {
     }
 
     fn annotation_page_hit(&self, at: Point) -> Option<PageHit> {
-        if let Some((slot, rect, page_size)) = self.viewer.page_at_screen(at) {
-            let source = self.viewer_order.source_at(slot);
-            let rotation = self.edits.current().rotation_of(source);
+        if let Some((slot, rect, page_size)) = self.tab.viewer.page_at_screen(at) {
+            let source = self.tab.viewer_order.source_at(slot);
+            let rotation = self.tab.edits.current().rotation_of(source);
             return Some(make_page_hit(
                 source,
                 rect,
@@ -747,11 +678,11 @@ impl App {
             ));
         }
         // Allow grabbing handles and the Point/Area Type widget circle slightly outside paper bounds.
-        if let Some((source, _)) = self.annotation.selected()
-            && let Some(slot) = self.viewer_order.slot_of(source)
-            && let Some((rect, page_size)) = self.viewer.page_geometry(slot)
+        if let Some((source, _)) = self.tab.annotation.selected()
+            && let Some(slot) = self.tab.viewer_order.slot_of(source)
+            && let Some((rect, page_size)) = self.tab.viewer.page_geometry(slot)
         {
-            let needs_wide_pad = self.annotation.selected_annotation().is_some_and(|a| {
+            let needs_wide_pad = self.tab.annotation.selected_annotation().is_some_and(|a| {
                 matches!(
                     a.shape,
                     crate::annotation::model::Shape::Text { .. }
@@ -770,7 +701,7 @@ impl App {
                 height: rect.height + pad * 2.0,
             };
             if expanded.contains(at) {
-                let rotation = self.edits.current().rotation_of(source);
+                let rotation = self.tab.edits.current().rotation_of(source);
                 return Some(make_page_hit(
                     source,
                     rect,
@@ -784,7 +715,7 @@ impl App {
     }
 
     pub(super) fn cancel_sidebar_resize(&mut self) -> bool {
-        let Some(origin) = self.sidebar_resize_origin.take() else {
+        let Some(origin) = self.gesture.sidebar_resize_origin.take() else {
             return false;
         };
         self.sidebar.width = origin;
@@ -801,16 +732,16 @@ impl App {
     }
 
     fn next_window_state_revision(&mut self) -> u64 {
-        self.window_state_revision = self.window_state_revision.wrapping_add(1);
-        self.window_state_revision
+        self.window_rt.state_revision = self.window_rt.state_revision.wrapping_add(1);
+        self.window_rt.state_revision
     }
 
     fn shape_or_prepare_window_task(&mut self) -> Task<Message> {
         let border = native_window::window_border_color(self.palette);
         let canvas = native_window::window_canvas_color(self.palette);
         let dark = self.palette.is_dark;
-        if !self.window_shown {
-            self.window_shown = true;
+        if !self.window_rt.shown {
+            self.window_rt.shown = true;
             native_window::prepare_window_task(border, canvas, dark)
         } else {
             native_window::shape_window_task(border, canvas, dark)
@@ -824,11 +755,7 @@ impl App {
     }
 
     pub fn toolbar_hover(&self, control: ToolbarControl) -> f32 {
-        if self.toolbar_hover_control == Some(control) {
-            self.toolbar_hover_amount.value
-        } else {
-            0.0
-        }
+        self.hover.amount_for(control)
     }
 
     fn needs_animation_frames(&self, now: Instant) -> bool {
@@ -836,11 +763,11 @@ impl App {
             || crate::ui::tactile::needs_frames(now)
             || self.presentation_fade.is_active(now)
             || self.motion.is_active(now)
-            || self.viewer.scrolling()
+            || self.tab.viewer.scrolling()
             || self.sidebar.scrolling()
-            || self.organizer.scrolling()
+            || self.tab.organizer.scrolling()
             || self.view_transition.is_some()
-            || self.toolbar_hover_amount.is_active(now)
+            || self.hover.is_active(now)
             || self
                 .tab_slots
                 .iter()
@@ -890,8 +817,8 @@ impl App {
         }
 
         if self.toast.is_some()
-            || self.screenshot_countdown.is_some()
-            || self.resting_since.is_some()
+            || self.probe.screenshot_countdown.is_some()
+            || self.probe.resting_since.is_some()
             || self.presentation_cursor_visible()
         {
             let interval = if self.presentation_cursor_visible() {
@@ -923,7 +850,7 @@ impl App {
             subscriptions.push(window::frames().map(Message::Animate));
         }
 
-        if self.scroll_test.is_some() {
+        if self.probe.scroll_test.is_some() {
             subscriptions.push(window::frames().map(Message::Frame));
         }
 
@@ -931,13 +858,13 @@ impl App {
     }
 
     pub(super) fn flush_window_preferences(&mut self) {
-        if self.window_prefs_save_at.take().is_some() && !cfg!(test) {
-            let _ = crate::preferences::save_window_preferences(self.saved_window);
+        if self.window_rt.prefs_save_at.take().is_some() && !cfg!(test) {
+            let _ = crate::preferences::save_window_preferences(self.window_rt.saved);
         }
     }
 
     pub(crate) fn has_pending_engine_events(&self) -> bool {
-        self.pending.load(Ordering::Acquire)
+        self.tab.pending.load(Ordering::Acquire)
     }
 
     pub fn view(&self) -> Element<'_, Message> {

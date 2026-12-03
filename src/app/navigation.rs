@@ -143,44 +143,44 @@ pub(super) struct Request {
 
 impl App {
     pub(crate) fn current_page(&self) -> u32 {
-        self.viewer.current_page()
+        self.tab.viewer.current_page()
     }
 
     pub(crate) fn current_source(&self) -> u32 {
-        self.viewer_order.source_at(self.current_page())
+        self.tab.viewer_order.source_at(self.current_page())
     }
 
     pub(crate) fn current_spot(&self) -> Option<Spot> {
-        if self.viewer.page_count() == 0 {
+        if self.tab.viewer.page_count() == 0 {
             return None;
         }
-        let position = self.viewer.navigation_position();
+        let position = self.tab.viewer.navigation_position();
         Some(Spot {
-            source: self.viewer_order.source_at(position.page),
+            source: self.tab.viewer_order.source_at(position.page),
             top: position.top.max(0.0),
         })
     }
 
     pub fn navigation_back_page(&self) -> Option<u32> {
-        self.navigation.peek_back(&self.viewer_order)
+        self.tab.navigation.peek_back(&self.tab.viewer_order)
     }
 
     pub fn navigation_forward_page(&self) -> Option<u32> {
-        self.navigation.peek_forward(&self.viewer_order)
+        self.tab.navigation.peek_forward(&self.tab.viewer_order)
     }
 
     pub fn can_navigate_back(&self) -> bool {
-        self.navigation.can_back(&self.viewer_order)
+        self.tab.navigation.can_back(&self.tab.viewer_order)
     }
 
     pub fn can_navigate_forward(&self) -> bool {
-        self.navigation.can_forward(&self.viewer_order)
+        self.tab.navigation.can_forward(&self.tab.viewer_order)
     }
 
     /// Unified entry point for explicit Reader jumps (internal links, outline
     /// bookmarks, sidebar thumbnails, page number input, and Home/End).
     pub(super) fn jump(&mut self, destination: Destination) {
-        let in_reader = self.view_mode == ViewMode::Reader;
+        let in_reader = self.tab.view_mode == ViewMode::Reader;
         if in_reader {
             self.view_transition = None;
         } else {
@@ -208,26 +208,26 @@ impl App {
             Destination::Edge { end } => match request.effect {
                 Effect::Smooth => {
                     if end {
-                        self.viewer.animate_to_end();
+                        self.tab.viewer.animate_to_end();
                     } else {
-                        self.viewer.animate_to_start();
+                        self.tab.viewer.animate_to_start();
                     }
                 }
                 Effect::Immediate => {
                     let page = if end {
-                        self.viewer.page_count().saturating_sub(1)
+                        self.tab.viewer.page_count().saturating_sub(1)
                     } else {
                         0
                     };
-                    self.viewer.go_to_page(page);
+                    self.tab.viewer.go_to_page(page);
                 }
                 Effect::Present => {
                     let page = if end {
-                        self.viewer.page_count().saturating_sub(1)
+                        self.tab.viewer.page_count().saturating_sub(1)
                     } else {
                         0
                     };
-                    self.viewer.present_page(page);
+                    self.tab.viewer.present_page(page);
                 }
             },
             other => {
@@ -240,17 +240,17 @@ impl App {
                         (page, None)
                     }
                     Destination::Link { page, top } => {
-                        (page, self.viewer.resolve_link_top(page, top))
+                        (page, self.tab.viewer.resolve_link_top(page, top))
                     }
                     Destination::Edge { .. } => unreachable!(),
                 };
 
                 match request.effect {
-                    Effect::Immediate => self.viewer.go_to(page, top),
+                    Effect::Immediate => self.tab.viewer.go_to(page, top),
                     Effect::Smooth => {
-                        self.viewer.animate_to(page, top);
+                        self.tab.viewer.animate_to(page, top);
                     }
-                    Effect::Present => self.viewer.present_page(page),
+                    Effect::Present => self.tab.viewer.present_page(page),
                 }
             }
         }
@@ -259,7 +259,7 @@ impl App {
             && !matches!(request.effect, Effect::Present)
             && !before.is_near(after)
         {
-            self.navigation.record(before);
+            self.tab.navigation.record(before);
         }
     }
 
@@ -267,11 +267,11 @@ impl App {
         let Some(current) = self.current_spot() else {
             return;
         };
-        let Some((page, top)) = self.navigation.back(current, &self.viewer_order) else {
+        let Some((page, top)) = self.tab.navigation.back(current, &self.tab.viewer_order) else {
             return;
         };
         self.view_transition = None;
-        self.viewer.clear_selection();
+        self.tab.viewer.clear_selection();
         self.navigate(Request {
             destination: Destination::LoadedSlot {
                 page,
@@ -286,11 +286,11 @@ impl App {
         let Some(current) = self.current_spot() else {
             return;
         };
-        let Some((page, top)) = self.navigation.forward(current, &self.viewer_order) else {
+        let Some((page, top)) = self.tab.navigation.forward(current, &self.tab.viewer_order) else {
             return;
         };
         self.view_transition = None;
-        self.viewer.clear_selection();
+        self.tab.viewer.clear_selection();
         self.navigate(Request {
             destination: Destination::LoadedSlot {
                 page,

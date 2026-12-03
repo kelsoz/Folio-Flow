@@ -78,11 +78,11 @@ impl CropSession {
 
 /// Renders the direct-manipulation crop overlay aligned with the Reader viewport.
 pub fn overlay_view(app: &App) -> Option<Element<'_, Message>> {
-    let session = app.crop.as_ref()?;
-    if session.page >= app.viewer.page_count() {
+    let session = app.tab.crop.as_ref()?;
+    if session.page >= app.tab.viewer.page_count() {
         return None;
     }
-    let page_rect = app.viewer.page_rect(session.page);
+    let page_rect = app.tab.viewer.page_rect(session.page);
     if page_rect.width <= 1.0 || page_rect.height <= 1.0 {
         return None;
     }
@@ -95,9 +95,9 @@ pub fn overlay_view(app: &App) -> Option<Element<'_, Message>> {
 
 /// Renders the floating bottom-center crop action capsule.
 pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
-    let session = app.crop.as_ref()?;
-    let doc = app.viewer.document()?;
-    let page_count = app.viewer.page_count();
+    let session = app.tab.crop.as_ref()?;
+    let doc = app.tab.viewer.document()?;
+    let page_count = app.tab.viewer.page_count();
     let palette = app.palette;
     let lang = app.language;
 
@@ -119,9 +119,10 @@ pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
 
     let target_slots = session.target_slots(page_count);
     let has_existing_crop = target_slots.iter().any(|&slot| {
-        app.edits
+        app.tab
+            .edits
             .current()
-            .crop_of(app.edits.current().order.source_at(slot))
+            .crop_of(app.tab.edits.current().order.source_at(slot))
             .is_some()
     });
 

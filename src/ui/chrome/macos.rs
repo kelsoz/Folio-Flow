@@ -205,7 +205,7 @@ fn header_icon_button<'a>(
 fn document_header(app: &App, available_width: f32) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
-    let doc = app.viewer.document();
+    let doc = app.tab.viewer.document();
 
     let title_text = match (doc, app.opening_path()) {
         (_, Some(path)) => {
@@ -225,7 +225,7 @@ fn document_header(app: &App, available_width: f32) -> Element<'_, Message> {
         (_, Some(_)) => lang.pick("正在加载…", "Loading…").to_string(),
         (Some(_), None) => {
             let current = app.current_page() + 1;
-            let total = app.viewer.page_count().max(1);
+            let total = app.tab.viewer.page_count().max(1);
             let base = match lang {
                 crate::i18n::Language::Zh => format!("第 {current} / {total} 页"),
                 crate::i18n::Language::En => format!("Page {current} of {total}"),

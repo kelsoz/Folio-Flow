@@ -470,17 +470,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .or(clone_slot);
     let base = crate::ui::tactile::redraw_pump(
         canvas::Canvas::new(Canvas {
-            viewer: &app.viewer,
-            state: &app.organizer,
-            order: &app.order,
-            document_order: &app.viewer_order,
-            view_mode: app.view_mode,
+            viewer: &app.tab.viewer,
+            state: &app.tab.organizer,
+            order: &app.tab.order,
+            document_order: &app.tab.viewer_order,
+            view_mode: app.tab.view_mode,
             palette: app.palette,
             animation: app.edit_animation.as_ref(),
             external_slot,
             external_label: app.external_drop.label(app.language),
             clone_dragging: clone_slot.is_some(),
             preserve_reorder: app
+                .tab
                 .viewer
                 .document()
                 .is_some_and(|doc| app.external_drop.settling_doc == Some(doc.id)),
@@ -490,19 +491,19 @@ pub fn view(app: &App) -> Element<'_, Message> {
     );
 
     crate::ui::with_overlay_layer(base, move |renderer, bounds| {
-        if !app.annotation.visible || !app.annotation.has_any_annotations() {
+        if !app.tab.annotation.visible || !app.tab.annotation.has_any_annotations() {
             return;
         }
-        let Some(doc) = app.viewer.document() else {
+        let Some(doc) = app.tab.viewer.document() else {
             return;
         };
-        let page_count = app.viewer.page_count();
+        let page_count = app.tab.viewer.page_count();
         if page_count == 0 {
             return;
         }
-        let geometry = app.organizer.geometry();
+        let geometry = app.tab.organizer.geometry();
         let viewport_local = Rectangle::with_size(bounds.size());
-        let edits = app.edits.current();
+        let edits = app.tab.edits.current();
 
         for visible_slot in geometry.visible_range(page_count + u32::from(external_slot.is_some()))
         {
@@ -512,7 +513,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             }
             let slot =
                 visible_slot - u32::from(external_slot.is_some_and(|target| visible_slot > target));
-            let source = app.order.source_at(slot);
+            let source = app.tab.order.source_at(slot);
             let rotating = app
                 .edit_animation
                 .as_ref()
@@ -522,6 +523,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 continue;
             }
             if app
+                .tab
                 .annotation
                 .page_annotations(source)
                 .is_none_or(|list| list.is_empty())
@@ -529,12 +531,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 continue;
             }
             let max_picture = geometry.thumbnail_rect(visible_slot);
-            let document_slot = app.viewer_order.slot_of(source).unwrap_or(slot);
+            let document_slot = app.tab.viewer_order.slot_of(source).unwrap_or(slot);
             let page_size = doc.pages[document_slot as usize];
             let fitted = fit_page(page_size, max_picture.width, max_picture.height);
             let picture = Rectangle {
                 x: (max_picture.x + (max_picture.width - fitted.0) / 2.0).round(),
-                y: (max_picture.y - app.organizer.offset + (max_picture.height - fitted.1) / 2.0)
+                y: (max_picture.y - app.tab.organizer.offset
+                    + (max_picture.height - fitted.1) / 2.0)
                     .round(),
                 width: fitted.0.round(),
                 height: fitted.1.round(),
@@ -545,7 +548,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             let mut ann_frame = canvas::Frame::new(renderer, bounds.size());
             if crate::annotation::render::draw_thumbnail_annotations(
                 &mut ann_frame,
-                &app.annotation,
+                &app.tab.annotation,
                 source,
                 picture,
                 edits.rotation_of(source),

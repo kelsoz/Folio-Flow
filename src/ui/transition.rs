@@ -24,7 +24,7 @@ pub(crate) fn origin_at(app: &App, width: f32) -> Vector {
     if app.immersive {
         return Vector::ZERO;
     }
-    match app.view_mode {
+    match app.tab.view_mode {
         ViewMode::Reader => {
             let padding = app.reader_insets_at(width);
             Vector::new(padding.left, padding.top)
@@ -46,29 +46,35 @@ fn target(app: &App, source: u32) -> Option<Rectangle> {
 }
 
 fn target_at(app: &App, source: u32, width: f32) -> Option<Rectangle> {
-    let slot = app.viewer_order.slot_of(source)?;
-    let rect = match app.view_mode {
-        ViewMode::Reader => app.viewer.page_rect(slot),
-        ViewMode::Organizer => app.organizer.transition_rect(
-            app.order.slot_of(source)?,
-            app.viewer.document()?.pages[slot as usize],
+    let slot = app.tab.viewer_order.slot_of(source)?;
+    let rect = match app.tab.view_mode {
+        ViewMode::Reader => app.tab.viewer.page_rect(slot),
+        ViewMode::Organizer => app.tab.organizer.transition_rect(
+            app.tab.order.slot_of(source)?,
+            app.tab.viewer.document()?.pages[slot as usize],
         ),
     };
     Some(rect + origin_at(app, width))
 }
 
 fn visible(app: &App) -> Vec<u32> {
-    match app.view_mode {
+    match app.tab.view_mode {
         ViewMode::Reader => app
+            .tab
             .viewer
             .visible_pages()
-            .map(|slot| app.viewer_order.source_at(slot))
+            .map(|slot| app.tab.viewer_order.source_at(slot))
             .collect(),
         ViewMode::Organizer => app
+            .tab
             .organizer
-            .wanted_pages(app.viewer.page_count(), &app.order, &app.viewer_order)
+            .wanted_pages(
+                app.tab.viewer.page_count(),
+                &app.tab.order,
+                &app.tab.viewer_order,
+            )
             .into_iter()
-            .map(|slot| app.viewer_order.source_at(slot))
+            .map(|slot| app.tab.viewer_order.source_at(slot))
             .collect(),
     }
 }
@@ -84,14 +90,14 @@ fn mix(from: Rectangle, to: Rectangle, t: f32) -> Rectangle {
 
 impl Transition {
     pub fn capture(app: &App) -> Option<Self> {
-        app.viewer.document()?;
-        if app.viewer_order.as_sources().is_empty() {
+        app.tab.viewer.document()?;
+        if app.tab.viewer_order.as_sources().is_empty() {
             return None;
         }
         let viewport = Rectangle::new(Point::ORIGIN, app.window_size);
         let mut from_opacity = HashMap::new();
         let mut from = HashMap::new();
-        for source in app.viewer_order.as_sources() {
+        for source in app.tab.viewer_order.as_sources() {
             if let Some(rect) = target(app, *source) {
                 from.insert(*source, rect);
                 from_opacity.insert(*source, if rect.intersects(&viewport) { 1.0 } else { 0.0 });
@@ -100,9 +106,10 @@ impl Transition {
         let mut images = HashMap::new();
         for source in visible(app) {
             if let Some(snapshot) = app
+                .tab
                 .viewer_order
                 .slot_of(source)
-                .and_then(|slot| app.viewer.snapshot(slot))
+                .and_then(|slot| app.tab.viewer.snapshot(slot))
             {
                 images.insert(source, snapshot);
             }
@@ -212,9 +219,10 @@ impl canvas::Program<Message> for Overlay<'_> {
                 None
             } else {
                 self.app
+                    .tab
                     .viewer_order
                     .slot_of(source)
-                    .and_then(|slot| self.app.viewer.snapshot(slot))
+                    .and_then(|slot| self.app.tab.viewer.snapshot(slot))
             };
             let snapshot = self.transition.images.get(&source).or(current.as_ref());
             frame.fill_rectangle(
@@ -227,9 +235,10 @@ impl canvas::Program<Message> for Overlay<'_> {
             );
             let thumbnail = self
                 .app
+                .tab
                 .viewer_order
                 .slot_of(source)
-                .and_then(|slot| self.app.viewer.thumbnail(slot))
+                .and_then(|slot| self.app.tab.viewer.thumbnail(slot))
                 .or_else(|| snapshot.and_then(|snapshot| snapshot.thumbnail.as_ref()));
             if let Some(thumbnail) = thumbnail {
                 frame.draw_image(rect, image::Image::new(thumbnail.clone()).opacity(opacity));
@@ -265,7 +274,7 @@ mod tests {
             sidebar: Some("hidden".into()),
             ..Options::default()
         });
-        app.viewer.set_document(Arc::new(DocInfo {
+        app.tab.viewer.set_document(Arc::new(DocInfo {
             id: 1,
             path: PathBuf::new(),
             title: String::new(),
@@ -278,9 +287,9 @@ mod tests {
             ],
             outline: Vec::new(),
         }));
-        app.order.reset(40);
-        app.viewer_order.reset(40);
-        app.organizer.set_document(40);
+        app.tab.order.reset(40);
+        app.tab.viewer_order.reset(40);
+        app.tab.organizer.set_document(40);
         app
     }
 
@@ -345,18 +354,20 @@ mod tests {
     #[test]
     fn organizer_selection_and_reordered_identity_follow_the_document_page() {
         let mut app = app();
-        app.order.move_slot(0, 3);
+        app.tab.order.move_slot(0, 3);
         switch(&mut app, 2);
         let grid = target(&app, 0).unwrap();
         let expected = app
+            .tab
             .organizer
-            .transition_rect(3, app.viewer.document().unwrap().pages[0])
+            .transition_rect(3, app.tab.viewer.document().unwrap().pages[0])
             + origin(&app);
         assert_eq!(grid, expected);
-        app.organizer
-            .select(12, iced::keyboard::Modifiers::default(), &app.order);
+        app.tab
+            .organizer
+            .select(12, iced::keyboard::Modifiers::default(), &app.tab.order);
         switch(&mut app, 1);
-        assert_eq!(app.viewer.current_page(), 12);
+        assert_eq!(app.tab.viewer.current_page(), 12);
     }
 
     #[test]
@@ -386,7 +397,7 @@ mod tests {
                 chrome: Some(style),
                 ..Options::default()
             });
-            app.viewer.set_document(Arc::new(DocInfo {
+            app.tab.viewer.set_document(Arc::new(DocInfo {
                 id: 1,
                 path: PathBuf::new(),
                 title: String::new(),
@@ -399,9 +410,9 @@ mod tests {
                 ],
                 outline: Vec::new(),
             }));
-            app.order.reset(20);
-            app.viewer_order.reset(20);
-            app.organizer.set_document(20);
+            app.tab.order.reset(20);
+            app.tab.viewer_order.reset(20);
+            app.tab.organizer.set_document(20);
 
             let reader_insets = app.reader_insets_at(app.window_size.width);
             assert_eq!(

@@ -533,7 +533,7 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
     let lang = app.language;
     let state = &app.sidebar;
 
-    let body: Element<'_, Message> = match (app.viewer.document(), state.tab) {
+    let body: Element<'_, Message> = match (app.tab.viewer.document(), state.tab) {
         (None, _) => empty(palette, lang.pick("尚未打开文档", "No document open")),
         (Some(doc), Tab::Outline) if doc.outline.is_empty() => empty(
             palette,
@@ -656,8 +656,8 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
 fn footer_bar(app: &App) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
-    let doc = app.viewer.document();
-    let editable = doc.is_some() && app.opening.is_none() && !app.document_busy();
+    let doc = app.tab.viewer.document();
+    let editable = doc.is_some() && app.tab.opening.is_none() && !app.document_busy();
     let can_delete = editable && app.can_delete();
 
     let footer_icon_button =
@@ -693,13 +693,13 @@ fn footer_bar(app: &App) -> Element<'_, Message> {
     );
 
     let total_label = if doc.is_some() {
-        format!("/ {}", app.viewer.page_count().max(1))
+        format!("/ {}", app.tab.viewer.page_count().max(1))
     } else {
         "/ —".to_string()
     };
 
     let page_jump = row![
-        text_input("", &app.page_input)
+        text_input("", &app.tab.page_input)
             .on_input_maybe(doc.is_some().then_some(Message::PageInput))
             .on_submit(Message::PageSubmit)
             .size(theme::TEXT_SMALL)
@@ -1121,10 +1121,11 @@ fn outline_row<'a>(
 
 fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
     let mut layout = app
+        .tab
         .viewer
         .document()
         .map_or_else(PageLayout::default, |doc| {
-            PageLayout::new(&doc.pages, width, &app.order, &app.viewer_order)
+            PageLayout::new(&doc.pages, width, &app.tab.order, &app.tab.viewer_order)
         });
     let clone_slot = app.clone_drag_slot_for(file_drop::Zone::Sidebar);
     let external_slot = app
@@ -1145,23 +1146,26 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
             external_label: app.external_drop.label(app.language),
             clone_dragging: clone_slot.is_some(),
             preserve_reorder: app
+                .tab
                 .viewer
                 .document()
                 .is_some_and(|doc| app.external_drop.settling_doc == Some(doc.id)),
-            viewer: &app.viewer,
+            viewer: &app.tab.viewer,
             state: &app.sidebar,
-            order: &app.order,
-            document_order: &app.viewer_order,
+            order: &app.tab.order,
+            document_order: &app.tab.viewer_order,
             layout,
-            view_mode: app.view_mode,
-            current: match app.view_mode {
+            view_mode: app.tab.view_mode,
+            current: match app.tab.view_mode {
                 ViewMode::Reader => app.current_source(),
                 ViewMode::Organizer => app
+                    .tab
                     .organizer
                     .focused()
                     .unwrap_or_else(|| app.current_source()),
             },
-            selected: (app.view_mode == ViewMode::Organizer).then_some(&app.organizer.selected),
+            selected: (app.tab.view_mode == ViewMode::Organizer)
+                .then_some(&app.tab.organizer.selected),
             palette: app.palette,
             animation: app.edit_animation.as_ref(),
         })
@@ -1170,13 +1174,13 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
     );
 
     crate::ui::with_overlay_layer(base, move |renderer, bounds| {
-        if !app.annotation.visible || !app.annotation.has_any_annotations() {
+        if !app.tab.annotation.visible || !app.tab.annotation.has_any_annotations() {
             return;
         }
-        let Some(doc) = app.viewer.document() else {
+        let Some(doc) = app.tab.viewer.document() else {
             return;
         };
-        let page_count = app.viewer.page_count();
+        let page_count = app.tab.viewer.page_count();
         if page_count == 0 {
             return;
         }
@@ -1187,11 +1191,11 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
         let max_width = (bounds.width - 36.0).clamp(88.0, PAGE_MAX_WIDTH);
         let center_x = bounds.width / 2.0;
         let viewport_local = Rectangle::with_size(bounds.size());
-        let edits = app.edits.current();
+        let edits = app.tab.edits.current();
 
         for slot in first.saturating_sub(1)..last.min(page_count as usize) {
             let slot = slot as u32;
-            let source = app.order.source_at(slot);
+            let source = app.tab.order.source_at(slot);
             let rotating = app
                 .edit_animation
                 .as_ref()
@@ -1201,6 +1205,7 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
                 continue;
             }
             if app
+                .tab
                 .annotation
                 .page_annotations(source)
                 .is_none_or(|list| list.is_empty())
@@ -1208,7 +1213,7 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
                 continue;
             }
             let y = overlay_layout.slot_top(slot) - app.sidebar.offset;
-            let document_slot = app.viewer_order.slot_of(source).unwrap_or(slot);
+            let document_slot = app.tab.viewer_order.slot_of(source).unwrap_or(slot);
             let size = doc.pages[document_slot as usize];
             let (width, height) = fit_page(size, max_width, PAGE_MAX_HEIGHT);
             let picture = Rectangle {
@@ -1223,7 +1228,7 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
             let mut ann_frame = canvas::Frame::new(renderer, bounds.size());
             if crate::annotation::render::draw_thumbnail_annotations(
                 &mut ann_frame,
-                &app.annotation,
+                &app.tab.annotation,
                 source,
                 picture,
                 edits.rotation_of(source),

@@ -35,8 +35,8 @@ pub(super) fn file_capsule_for(
 ) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
-    let doc = app.viewer.document();
-    let editable = doc.is_some() && app.opening.is_none() && !app.document_busy();
+    let doc = app.tab.viewer.document();
+    let editable = doc.is_some() && app.tab.opening.is_none() && !app.document_busy();
 
     let trailing = if show_undo_redo {
         WIN_LEFT_UNDO_REDO
@@ -145,11 +145,11 @@ pub(super) fn read_tools_at(
 ) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
-    let doc = app.viewer.document();
+    let doc = app.tab.viewer.document();
     let when_open = |message: Message| doc.is_some().then_some(message);
-    let editable = doc.is_some() && app.opening.is_none() && !app.document_busy();
+    let editable = doc.is_some() && app.tab.opening.is_none() && !app.document_busy();
     let has_target = !app.target_slots().is_empty();
-    let mode = app.view_mode;
+    let mode = app.tab.view_mode;
 
     let mut tools = row![].spacing(2).align_y(Center);
     if include_open {
@@ -182,13 +182,13 @@ pub(super) fn read_tools_at(
             lang.pick("标注工具栏", "Annotation tools"),
             (doc.is_some() && mode == ViewMode::Reader)
                 .then_some(Message::Annotation(AnnotationMessage::ToggleMode)),
-            doc.is_some() && mode == ViewMode::Reader && app.annotation.mode_open,
+            doc.is_some() && mode == ViewMode::Reader && app.tab.annotation.mode_open,
         ));
         return tools.width(Length::Shrink).into();
     }
 
     let view_index = Some(match mode {
-        ViewMode::Reader if !app.viewer.is_double_page() => 0,
+        ViewMode::Reader if !app.tab.viewer.is_double_page() => 0,
         ViewMode::Reader => 1,
         ViewMode::Organizer => 2,
     });
@@ -210,7 +210,7 @@ pub(super) fn read_tools_at(
                 Icon::Document,
                 lang.pick("单页", "Single page"),
                 Some(Message::SetReadingLayout(false)),
-                mode == ViewMode::Reader && !app.viewer.is_double_page(),
+                mode == ViewMode::Reader && !app.tab.viewer.is_double_page(),
             ),
             segment_tool(
                 app,
@@ -218,7 +218,7 @@ pub(super) fn read_tools_at(
                 Icon::DoublePage,
                 lang.pick("双页", "Two-page"),
                 Some(Message::SetReadingLayout(true)),
-                mode == ViewMode::Reader && app.viewer.is_double_page(),
+                mode == ViewMode::Reader && app.tab.viewer.is_double_page(),
             ),
             segment_tool(
                 app,
@@ -235,7 +235,7 @@ pub(super) fn read_tools_at(
     let show_slider = matches!(level, CenterLevel::Full | CenterLevel::NoFit);
     match mode {
         ViewMode::Reader => {
-            let zoom = app.viewer.zoom();
+            let zoom = app.tab.viewer.zoom();
             let readout = format!("{:.0}%", zoom * 100.0);
             if show_slider {
                 let zoom_slider = slider(MIN_ZOOM..=MAX_ZOOM, zoom, Message::ZoomTo)
@@ -270,7 +270,7 @@ pub(super) fn read_tools_at(
                         Icon::FitWidth,
                         lang.pick("适合宽度  Ctrl+1", "Fit width  Ctrl+1"),
                         when_open(Message::Fit(Fit::Width)),
-                        doc.is_some() && app.viewer.is_fitted_to_current(Fit::Width),
+                        doc.is_some() && app.tab.viewer.is_fitted_to_current(Fit::Width),
                     ))
                     .push(tool(
                         app,
@@ -278,19 +278,19 @@ pub(super) fn read_tools_at(
                         Icon::FitPage,
                         lang.pick("适合页面  Ctrl+2", "Fit page  Ctrl+2"),
                         when_open(Message::Fit(Fit::Page)),
-                        doc.is_some() && app.viewer.is_fitted_to_current(Fit::Page),
+                        doc.is_some() && app.tab.viewer.is_fitted_to_current(Fit::Page),
                     ));
             }
         }
         ViewMode::Organizer => {
             let readout = format!(
                 "{:.0}%",
-                (app.organizer.track / organizer::DEFAULT_TRACK) * 100.0
+                (app.tab.organizer.track / organizer::DEFAULT_TRACK) * 100.0
             );
             if show_slider {
                 let grid_slider = slider(
                     organizer::MIN_TRACK..=organizer::MAX_TRACK,
-                    app.organizer.track,
+                    app.tab.organizer.track,
                     Message::GridSize,
                 )
                 .step(10.0_f32)
@@ -316,7 +316,7 @@ pub(super) fn read_tools_at(
                 ));
             }
             if level == CenterLevel::Full {
-                let selection = lang.selected_pages(app.organizer.selected.len());
+                let selection = lang.selected_pages(app.tab.organizer.selected.len());
                 tools = tools.push(
                     container(
                         text(selection)
@@ -359,7 +359,7 @@ pub(super) fn read_tools_at(
                 Icon::Crop,
                 lang.pick("裁切页面", "Crop pages"),
                 (editable && has_target).then_some(Message::CropToggle),
-                app.crop.is_some(),
+                app.tab.crop.is_some(),
             ))
             .push(tool(
                 app,
@@ -379,7 +379,7 @@ pub(super) fn read_tools_at(
         lang.pick("标注模式", "Annotation mode"),
         (doc.is_some() && mode == ViewMode::Reader)
             .then_some(Message::Annotation(AnnotationMessage::ToggleMode)),
-        doc.is_some() && mode == ViewMode::Reader && app.annotation.mode_open,
+        doc.is_some() && mode == ViewMode::Reader && app.tab.annotation.mode_open,
     ));
 
     tools.width(Length::Shrink).into()
@@ -401,7 +401,7 @@ const ACTION_ITEMS: &[ActionItem] = &[
         icon: Icon::Search,
         label_zh: "查找",
         label_en: "Find",
-        message: |app| app.viewer.document().is_some().then_some(Message::Find),
+        message: |app| app.tab.viewer.document().is_some().then_some(Message::Find),
     },
     ActionItem {
         control: ToolbarControl::Pin,
@@ -416,8 +416,10 @@ const ACTION_ITEMS: &[ActionItem] = &[
         label_zh: "压缩",
         label_en: "Compress",
         message: |app| {
-            (app.viewer.document().is_some() && app.opening.is_none() && !app.document_busy())
-                .then_some(Message::Compact)
+            (app.tab.viewer.document().is_some()
+                && app.tab.opening.is_none()
+                && !app.document_busy())
+            .then_some(Message::Compact)
         },
     },
     ActionItem {
@@ -425,7 +427,13 @@ const ACTION_ITEMS: &[ActionItem] = &[
         icon: Icon::Export,
         label_zh: "导出",
         label_en: "Export",
-        message: |app| app.viewer.document().is_some().then_some(Message::Export),
+        message: |app| {
+            app.tab
+                .viewer
+                .document()
+                .is_some()
+                .then_some(Message::Export)
+        },
     },
     ActionItem {
         control: ToolbarControl::Theme,

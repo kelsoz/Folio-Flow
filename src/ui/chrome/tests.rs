@@ -462,7 +462,7 @@ fn window_controls_remain_clickable_across_toolbar_layouts() {
     for palette in [Palette::DARK, Palette::LIGHT] {
         app.palette = palette;
         for mode in [ViewMode::Reader, ViewMode::Organizer] {
-            app.view_mode = mode;
+            app.tab.view_mode = mode;
             for maximized in [false, true] {
                 app.window_maximized = maximized;
                 for width in [
@@ -537,10 +537,10 @@ fn macos_chrome_renders_preview_header_and_full_height_sidebar_layout() {
         ],
         outline: Vec::new(),
     });
-    app.order.reset(5);
-    app.viewer_order.reset(5);
+    app.tab.order.reset(5);
+    app.tab.viewer_order.reset(5);
     app.sidebar.set_document(&doc);
-    app.viewer.set_document(doc);
+    app.tab.viewer.set_document(doc);
 
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings {

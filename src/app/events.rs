@@ -9,6 +9,7 @@ impl App {
         match event {
             engine::Event::Opened { request, info } => {
                 if !self
+                    .tab
                     .opening
                     .as_ref()
                     .is_some_and(|opening| opening.request == request && opening.path == info.path)
@@ -16,10 +17,10 @@ impl App {
                     return Task::none();
                 }
                 trace::mark("opened received");
-                self.opening = None;
-                self.annotation.clear_document();
-                self.annotation_consumed_press = false;
-                self.annotation_space_held = false;
+                self.tab.opening = None;
+                self.tab.annotation.clear_document();
+                self.gesture.annotation_consumed_press = false;
+                self.gesture.annotation_space_held = false;
                 self.motion.set_annotation(false);
                 let doc = info;
 
@@ -30,13 +31,13 @@ impl App {
                 }
                 let image = crate::formats::is_image(&doc.path);
                 if image {
-                    let sidebar = if self.view_mode == ViewMode::Organizer {
-                        self.reader_sidebar_open
+                    let sidebar = if self.tab.view_mode == ViewMode::Organizer {
+                        self.tab.reader_sidebar_open
                     } else {
                         self.sidebar.open
                     };
                     self.pdf_layout_before_image
-                        .get_or_insert((sidebar, self.viewer.is_double_page()));
+                        .get_or_insert((sidebar, self.tab.viewer.is_double_page()));
                 } else {
                     self.restore_pdf_layout();
                 }
@@ -51,11 +52,16 @@ impl App {
                     None
                 };
                 let opened_path = doc.path.clone();
-                present(&mut self.viewer, &mut self.sidebar, &mut self.options, doc);
+                present(
+                    &mut self.tab.viewer,
+                    &mut self.sidebar,
+                    &mut self.options,
+                    doc,
+                );
                 self.record_recent(opened_path);
                 self.sync_instance_documents();
                 if let Some(position) = restore {
-                    self.viewer.restore_reading_position(&position);
+                    self.tab.viewer.restore_reading_position(&position);
                     trace::note(|| {
                         format!(
                             "reading restored: page={}, top={}",
@@ -64,13 +70,13 @@ impl App {
                         )
                     });
                 }
-                self.order.reset(self.viewer.page_count());
-                self.edits.reset(self.viewer.page_count());
-                self.viewer_order.reset(self.viewer.page_count());
-                self.navigation.clear();
-                self.pending_edit = None;
-                self.pending_job = None;
-                self.pending_print = None;
+                self.tab.order.reset(self.tab.viewer.page_count());
+                self.tab.edits.reset(self.tab.viewer.page_count());
+                self.tab.viewer_order.reset(self.tab.viewer.page_count());
+                self.tab.navigation.clear();
+                self.jobs.pending_edit = None;
+                self.jobs.pending_job = None;
+                self.jobs.pending_print = None;
                 self.edit_animation = None;
                 self.close_more_menu();
                 self.set_view(if self.options.organizer && !image {
@@ -80,9 +86,9 @@ impl App {
                 });
                 if image {
                     self.sidebar.open = false;
-                    self.reader_sidebar_open = false;
+                    self.tab.reader_sidebar_open = false;
                     self.motion.set_sidebar(false);
-                    self.viewer.set_fit(Fit::Page);
+                    self.tab.viewer.set_fit(Fit::Page);
                     if self
                         .document()
                         .and_then(|d| d.path.extension())
@@ -97,25 +103,27 @@ impl App {
                         );
                     }
                 }
-                if self.view_mode == ViewMode::Reader {
+                if self.tab.view_mode == ViewMode::Reader {
                     // Prime `viewer.needed` before subsequent `Event::Tile`s in
                     // the same `drain()` batch arrive, so `plan()`'s prefetch
                     // tiles do not evict the first screen under the 8 MiB floor.
-                    let _ = self.viewer.wanted(0..0);
+                    let _ = self.tab.viewer.wanted(0..0);
                 }
-                self.organizer.set_document(self.viewer.page_count());
+                self.tab
+                    .organizer
+                    .set_document(self.tab.viewer.page_count());
 
                 self.refresh_page_input();
                 self.sync_active_tab_slot();
                 self.sync_instance_documents();
 
                 if let Some(query) = self.options.find.take() {
-                    self.find.open = true;
-                    self.find.query = query;
+                    self.tab.find.open = true;
+                    self.tab.find.query = query;
                 }
 
                 // The find bar stays open across documents, on its query.
-                if self.find.open {
+                if self.tab.find.open {
                     self.search();
                 }
 
@@ -134,15 +142,15 @@ impl App {
                 count,
                 slot,
             } => {
-                let Some(pending) = self.pending_edit.as_mut() else {
+                let Some(pending) = self.jobs.pending_edit.as_mut() else {
                     return Task::none();
                 };
                 if pending.request != request || !pending.imported {
                     return Task::none();
                 }
-                let mut next = self.edits.current().clone();
+                let mut next = self.tab.edits.current().clone();
                 next.order.insert_sources(first_source, count, slot);
-                self.edits.commit(next);
+                self.tab.edits.commit(next);
                 pending.focus = Some(first_source);
                 pending.selection = (first_source..first_source + count).collect();
                 self.record_page_edit_undo();
@@ -151,18 +159,18 @@ impl App {
                     settling_doc: Some(info.id),
                     ..file_drop::State::default()
                 };
-                let pending = self.pending_edit.take().unwrap();
+                let pending = self.jobs.pending_edit.take().unwrap();
                 self.complete_edit(info, pending);
                 self.notify(self.language.inserted_pages(count), Tone::Info);
             }
             engine::Event::Edited { request, info } => {
-                let Some(pending) = self.pending_edit.as_ref() else {
+                let Some(pending) = self.jobs.pending_edit.as_ref() else {
                     return Task::none();
                 };
                 if pending.request != request || pending.imported {
                     return Task::none();
                 }
-                let pending = self.pending_edit.take().unwrap();
+                let pending = self.jobs.pending_edit.take().unwrap();
                 self.complete_edit(info, pending);
             }
             engine::Event::EditFailed {
@@ -170,23 +178,23 @@ impl App {
                 doc,
                 error,
             } => {
-                let Some(pending) = self.pending_edit.as_ref() else {
+                let Some(pending) = self.jobs.pending_edit.as_ref() else {
                     return Task::none();
                 };
                 if pending.request != request || pending.doc != doc {
                     return Task::none();
                 }
-                let pending = self.pending_edit.take().unwrap();
+                let pending = self.jobs.pending_edit.take().unwrap();
                 self.clone_drag_slot = None;
                 self.external_drop = file_drop::State::default();
-                self.edits.restore(pending.previous);
-                self.order = self.edits.current().order.clone();
+                self.tab.edits.restore(pending.previous);
+                self.tab.order = self.tab.edits.current().order.clone();
                 self.edit_animation = None;
                 self.notify(self.language.cannot_edit(&error), Tone::Error);
             }
             engine::Event::AnnotationsLoaded { doc, loaded } => {
                 if Some(doc) == current {
-                    self.annotation.load_document_annotations(loaded);
+                    self.tab.annotation.load_document_annotations(loaded);
                 }
             }
             engine::Event::OpenFailed {
@@ -195,13 +203,14 @@ impl App {
                 error,
             } => {
                 if !self
+                    .tab
                     .opening
                     .as_ref()
                     .is_some_and(|opening| opening.request == request && opening.path == path)
                 {
                     return Task::none();
                 }
-                self.opening = None;
+                self.tab.opening = None;
                 if !path.exists() {
                     self.remove_recent(&path);
                 }
@@ -226,30 +235,30 @@ impl App {
             }
             engine::Event::Tile { doc, key, bitmap } if Some(doc) == current => {
                 trace::mark("first tile received");
-                self.viewer.insert_tile(key, bitmap);
+                self.tab.viewer.insert_tile(key, bitmap);
             }
             engine::Event::Thumbnail { doc, page, bitmap } if Some(doc) == current => {
-                self.viewer.insert_thumbnail(page, bitmap);
+                self.tab.viewer.insert_thumbnail(page, bitmap);
             }
             engine::Event::Text { doc, page, text } if Some(doc) == current => {
-                self.viewer.insert_text(page, text);
+                self.tab.viewer.insert_text(page, text);
             }
             engine::Event::Matches {
                 doc,
                 search,
                 matches,
-            } if Some(doc) == current && search == self.find.id => {
-                self.viewer.add_matches(matches);
+            } if Some(doc) == current && search == self.tab.find.id => {
+                self.tab.viewer.add_matches(matches);
             }
             engine::Event::SearchDone {
                 doc,
                 search,
                 capped,
-            } if Some(doc) == current && search == self.find.id => {
-                trace::note(|| format!("search done: {} matches", self.viewer.match_count()));
-                self.find.searching = false;
-                self.find.capped = capped;
-                self.viewer.finish_search();
+            } if Some(doc) == current && search == self.tab.find.id => {
+                trace::note(|| format!("search done: {} matches", self.tab.viewer.match_count()));
+                self.tab.find.searching = false;
+                self.tab.find.capped = capped;
+                self.tab.viewer.finish_search();
             }
             engine::Event::Tile { .. }
             | engine::Event::Thumbnail { .. }
@@ -264,6 +273,7 @@ impl App {
             } => {
                 let job = self.pending_job_matches(request, kind, None);
                 let printing = self
+                    .jobs
                     .pending_print
                     .is_some_and(|(id, doc)| id == request && Some(doc) == current);
                 if !job && !printing {
@@ -333,7 +343,7 @@ impl App {
                 if !self.pending_job_matches(request, JobKind::Save, Some(&path)) {
                     return Task::none();
                 }
-                let job = self.pending_job.take().unwrap();
+                let job = self.jobs.pending_job.take().unwrap();
                 if job.doc != info.id {
                     return Task::none();
                 }
@@ -343,8 +353,8 @@ impl App {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 self.notify(self.language.saved_file(&name), Tone::Info);
-                if self.leave_after_save
-                    && let Some(action) = self.leave_action.take()
+                if self.jobs.leave_after_save
+                    && let Some(action) = self.jobs.leave_action.take()
                 {
                     return self.finish_leave(action);
                 }
@@ -402,12 +412,13 @@ impl App {
             }
             engine::Event::Printed { request, cancelled } => {
                 if !self
+                    .jobs
                     .pending_print
                     .is_some_and(|(id, doc)| id == request && Some(doc) == current)
                 {
                     return Task::none();
                 }
-                self.pending_print = None;
+                self.jobs.pending_print = None;
                 if !cancelled {
                     self.notify(
                         self.language.pick("已发送至打印机", "Sent to printer"),
@@ -425,15 +436,16 @@ impl App {
                         return Task::none();
                     }
                     if kind == JobKind::Save {
-                        self.leave_action = None;
-                        self.leave_after_save = false;
+                        self.jobs.leave_action = None;
+                        self.jobs.leave_after_save = false;
                     }
                 } else if kind == JobKind::Print
                     && self
+                        .jobs
                         .pending_print
                         .is_some_and(|(id, doc)| id == request && Some(doc) == current)
                 {
-                    self.pending_print = None;
+                    self.jobs.pending_print = None;
                 } else {
                     return Task::none();
                 }
@@ -459,7 +471,7 @@ impl App {
         kind: JobKind,
         path: Option<&PathBuf>,
     ) -> bool {
-        self.pending_job.as_ref().is_some_and(|job| {
+        self.jobs.pending_job.as_ref().is_some_and(|job| {
             job.request == request
                 && self.document().map(|doc| doc.id) == Some(job.doc)
                 && job.kind == kind
@@ -474,7 +486,7 @@ impl App {
         path: Option<&PathBuf>,
     ) -> Option<PendingJob> {
         self.pending_job_matches(request, kind, path)
-            .then(|| self.pending_job.take().unwrap())
+            .then(|| self.jobs.pending_job.take().unwrap())
     }
 
     pub(super) fn complete_edit(&mut self, info: Arc<DocInfo>, pending: PendingEdit) {
@@ -485,7 +497,7 @@ impl App {
             selection,
             ..
         } = pending;
-        let offset = self.organizer.offset;
+        let offset = self.tab.organizer.offset;
         let invalidated: Vec<_> = previous
             .current()
             .order
@@ -493,24 +505,27 @@ impl App {
             .iter()
             .copied()
             .filter(|source| {
-                rotation(previous.current(), *source) != rotation(self.edits.current(), *source)
+                rotation(previous.current(), *source) != rotation(self.tab.edits.current(), *source)
             })
             .collect();
 
-        let retain_canvas_position = self.viewer.single_page_canvas() && info.pages.len() > 1;
-        self.viewer.set_document_after_edit(
+        let retain_canvas_position = self.tab.viewer.single_page_canvas() && info.pages.len() > 1;
+        self.tab.viewer.set_document_after_edit(
             info.clone(),
             &previous.current().order,
-            &self.edits.current().order,
+            &self.tab.edits.current().order,
             &invalidated,
         );
         self.sidebar.update_document(&info);
-        self.order = self.edits.current().order.clone();
-        self.viewer_order = self.edits.current().order.clone();
-        self.sidebar.clamp_pages(&self.order, &self.viewer_order);
-        self.organizer.set_document(self.viewer.page_count());
-        self.organizer.offset = offset;
-        self.organizer.clamp(self.viewer.page_count());
+        self.tab.order = self.tab.edits.current().order.clone();
+        self.tab.viewer_order = self.tab.edits.current().order.clone();
+        self.sidebar
+            .clamp_pages(&self.tab.order, &self.tab.viewer_order);
+        self.tab
+            .organizer
+            .set_document(self.tab.viewer.page_count());
+        self.tab.organizer.offset = offset;
+        self.tab.organizer.clamp(self.tab.viewer.page_count());
 
         let selected: Vec<_> = selection
             .into_iter()
@@ -518,7 +533,7 @@ impl App {
             .collect();
         let focus_slot = focus.and_then(|source| self.edit_slot(source));
 
-        match self.view_mode {
+        match self.tab.view_mode {
             ViewMode::Reader => {
                 if !retain_canvas_position && let Some(slot) = focus_slot {
                     self.navigate(navigation::Request {
@@ -532,14 +547,17 @@ impl App {
                 }
             }
             ViewMode::Organizer => {
-                self.organizer.selected.clear();
-                self.organizer.selected.extend(selected.iter().copied());
-                self.organizer.anchor = focus
+                self.tab.organizer.selected.clear();
+                self.tab.organizer.selected.extend(selected.iter().copied());
+                self.tab.organizer.anchor = focus
                     .filter(|source| self.edit_slot(*source).is_some())
                     .or_else(|| selected.first().copied());
-                if let Some(anchor) = self.organizer.anchor {
-                    self.organizer
-                        .reveal_source(anchor, self.viewer.page_count(), &self.order);
+                if let Some(anchor) = self.tab.organizer.anchor {
+                    self.tab.organizer.reveal_source(
+                        anchor,
+                        self.tab.viewer.page_count(),
+                        &self.tab.order,
+                    );
                 }
             }
         }
@@ -550,42 +568,47 @@ impl App {
         }
 
         self.refresh_page_input();
-        if self.find.open {
+        if self.tab.find.open {
             self.search();
         }
     }
 
     pub(super) fn apply_saved_document(&mut self, info: Arc<DocInfo>) {
         let selected: Vec<_> = self
+            .tab
             .organizer
             .selected
             .iter()
             .filter_map(|source| self.edit_slot(*source))
             .collect();
         let anchor = self
+            .tab
             .organizer
             .focused()
             .and_then(|source| self.edit_slot(source));
-        self.viewer.update_document_info(info.clone());
+        self.tab.viewer.update_document_info(info.clone());
         self.record_recent(info.path.clone());
         self.sync_active_tab_slot();
         self.sync_instance_documents();
         self.sidebar.update_document(&info);
-        let saved_sources = self.viewer_order.as_sources().to_vec();
-        self.annotation.remap_after_save(&saved_sources, |source| {
-            self.edits.current().rotation_of(source)
-        });
-        self.undo_timeline.clear();
-        self.redo_timeline.clear();
-        self.navigation.remap_after_save(&self.viewer_order);
-        self.order.reset(self.viewer.page_count());
-        self.edits.reset(self.viewer.page_count());
-        self.viewer_order.reset(self.viewer.page_count());
-        self.sidebar.clamp_pages(&self.order, &self.viewer_order);
-        if self.view_mode == ViewMode::Organizer {
-            self.organizer.selected.clear();
-            self.organizer.selected.extend(selected.iter().copied());
-            self.organizer.anchor = anchor.or_else(|| selected.first().copied());
+        let saved_sources = self.tab.viewer_order.as_sources().to_vec();
+        self.tab
+            .annotation
+            .remap_after_save(&saved_sources, |source| {
+                self.tab.edits.current().rotation_of(source)
+            });
+        self.tab.undo_timeline.clear();
+        self.tab.redo_timeline.clear();
+        self.tab.navigation.remap_after_save(&self.tab.viewer_order);
+        self.tab.order.reset(self.tab.viewer.page_count());
+        self.tab.edits.reset(self.tab.viewer.page_count());
+        self.tab.viewer_order.reset(self.tab.viewer.page_count());
+        self.sidebar
+            .clamp_pages(&self.tab.order, &self.tab.viewer_order);
+        if self.tab.view_mode == ViewMode::Organizer {
+            self.tab.organizer.selected.clear();
+            self.tab.organizer.selected.extend(selected.iter().copied());
+            self.tab.organizer.anchor = anchor.or_else(|| selected.first().copied());
         }
     }
 
@@ -593,7 +616,7 @@ impl App {
     pub(super) fn scroll_test_frame(&mut self, now: Instant) -> Task<Message> {
         let frames = self.options.scroll_test.unwrap_or(0) as usize;
 
-        let Some(test) = self.scroll_test.as_mut() else {
+        let Some(test) = self.probe.scroll_test.as_mut() else {
             return Task::none();
         };
 
@@ -603,7 +626,7 @@ impl App {
         test.incomplete += test.missing as u32;
 
         if test.intervals.len() <= frames {
-            self.viewer.scroll_by(0.0, SCROLL_TEST_STEP);
+            self.tab.viewer.scroll_by(0.0, SCROLL_TEST_STEP);
             return Task::none();
         }
 
@@ -633,12 +656,12 @@ impl App {
             )
         });
         trace::memory("after scrolling");
-        trace::note(|| self.viewer.cache_report());
+        trace::note(|| self.tab.viewer.cache_report());
 
         // Stay a while, to see what is still held once things have settled.
-        self.scroll_test = None;
+        self.probe.scroll_test = None;
         self.options.scroll_test = None;
-        self.resting_since = Some(Instant::now());
+        self.probe.resting_since = Some(Instant::now());
 
         Task::none()
     }
@@ -657,11 +680,11 @@ impl App {
         shortcuts::ShortcutContext {
             dialog_open: self.dialog.is_some(),
             presenting: self.presenting(),
-            find_open: self.find.open,
-            view_mode: self.view_mode,
-            annotation_mode: self.annotation.mode_open,
-            annotation_selected: self.annotation.selected().is_some(),
-            annotation_text_editing: self.annotation.is_text_editing(),
+            find_open: self.tab.find.open,
+            view_mode: self.tab.view_mode,
+            annotation_mode: self.tab.annotation.mode_open,
+            annotation_selected: self.tab.annotation.selected().is_some(),
+            annotation_text_editing: self.tab.annotation.is_text_editing(),
         }
     }
 
@@ -672,9 +695,9 @@ impl App {
     ) -> Task<Message> {
         use shortcuts::ShortcutAction;
 
-        if self.crop.is_some()
+        if self.tab.crop.is_some()
             && self.dialog.is_none()
-            && !self.find.open
+            && !self.tab.find.open
             && modifiers.is_empty()
             && matches!(key, Key::Named(Named::Enter))
         {
@@ -695,7 +718,7 @@ impl App {
             }
             ShortcutAction::PresentationEdge { end } => {
                 let page = if end {
-                    self.viewer.page_count().saturating_sub(1)
+                    self.tab.viewer.page_count().saturating_sub(1)
                 } else {
                     0
                 };
@@ -718,13 +741,16 @@ impl App {
                 return self.handle(Message::FindStep(step));
             }
             ShortcutAction::AnnotationSpaceDown => {
-                self.annotation_space_held = true;
+                self.gesture.annotation_space_held = true;
             }
             ShortcutAction::AnnotationSelectTool(tool) => {
-                let effect = self.annotation.update(AnnotationMessage::SelectTool(tool));
-                if self.annotation.mode_open {
+                let effect = self
+                    .tab
+                    .annotation
+                    .update(AnnotationMessage::SelectTool(tool));
+                if self.tab.annotation.mode_open {
                     self.motion
-                        .set_annotation_popover(self.annotation.should_show_properties());
+                        .set_annotation_popover(self.tab.annotation.should_show_properties());
                 }
                 if effect.recorded_edit {
                     self.record_annotation_undo();
@@ -734,14 +760,14 @@ impl App {
                 }
             }
             ShortcutAction::AnnotationDeleteSelected => {
-                if self.annotation.delete_selected() {
+                if self.tab.annotation.delete_selected() {
                     self.record_annotation_undo();
                 }
             }
             ShortcutAction::AnnotationNudge { dx_px, dy_px } => {
-                if let Some((source, _)) = self.annotation.selected()
+                if let Some((source, _)) = self.tab.annotation.selected()
                     && let Some(tf) = self.annotation_page_transform(source)
-                    && self.annotation.nudge_selected(tf, dx_px, dy_px)
+                    && self.tab.annotation.nudge_selected(tf, dx_px, dy_px)
                 {
                     self.record_annotation_undo();
                 }
@@ -750,50 +776,52 @@ impl App {
                 self.paste_annotation_from_clipboard();
             }
             ShortcutAction::CopySelection => {
-                if let Some((from, to, granularity)) = self.viewer.selection() {
-                    self.engine.copy(from, to, granularity);
+                if let Some((from, to, granularity)) = self.tab.viewer.selection() {
+                    self.tab.engine.copy(from, to, granularity);
                 }
             }
-            ShortcutAction::ReaderSelectAll => self.viewer.select_all(),
-            ShortcutAction::StepPage(step) => self.viewer.step_page(step),
-            ShortcutAction::ScrollBy { dx, dy } => self.viewer.scroll_by(dx, dy),
-            ShortcutAction::ScrollViewport(ratio) => self.viewer.scroll_by_viewport(ratio),
+            ShortcutAction::ReaderSelectAll => self.tab.viewer.select_all(),
+            ShortcutAction::StepPage(step) => self.tab.viewer.step_page(step),
+            ShortcutAction::ScrollBy { dx, dy } => self.tab.viewer.scroll_by(dx, dy),
+            ShortcutAction::ScrollViewport(ratio) => self.tab.viewer.scroll_by_viewport(ratio),
             ShortcutAction::JumpEdge { end } => {
                 self.jump(navigation::Destination::Edge { end });
             }
             ShortcutAction::OrganizerSelectAll => {
-                let count = self.viewer.page_count();
-                self.organizer.select_all(count, &self.order);
+                let count = self.tab.viewer.page_count();
+                self.tab.organizer.select_all(count, &self.tab.order);
             }
             ShortcutAction::OrganizerGridDelta(delta) => {
-                let count = self.viewer.page_count();
-                self.organizer.track = (self.organizer.track + delta)
+                let count = self.tab.viewer.page_count();
+                self.tab.organizer.track = (self.tab.organizer.track + delta)
                     .clamp(organizer::MIN_TRACK, organizer::MAX_TRACK);
-                self.organizer.clamp(count);
+                self.tab.organizer.clamp(count);
             }
             ShortcutAction::OrganizerGridReset => {
-                let count = self.viewer.page_count();
-                self.organizer.track = organizer::DEFAULT_TRACK;
-                self.organizer.clamp(count);
+                let count = self.tab.viewer.page_count();
+                self.tab.organizer.track = organizer::DEFAULT_TRACK;
+                self.tab.organizer.clamp(count);
             }
             ShortcutAction::OrganizerMove { cols, rows } => {
-                let count = self.viewer.page_count();
-                let columns = self.organizer.columns().max(1) as i32;
-                self.organizer
-                    .move_by(cols + rows * columns, count, &self.order);
+                let count = self.tab.viewer.page_count();
+                let columns = self.tab.organizer.columns().max(1) as i32;
+                self.tab
+                    .organizer
+                    .move_by(cols + rows * columns, count, &self.tab.order);
             }
             ShortcutAction::OrganizerScrollViewport(ratio) => {
-                let count = self.viewer.page_count();
-                self.organizer
-                    .scroll_by(self.organizer.size.height * ratio, count);
+                let count = self.tab.viewer.page_count();
+                self.tab
+                    .organizer
+                    .scroll_by(self.tab.organizer.size.height * ratio, count);
             }
             ShortcutAction::OrganizerEdge { end } => {
-                let count = self.viewer.page_count();
+                let count = self.tab.viewer.page_count();
                 let delta = if end { count as i32 } else { -(count as i32) };
-                self.organizer.move_by(delta, count, &self.order);
+                self.tab.organizer.move_by(delta, count, &self.tab.order);
             }
             ShortcutAction::OrganizerOpenFocused => {
-                if let Some(source) = self.organizer.focused()
+                if let Some(source) = self.tab.organizer.focused()
                     && self.viewer_slot(source).is_some()
                 {
                     self.set_view(ViewMode::Reader);

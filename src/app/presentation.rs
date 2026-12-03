@@ -5,7 +5,6 @@ use iced::keyboard;
 #[cfg(not(target_os = "macos"))]
 use iced::window;
 
-use crate::motion::Tween;
 use crate::reading::Position;
 
 use super::navigation;
@@ -40,12 +39,12 @@ impl App {
         }
 
         let destination = if from_current {
-            match self.view_mode {
+            match self.tab.view_mode {
                 ViewMode::Reader => navigation::Destination::LoadedSlot {
                     page: self.current_page(),
                     top: None,
                 },
-                ViewMode::Organizer => match self.organizer.focused() {
+                ViewMode::Organizer => match self.tab.organizer.focused() {
                     Some(source) if self.viewer_slot(source).is_some() => {
                         navigation::Destination::Source(source)
                     }
@@ -59,9 +58,9 @@ impl App {
             navigation::Destination::LoadedSlot { page: 0, top: None }
         };
         let restore = Restore {
-            view_mode: self.view_mode,
+            view_mode: self.tab.view_mode,
             immersive: self.immersive,
-            reading: self.viewer.reading_position(),
+            reading: self.tab.viewer.reading_position(),
         };
 
         self.presentation = Some(Session {
@@ -74,16 +73,15 @@ impl App {
         super::native_window::set_grabbing_cursor(false);
         self.cancel_sidebar_resize();
         self.immersive = true;
-        self.view_mode = ViewMode::Reader;
+        self.tab.view_mode = ViewMode::Reader;
         self.view_transition = None;
         self.more_open = false;
-        self.toolbar_hover_control = None;
-        self.toolbar_hover_amount = Tween::new(0.0);
-        self.viewer.stop_scroll();
-        self.viewer.set_presenting(true);
-        self.viewer.set_cursor_hidden(true);
-        self.viewer.set_double_page(false);
-        self.viewer.set_viewport(self.window_size);
+        self.hover.clear();
+        self.tab.viewer.stop_scroll();
+        self.tab.viewer.set_presenting(true);
+        self.tab.viewer.set_cursor_hidden(true);
+        self.tab.viewer.set_double_page(false);
+        self.tab.viewer.set_viewport(self.window_size);
         self.navigate(navigation::Request {
             destination,
             effect: navigation::Effect::Present,
@@ -116,24 +114,26 @@ impl App {
         reading.page = page;
         reading.top = 0.0;
 
-        self.viewer.set_presenting(false);
-        self.viewer.set_cursor_hidden(false);
-        self.viewer.stop_scroll();
+        self.tab.viewer.set_presenting(false);
+        self.tab.viewer.set_cursor_hidden(false);
+        self.tab.viewer.stop_scroll();
         self.immersive = session.restore.immersive;
-        self.view_mode = session.restore.view_mode;
-        self.viewer.set_double_page(reading.double);
-        self.viewer.set_viewport(if self.immersive {
+        self.tab.view_mode = session.restore.view_mode;
+        self.tab.viewer.set_double_page(reading.double);
+        self.tab.viewer.set_viewport(if self.immersive {
             self.window_size
         } else {
             self.page_view_size_at(self.window_size)
         });
-        self.viewer.restore_reading_position(&reading);
+        self.tab.viewer.restore_reading_position(&reading);
         if session.restore.view_mode == ViewMode::Organizer {
             let source = self.viewer_source(page);
-            self.organizer
-                .select(source, keyboard::Modifiers::default(), &self.order);
-            self.organizer
-                .reveal_source(source, self.viewer.page_count(), &self.order);
+            self.tab
+                .organizer
+                .select(source, keyboard::Modifiers::default(), &self.tab.order);
+            self.tab
+                .organizer
+                .reveal_source(source, self.tab.viewer.page_count(), &self.tab.order);
         }
         self.refresh_page_input();
         self.sync();
@@ -158,7 +158,7 @@ impl App {
     }
 
     pub(super) fn presentation_step(&mut self, direction: i32) -> Task<Message> {
-        let count = self.viewer.page_count();
+        let count = self.tab.viewer.page_count();
         if count == 0 {
             return Task::none();
         }
@@ -184,7 +184,7 @@ impl App {
         {
             session.cursor_visible = true;
             session.mouse_since = Some(Instant::now());
-            self.viewer.set_cursor_hidden(false);
+            self.tab.viewer.set_cursor_hidden(false);
         }
     }
 
@@ -194,7 +194,7 @@ impl App {
         };
         session.cursor_visible = false;
         session.mouse_since = Some(Instant::now());
-        self.viewer.set_cursor_hidden(true);
+        self.tab.viewer.set_cursor_hidden(true);
     }
 
     pub(super) fn presentation_cursor_tick(&mut self, now: Instant) {
@@ -208,7 +208,7 @@ impl App {
         {
             session.cursor_visible = false;
             session.mouse_since = None;
-            self.viewer.set_cursor_hidden(true);
+            self.tab.viewer.set_cursor_hidden(true);
         }
     }
 }

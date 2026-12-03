@@ -24,13 +24,13 @@ impl App {
             kind,
             dialog::Kind::Settings | dialog::Kind::About | dialog::Kind::HiddenOptions
         ) && (self.document_busy()
-            || self.opening.is_some()
+            || self.tab.opening.is_some()
             || self.document().is_none_or(|doc| doc.pages.is_empty()))
         {
             return;
         }
         self.more_open = false;
-        self.dialog_serial += 1;
+        self.jobs.next_dialog_serial();
         let mut state = dialog::State::new(kind);
         if kind == dialog::Kind::Export {
             let prefs = *self.export_prefs();
@@ -50,14 +50,15 @@ impl App {
     }
 
     fn estimate_dialog(&mut self) {
-        self.estimate_revision += 1;
+        self.jobs.next_estimate_revision();
         if let Some(dialog) = &mut self.dialog {
             dialog.estimate = None;
             if let dialog::Operation::Raster(settings) = dialog.operation()
                 && settings.format == engine::raster::Format::Pdf
             {
-                self.engine
-                    .estimate_raster(self.estimate_revision, settings);
+                self.tab
+                    .engine
+                    .estimate_raster(self.jobs.estimate_revision, settings);
             }
         }
     }
@@ -69,7 +70,7 @@ impl App {
         bytes: Result<u64, String>,
     ) {
         if self.document().is_some_and(|current| current.id == doc)
-            && request == self.estimate_revision
+            && request == self.jobs.estimate_revision
             && let Some(dialog) = &mut self.dialog
         {
             dialog.estimate = Some(bytes);
@@ -82,10 +83,10 @@ impl App {
             .as_ref()
             .is_some_and(|dialog| dialog.kind == dialog::Kind::Leave)
         {
-            self.leave_action = None;
-            self.leave_after_save = false;
+            self.jobs.leave_action = None;
+            self.jobs.leave_after_save = false;
         }
-        self.dialog_serial += 1;
+        self.jobs.next_dialog_serial();
         self.dialog_motion
             .retarget(0.0, crate::motion::duration::DIALOG_CLOSE);
     }
@@ -225,7 +226,7 @@ impl App {
         let Some(doc) = self.document().cloned() else {
             return Task::none();
         };
-        if self.document_busy() || self.opening.is_some() {
+        if self.document_busy() || self.tab.opening.is_some() {
             return Task::none();
         }
         let Some(dialog) = &mut self.dialog else {
@@ -257,7 +258,7 @@ impl App {
             }
         }
         dialog.choosing = true;
-        let serial = self.dialog_serial;
+        let serial = self.jobs.dialog_serial;
         let lang = self.language;
         let stem = doc
             .path
@@ -370,7 +371,9 @@ impl App {
         pages: Option<Vec<u32>>,
         path: Option<PathBuf>,
     ) {
-        if self.document().is_none_or(|current| current.id != doc) || self.dialog_serial != serial {
+        if self.document().is_none_or(|current| current.id != doc)
+            || self.jobs.dialog_serial != serial
+        {
             return;
         }
         if let Some(dialog) = &mut self.dialog {
@@ -379,7 +382,7 @@ impl App {
         let Some(path) = path else {
             return;
         };
-        if self.document_busy() || self.opening.is_some() {
+        if self.document_busy() || self.tab.opening.is_some() {
             return;
         }
         if let Some(current) = self.document()
@@ -413,28 +416,31 @@ impl App {
             .map_or(0, |current| current.pages.len() as u32);
         let job_path = path.clone();
         let annotations = self.annotation_export_snapshot();
-        let request = match operation {
-            dialog::Operation::Markdown => self.engine.export_markdown_pages(path, pages),
-            dialog::Operation::Pdf => {
-                let target_pages = pages.unwrap_or_else(|| (0..page_count).collect());
-                self.engine
-                    .extract_with_annotations(path, target_pages, Some(annotations))
-            }
-            dialog::Operation::Compact => self
-                .engine
-                .compact_with_annotations(path, Some(annotations)),
-            dialog::Operation::Raster(settings) => {
-                self.engine
-                    .export_raster_with_annotations(path, settings, pages, Some(annotations))
-            }
-        };
+        let request =
+            match operation {
+                dialog::Operation::Markdown => self.tab.engine.export_markdown_pages(path, pages),
+                dialog::Operation::Pdf => {
+                    let target_pages = pages.unwrap_or_else(|| (0..page_count).collect());
+                    self.tab
+                        .engine
+                        .extract_with_annotations(path, target_pages, Some(annotations))
+                }
+                dialog::Operation::Compact => self
+                    .tab
+                    .engine
+                    .compact_with_annotations(path, Some(annotations)),
+                dialog::Operation::Raster(settings) => self
+                    .tab
+                    .engine
+                    .export_raster_with_annotations(path, settings, pages, Some(annotations)),
+            };
         let kind = match operation {
             dialog::Operation::Markdown => JobKind::Export,
             dialog::Operation::Pdf => JobKind::Extract,
             dialog::Operation::Compact => JobKind::Compact,
             dialog::Operation::Raster(_) => JobKind::Raster,
         };
-        self.pending_job = Some(PendingJob {
+        self.jobs.pending_job = Some(PendingJob {
             request,
             doc,
             kind,

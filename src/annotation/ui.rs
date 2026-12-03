@@ -31,10 +31,10 @@ const SHADOW_CLEARANCE: f32 = 28.0;
 /// Mounts the transparent native-IME multiline text editor directly over the
 /// page at the active text/bubble annotation's exact coordinates.
 pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, Message>> {
-    if app.immersive || app.presenting() || app.view_mode != ViewMode::Reader {
+    if app.immersive || app.presenting() || app.tab.view_mode != ViewMode::Reader {
         return None;
     }
-    let edit = app.annotation.active_text_edit()?;
+    let edit = app.tab.annotation.active_text_edit()?;
     let (pos, area_size, font_px) = app.annotation_text_overlay_layout(size)?;
     let lang = app.language;
     let is_bubble = matches!(edit.target, TextEditTarget::Bubble { .. });
@@ -177,9 +177,9 @@ pub fn view<'a>(
     let progress = app.motion.annotation.value.clamp(0.0, 1.0);
     if app.immersive
         || app.presenting()
-        || app.view_mode != ViewMode::Reader
-        || app.viewer.document().is_none()
-        || (!app.annotation.mode_open && progress <= 0.001)
+        || app.tab.view_mode != ViewMode::Reader
+        || app.tab.viewer.document().is_none()
+        || (!app.tab.annotation.mode_open && progress <= 0.001)
     {
         return None;
     }
@@ -188,10 +188,10 @@ pub fn view<'a>(
     let right_inset =
         app.reader_insets_at(size.width).right + crate::ui::viewer::FIT_WIDTH_RIGHT_INSET;
     let popover_open =
-        !app.annotation.properties_collapsed && app.annotation.active_tool_has_properties();
+        !app.tab.annotation.properties_collapsed && app.tab.annotation.active_tool_has_properties();
     let popover_progress = app.motion.annotation_popover.value.clamp(0.0, 1.0);
     let render_popover = (popover_open || popover_progress > 0.001)
-        && app.annotation.popover_display_descriptor().is_some();
+        && app.tab.annotation.popover_display_descriptor().is_some();
     let cluster_width = if render_popover {
         POPOVER_WIDTH + POPOVER_GAP + RAIL_WIDTH
     } else {
@@ -238,7 +238,7 @@ pub fn view<'a>(
 fn tool_rail<'a>(app: &'a App) -> Element<'a, Message> {
     let palette = app.palette;
     let lang = app.language;
-    let active_tool = app.annotation.active_tool;
+    let active_tool = app.tab.annotation.active_tool;
 
     let mut items = column![].spacing(3).align_x(Center);
     let mut previous_group = None;
@@ -316,7 +316,7 @@ fn rail_tool_button<'a>(
 fn visibility_button<'a>(app: &'a App) -> Element<'a, Message> {
     let palette = app.palette;
     let lang = app.language;
-    let visible = app.annotation.visible;
+    let visible = app.tab.annotation.visible;
     let icon = if visible { Icon::Eye } else { Icon::EyeOff };
     let icon_color = if visible {
         palette.text
@@ -348,11 +348,11 @@ fn visibility_button<'a>(app: &'a App) -> Element<'a, Message> {
 fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
     let palette = app.palette;
     let lang = app.language;
-    let Some(descriptor) = app.annotation.popover_display_descriptor() else {
+    let Some(descriptor) = app.tab.annotation.popover_display_descriptor() else {
         return space().width(0).height(0).into();
     };
     let capabilities: ToolCapabilities = descriptor.capabilities;
-    let style = app.annotation.active_style();
+    let style = app.tab.annotation.active_style();
 
     let preview_swatch = container(space().width(10).height(10)).style(move |_| {
         let mut color = rgba_to_color(style.color);
@@ -369,7 +369,7 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
         }
     });
 
-    let can_delete = app.annotation.selected().is_some();
+    let can_delete = app.tab.annotation.selected().is_some();
     let del_color = if can_delete {
         palette.danger
     } else {
@@ -413,7 +413,7 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
         content = content.push(color::swatch_picker(
             palette,
             style.color,
-            &app.annotation.color_palette.recent,
+            &app.tab.annotation.color_palette.recent,
             ColorTarget::Stroke,
         ));
     }
@@ -498,7 +498,7 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
             content = content.push(color::swatch_picker(
                 palette,
                 style.fill_color,
-                &app.annotation.color_palette.recent,
+                &app.tab.annotation.color_palette.recent,
                 ColorTarget::Fill,
             ));
         }
@@ -592,10 +592,10 @@ mod tests {
             ],
             outline: Vec::new(),
         });
-        app.order.reset(2);
-        app.viewer_order.reset(2);
+        app.tab.order.reset(2);
+        app.tab.viewer_order.reset(2);
         app.sidebar.set_document(&doc);
-        app.viewer.set_document(doc);
+        app.tab.viewer.set_document(doc);
         app
     }
 
@@ -609,7 +609,7 @@ mod tests {
                 // Toggle annotation mode on (default tool is Select -> no popover).
                 let _ = app.update(Message::Annotation(AnnotationMessage::ToggleMode));
                 app.motion.annotation = Spring::new(1.0);
-                assert!(app.annotation.mode_open);
+                assert!(app.tab.annotation.mode_open);
 
                 {
                     let mut ui = iced_test::Simulator::with_size(
@@ -683,10 +683,10 @@ mod tests {
 
         // Switching to Organizer suspends annotation mode; returning to Reader restores it.
         let _ = app.update(Message::SetView(ViewMode::Organizer));
-        assert!(!app.annotation.mode_open);
+        assert!(!app.tab.annotation.mode_open);
         assert!(super::view(&app, window, app.top_chrome_layout_at(window.width)).is_none());
 
         let _ = app.update(Message::SetView(ViewMode::Reader));
-        assert!(app.annotation.mode_open);
+        assert!(app.tab.annotation.mode_open);
     }
 }

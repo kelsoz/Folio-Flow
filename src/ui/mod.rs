@@ -214,7 +214,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         .style(move |_| theme::canvas(palette));
 
     let mark = container(Element::new(FrameMark {
-        flush_engine: app.opening.is_some() && app.has_pending_engine_events(),
+        flush_engine: app.tab.opening.is_some() && app.has_pending_engine_events(),
     }))
     .width(Fill)
     .height(1)
@@ -226,16 +226,16 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     // root `stack!` or reset its stateful tactile widgets.
     let mut below_chrome = stack![background, mark];
 
-    if app.viewer.document().is_some() {
-        let content: Element<'a, Message> = match app.view_mode {
+    if app.tab.viewer.document().is_some() {
+        let content: Element<'a, Message> = match app.tab.view_mode {
             ViewMode::Reader => viewer::view_with_annotations(
-                &app.viewer,
+                &app.tab.viewer,
                 palette,
                 app.edit_animation.as_ref(),
                 Some(viewer::AnnotationOverlay {
-                    state: &app.annotation,
-                    order: &app.viewer_order,
-                    edits: app.edits.current(),
+                    state: &app.tab.annotation,
+                    order: &app.tab.viewer_order,
+                    edits: app.tab.edits.current(),
                 }),
                 Message::Viewer,
             ),
@@ -244,7 +244,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         let padding = if app.immersive {
             Padding::ZERO
         } else {
-            match app.view_mode {
+            match app.tab.view_mode {
                 ViewMode::Reader => app.reader_insets_at(size.width),
                 ViewMode::Organizer => Padding {
                     top: top_layout.content_top,
@@ -255,7 +255,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
 
         below_chrome =
             below_chrome.push(container(content).width(Fill).height(Fill).padding(padding));
-        if app.view_mode == ViewMode::Reader
+        if app.tab.view_mode == ViewMode::Reader
             && !app.immersive
             && let Some(crop_overlay) = crop::overlay_view(app)
         {
@@ -269,7 +269,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         if let Some(text_overlay) = crate::annotation::ui::text_editor_overlay(app, size) {
             below_chrome = below_chrome.push(text_overlay);
         }
-    } else if app.opening.is_some() {
+    } else if app.tab.opening.is_some() {
         below_chrome = below_chrome.push(space().width(Fill).height(Fill));
     } else {
         below_chrome = below_chrome.push(welcome(app));
@@ -370,15 +370,15 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     }
 
     if !app.immersive
-        && app.view_mode == ViewMode::Reader
+        && app.tab.view_mode == ViewMode::Reader
         && let Some(crop_bar) = crop::action_bar(app)
     {
         layers = layers.push(crop_bar);
     }
 
     if !app.presenting()
-        && app.view_mode == ViewMode::Reader
-        && app.viewer.document().is_some()
+        && app.tab.view_mode == ViewMode::Reader
+        && app.tab.viewer.document().is_some()
         && (app.can_navigate_back() || app.can_navigate_forward())
     {
         let nav_edge = theme::edge_for(app.chrome_style, size.width);
@@ -422,7 +422,9 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     }
 
     let find_progress = app.motion.find.value.clamp(0.0, 1.0);
-    if !app.immersive && (app.find.open || find_progress > 0.001) && app.viewer.document().is_some()
+    if !app.immersive
+        && (app.tab.find.open || find_progress > 0.001)
+        && app.tab.viewer.document().is_some()
     {
         layers = layers.push(
             container(find_bar(app))
@@ -955,7 +957,8 @@ fn more_menu(app: &App, available_width: f32) -> Element<'_, Message> {
 
     let palette = app.palette;
     let lang = app.language;
-    let ready = app.viewer.document().is_some() && !app.document_busy() && app.opening.is_none();
+    let ready =
+        app.tab.viewer.document().is_some() && !app.document_busy() && app.tab.opening.is_none();
     let rule = || {
         container(space().height(1))
             .width(Fill)
@@ -1000,14 +1003,14 @@ fn more_menu(app: &App, available_width: f32) -> Element<'_, Message> {
             primary_item(
                 lang.pick("合并所有窗口", "Merge All Windows"),
                 "",
-                (!app.document_busy() && app.opening.is_none() && app.can_merge_windows)
+                (!app.document_busy() && app.tab.opening.is_none() && app.can_merge_windows)
                     .then_some(Message::MergeAllWindows),
             ),
             rule(),
             primary_item(
                 lang.pick("查找…", "Find…"),
                 "Ctrl+F",
-                app.viewer.document().is_some().then_some(Message::Find),
+                app.tab.viewer.document().is_some().then_some(Message::Find),
             ),
             primary_item(
                 lang.pick("打印…", "Print…"),
@@ -1116,6 +1119,7 @@ fn recent_submenu(app: &App, width: f32) -> Element<'_, Message> {
     } else {
         let labels = crate::preferences::recent_display_labels(&app.recent_files);
         let current_key = app
+            .tab
             .viewer
             .document()
             .map(|doc| crate::instance::normalize_document_key(&doc.path));
@@ -1204,11 +1208,11 @@ fn menu_item<'a>(
 fn find_bar(app: &App) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
-    let find = &app.find;
-    let count = app.viewer.match_count();
+    let find = &app.tab.find;
+    let count = app.tab.viewer.match_count();
     let more = if find.capped { "+" } else { "" };
 
-    let (status, color) = match (count, app.viewer.current_match()) {
+    let (status, color) = match (count, app.tab.viewer.current_match()) {
         (0, _) if find.query.trim().is_empty() => (String::new(), palette.muted),
         (0, _) if find.searching => (lang.pick("正在查找…", "Searching…").into(), palette.muted),
         (0, _) => (lang.pick("未找到结果", "No results").into(), palette.danger),
@@ -1389,7 +1393,7 @@ mod tests {
         app.sidebar.show(sidebar::Tab::Pages);
         app.motion.sidebar.value = 1.0;
         app.motion.sidebar.target = 1.0;
-        app.viewer.set_document(Arc::new(DocInfo {
+        app.tab.viewer.set_document(Arc::new(DocInfo {
             id: 1,
             path: PathBuf::new(),
             title: String::new(),
@@ -1459,7 +1463,7 @@ mod tests {
                 .collect(),
         });
         app.sidebar.set_document(&doc);
-        app.viewer.set_document(doc);
+        app.tab.viewer.set_document(doc);
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             Size::new(1360.0, 870.0),
@@ -1498,7 +1502,7 @@ mod tests {
         let (mut app, _) = App::boot(Options::default());
         app.immersive = true;
         app.sidebar.open = true;
-        app.viewer.set_document(Arc::new(DocInfo {
+        app.tab.viewer.set_document(Arc::new(DocInfo {
             id: 1,
             path: PathBuf::new(),
             title: String::new(),
@@ -1539,7 +1543,7 @@ mod tests {
             app.sidebar.open = sidebar;
             app.motion.sidebar.value = if sidebar { 1.0 } else { 0.0 };
             app.motion.sidebar.target = app.motion.sidebar.value;
-            app.viewer.set_document(Arc::new(DocInfo {
+            app.tab.viewer.set_document(Arc::new(DocInfo {
                 id: 1,
                 path: PathBuf::new(),
                 title: String::new(),
@@ -1587,7 +1591,7 @@ mod tests {
         app.sidebar.open = true;
         app.motion.sidebar.value = 1.0;
         app.motion.sidebar.target = 1.0;
-        app.viewer.set_document(Arc::new(DocInfo {
+        app.tab.viewer.set_document(Arc::new(DocInfo {
             id: 1,
             path: PathBuf::new(),
             title: String::new(),
@@ -1746,10 +1750,10 @@ mod tests {
             ],
             outline: Vec::new(),
         });
-        app.order.reset(20);
-        app.viewer_order.reset(20);
+        app.tab.order.reset(20);
+        app.tab.viewer_order.reset(20);
         app.sidebar.set_document(&doc);
-        app.viewer.set_document(doc);
+        app.tab.viewer.set_document(doc);
 
         let wheel = iced::Event::Mouse(mouse::Event::WheelScrolled {
             delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
@@ -1758,8 +1762,8 @@ mod tests {
 
         // Single-page and double-page Reader emit the same step.
         for double_page in [false, true] {
-            app.view_mode = ViewMode::Reader;
-            app.viewer.set_double_page(double_page);
+            app.tab.view_mode = ViewMode::Reader;
+            app.tab.viewer.set_double_page(double_page);
             let mut ui =
                 iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
             ui.point_at(Point::new(700.0, 400.0));
@@ -1775,7 +1779,7 @@ mod tests {
         }
 
         // Organizer emits the exact same step.
-        app.view_mode = ViewMode::Organizer;
+        app.tab.view_mode = ViewMode::Organizer;
         app.sidebar.open = false;
         app.motion.sidebar.value = 0.0;
         app.motion.sidebar.target = 0.0;
@@ -1792,7 +1796,7 @@ mod tests {
         assert_eq!(organizer_dy, [expected_main]);
 
         // Sidebar stays at its compact 56px step.
-        app.view_mode = ViewMode::Reader;
+        app.tab.view_mode = ViewMode::Reader;
         app.sidebar.open = true;
         app.motion.sidebar.value = 1.0;
         app.motion.sidebar.target = 1.0;

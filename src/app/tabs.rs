@@ -5,18 +5,19 @@
 //! tile/thumbnail caches & scroll position, page [`EditHistory`],
 //! [`AnnotationState`], undo/redo timelines, and find state).
 //!
-//! The currently active tab lives directly in `App`'s fields so all existing
-//! rendering, shortcut, and interaction paths operate without indirection;
-//! switching tabs performs an O(1) swap with a dormant [`TabSlot::session`].
+//! The currently active tab lives in `App::tab: TabSession`; switching tabs
+//! performs an O(1) whole-struct swap with a dormant [`TabSlot::session`].
 //! Any platform UI (macOS top capsule bar, or any future Windows bar / vertical
 //! list / dropdown) consumes only `App::tab_entries()` and dispatches
 //! `Message::SelectTab` / `Message::CloseTab` / `Message::StepTab`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;
 
+use iced::futures::channel::mpsc as futures_mpsc;
 use iced::{Point, Task};
 
 use crate::annotation::AnnotationState;
@@ -59,30 +60,98 @@ pub(crate) struct TabDrag {
     pub detach_morph: Tween,
 }
 
-/// Complete dormant state of a non-active document tab.
-pub(super) struct TabSession {
-    pub engine: Engine,
-    pub events: mpsc::Receiver<engine::Event>,
+/// Complete self-contained state of a single document tab (active or dormant).
+pub(crate) struct TabSession {
+    // --- crate 内 UI / annotation 需读取的字段 ---
     pub viewer: Viewer,
     pub view_mode: ViewMode,
     pub order: PageOrder,
     pub edits: EditHistory,
     pub viewer_order: PageOrder,
-    pub navigation: navigation::History,
     pub organizer: organizer::State,
-    pub sidebar_tab: sidebar::Tab,
     pub annotation: AnnotationState,
-    pub undo_timeline: Vec<UndoEntry>,
-    pub redo_timeline: Vec<UndoEntry>,
+    pub crop: Option<ui::crop::CropSession>,
     pub page_input: String,
     pub find: Find,
     pub opening: Option<Opening>,
-    pub last_wanted: Option<(u64, engine::Wanted)>,
-    pub reader_sidebar_open: bool,
-    pub reading_suppressed: bool,
+
+    // --- 仅限 src/app/ 内部使用的协调字段（编译器禁止 UI 越界访问）---
+    pub(super) engine: Engine,
+    pub(super) events: mpsc::Receiver<engine::Event>,
+    pub(super) pending: Arc<AtomicBool>,
+    pub(super) active_flag: Arc<AtomicBool>,
+    pub(super) navigation: navigation::History,
+    pub(super) sidebar_tab: sidebar::Tab,
+    pub(super) undo_timeline: Vec<UndoEntry>,
+    pub(super) redo_timeline: Vec<UndoEntry>,
+    pub(super) last_wanted: Option<(u64, engine::Wanted)>,
+    pub(super) reader_sidebar_open: bool,
+    pub(super) reading_suppressed: bool,
+}
+
+pub(super) fn spawn_engine_for_tab(
+    waker: &futures_mpsc::UnboundedSender<()>,
+    sharp_lcd: bool,
+) -> (
+    Engine,
+    mpsc::Receiver<engine::Event>,
+    Arc<AtomicBool>,
+    Arc<AtomicBool>,
+) {
+    let (sender, events) = mpsc::channel();
+    let active_flag = Arc::new(AtomicBool::new(true));
+    let pending = Arc::new(AtomicBool::new(false));
+    let engine = Engine::spawn({
+        let active_flag = active_flag.clone();
+        let pending = pending.clone();
+        let waker = waker.clone();
+        move |event| {
+            let _ = sender.send(event);
+            if active_flag.load(Ordering::Acquire) && !pending.swap(true, Ordering::SeqCst) {
+                let _ = waker.unbounded_send(());
+            }
+        }
+    });
+    engine.set_lcd_text(sharp_lcd);
+    (engine, events, pending, active_flag)
 }
 
 impl TabSession {
+    pub(super) fn fresh(
+        engine: Engine,
+        events: mpsc::Receiver<engine::Event>,
+        pending: Arc<AtomicBool>,
+        active_flag: Arc<AtomicBool>,
+        viewer: Viewer,
+        sidebar_tab: sidebar::Tab,
+        reader_sidebar_open: bool,
+    ) -> Self {
+        Self {
+            viewer,
+            view_mode: ViewMode::Reader,
+            order: PageOrder::default(),
+            edits: EditHistory::default(),
+            viewer_order: PageOrder::default(),
+            organizer: organizer::State::default(),
+            annotation: AnnotationState::default(),
+            crop: None,
+            page_input: String::new(),
+            find: Find::default(),
+            opening: None,
+            engine,
+            events,
+            pending,
+            active_flag,
+            navigation: navigation::History::default(),
+            sidebar_tab,
+            undo_timeline: Vec::new(),
+            redo_timeline: Vec::new(),
+            last_wanted: None,
+            reader_sidebar_open,
+            reading_suppressed: false,
+        }
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.viewer.document().is_some() && (self.edits.dirty() || self.annotation.is_dirty())
     }
@@ -214,20 +283,6 @@ impl App {
         live > 1 || (live == 1 && has_animating_close)
     }
 
-    pub(super) fn spawn_tab_engine(&self) -> (Engine, mpsc::Receiver<engine::Event>) {
-        let (sender, events) = mpsc::channel();
-        let pending = self.pending.clone();
-        let waker = self.waker.clone();
-        let engine = Engine::spawn(move |event| {
-            let _ = sender.send(event);
-            if !pending.swap(true, Ordering::SeqCst) {
-                let _ = waker.unbounded_send(());
-            }
-        });
-        engine.set_lcd_text(self.hidden.font_rendering == FontRendering::Sharp);
-        (engine, events)
-    }
-
     pub(super) fn sync_active_tab_slot(&mut self) {
         let active_info = self
             .document()
@@ -238,7 +293,8 @@ impl App {
                 )
             })
             .or_else(|| {
-                self.opening
+                self.tab
+                    .opening
                     .as_ref()
                     .map(|o| (title_for_path(&o.path, None), Some(o.path.clone())))
             });
@@ -360,73 +416,54 @@ impl App {
     }
 
     fn swap_active_tab(&mut self, next: &mut TabSession) {
-        if self.annotation.commit_text_edit() {
+        if self.tab.annotation.commit_text_edit() {
             self.record_annotation_undo();
         }
-        self.annotation.cancel_drag();
+        self.tab.annotation.cancel_drag();
         self.save_reading();
 
-        std::mem::swap(&mut self.engine, &mut next.engine);
-        std::mem::swap(&mut self.events, &mut next.events);
-        std::mem::swap(&mut self.viewer, &mut next.viewer);
-        std::mem::swap(&mut self.view_mode, &mut next.view_mode);
-        std::mem::swap(&mut self.order, &mut next.order);
-        std::mem::swap(&mut self.edits, &mut next.edits);
-        std::mem::swap(&mut self.viewer_order, &mut next.viewer_order);
-        std::mem::swap(&mut self.navigation, &mut next.navigation);
-        std::mem::swap(&mut self.organizer, &mut next.organizer);
-        std::mem::swap(&mut self.sidebar.tab, &mut next.sidebar_tab);
-        std::mem::swap(&mut self.annotation, &mut next.annotation);
-        std::mem::swap(&mut self.undo_timeline, &mut next.undo_timeline);
-        std::mem::swap(&mut self.redo_timeline, &mut next.redo_timeline);
-        std::mem::swap(&mut self.page_input, &mut next.page_input);
-        std::mem::swap(&mut self.find, &mut next.find);
-        std::mem::swap(&mut self.opening, &mut next.opening);
-        std::mem::swap(&mut self.last_wanted, &mut next.last_wanted);
-        std::mem::swap(&mut self.reader_sidebar_open, &mut next.reader_sidebar_open);
-        std::mem::swap(&mut self.reading_suppressed, &mut next.reading_suppressed);
+        self.tab.sidebar_tab = self.sidebar.tab;
+        self.tab.active_flag.store(false, Ordering::Release);
+        std::mem::swap(&mut self.tab, next);
+        self.tab.active_flag.store(true, Ordering::Release);
+        self.sidebar.tab = self.tab.sidebar_tab;
     }
 
     fn stash_active_tab(&mut self) -> TabSession {
-        if self.annotation.commit_text_edit() {
+        if self.tab.annotation.commit_text_edit() {
             self.record_annotation_undo();
         }
-        self.annotation.cancel_drag();
+        self.tab.annotation.cancel_drag();
         self.save_reading();
 
-        let (fresh_engine, fresh_events) = self.spawn_tab_engine();
+        self.tab.sidebar_tab = self.sidebar.tab;
+        let (fresh_engine, fresh_events, fresh_pending, fresh_active_flag) = spawn_engine_for_tab(
+            &self.waker,
+            self.hidden.font_rendering == FontRendering::Sharp,
+        );
         let mut fresh_viewer = Viewer::default();
         fresh_viewer.set_wheel_zoom_default(self.hidden.wheel_behavior == WheelBehavior::Zoom);
         if let Some(scale) = self.options.scale_factor {
             fresh_viewer.set_scale_factor(scale);
         }
-
-        TabSession {
-            engine: std::mem::replace(&mut self.engine, fresh_engine),
-            events: std::mem::replace(&mut self.events, fresh_events),
-            viewer: std::mem::replace(&mut self.viewer, fresh_viewer),
-            view_mode: std::mem::replace(&mut self.view_mode, ViewMode::Reader),
-            order: std::mem::take(&mut self.order),
-            edits: std::mem::take(&mut self.edits),
-            viewer_order: std::mem::take(&mut self.viewer_order),
-            navigation: std::mem::take(&mut self.navigation),
-            organizer: std::mem::take(&mut self.organizer),
-            sidebar_tab: std::mem::replace(&mut self.sidebar.tab, sidebar::Tab::Pages),
-            annotation: std::mem::take(&mut self.annotation),
-            undo_timeline: std::mem::take(&mut self.undo_timeline),
-            redo_timeline: std::mem::take(&mut self.redo_timeline),
-            page_input: std::mem::take(&mut self.page_input),
-            find: std::mem::take(&mut self.find),
-            opening: self.opening.take(),
-            last_wanted: self.last_wanted.take(),
-            reader_sidebar_open: std::mem::replace(&mut self.reader_sidebar_open, true),
-            reading_suppressed: std::mem::replace(&mut self.reading_suppressed, false),
-        }
+        let fresh = TabSession::fresh(
+            fresh_engine,
+            fresh_events,
+            fresh_pending,
+            fresh_active_flag,
+            fresh_viewer,
+            sidebar::Tab::Pages,
+            true,
+        );
+        self.tab.active_flag.store(false, Ordering::Release);
+        let stashed = std::mem::replace(&mut self.tab, fresh);
+        self.sidebar.tab = self.tab.sidebar_tab;
+        stashed
     }
 
     fn finish_tab_activation(&mut self) -> Task<Message> {
-        self.annotation_consumed_press = false;
-        self.annotation_space_held = false;
+        self.jobs.next_dialog_serial();
+        self.gesture.reset_annotation_pointer();
         self.view_transition = None;
         self.edit_animation = None;
         self.external_drop = file_drop::State::default();
@@ -435,16 +472,17 @@ impl App {
 
         if let Some(doc) = self.document().cloned() {
             self.sidebar.update_document(&doc);
-            self.sidebar.clamp_pages(&self.order, &self.viewer_order);
+            self.sidebar
+                .clamp_pages(&self.tab.order, &self.tab.viewer_order);
         } else {
             self.sidebar.clear_document();
         }
-        self.sidebar.open = self.view_mode == ViewMode::Reader && self.reader_sidebar_open;
+        self.sidebar.open = self.tab.view_mode == ViewMode::Reader && self.tab.reader_sidebar_open;
         self.motion.set_sidebar(self.sidebar.open);
-        self.motion.set_annotation(self.annotation.mode_open);
+        self.motion.set_annotation(self.tab.annotation.mode_open);
         self.motion
-            .set_annotation_popover(self.annotation.should_show_properties());
-        self.motion.set_find(self.find.open);
+            .set_annotation_popover(self.tab.annotation.should_show_properties());
+        self.motion.set_find(self.tab.find.open);
         self.sync_reader_viewport();
         self.refresh_page_input();
         self.touch_active_tab_seq();
@@ -457,26 +495,10 @@ impl App {
     }
 
     fn restore_tab_session(&mut self, session: TabSession) -> Task<Message> {
-        self.engine = session.engine;
-        self.events = session.events;
-        self.viewer = session.viewer;
-        self.view_mode = session.view_mode;
-        self.order = session.order;
-        self.edits = session.edits;
-        self.viewer_order = session.viewer_order;
-        self.navigation = session.navigation;
-        self.organizer = session.organizer;
-        self.sidebar.tab = session.sidebar_tab;
-        self.annotation = session.annotation;
-        self.undo_timeline = session.undo_timeline;
-        self.redo_timeline = session.redo_timeline;
-        self.page_input = session.page_input;
-        self.find = session.find;
-        self.opening = session.opening;
-        self.last_wanted = session.last_wanted;
-        self.reader_sidebar_open = session.reader_sidebar_open;
-        self.reading_suppressed = session.reading_suppressed;
-
+        self.tab.active_flag.store(false, Ordering::Release);
+        self.tab = session;
+        self.tab.active_flag.store(true, Ordering::Release);
+        self.sidebar.tab = self.tab.sidebar_tab;
         self.finish_tab_activation()
     }
 
@@ -491,14 +513,14 @@ impl App {
             // Lazy unopened background tab: drop the closed tab's session and
             // open `path` on a fresh engine.
             let _dropped = self.stash_active_tab();
+            self.jobs.next_dialog_serial();
             self.hovered_tab = None;
             self.tab_drag = None;
-            self.annotation_consumed_press = false;
-            self.annotation_space_held = false;
+            self.gesture.reset_annotation_pointer();
             self.motion.set_annotation(false);
             self.motion.set_find(false);
             self.sidebar.clear_document();
-            self.organizer.set_document(0);
+            self.tab.organizer.set_document(0);
             self.sync_reader_viewport();
             self.touch_active_tab_seq();
             self.trim_dormant_tab_caches();
@@ -518,7 +540,7 @@ impl App {
         {
             return Task::none();
         }
-        if self.document_busy() {
+        if self.tab_transition_blocked() {
             self.notify(
                 self.language.pick(
                     "请等待当前操作完成后再切换标签页",
@@ -538,7 +560,6 @@ impl App {
             }
             self.active_tab = index;
             self.hovered_tab = None;
-            self.crop = None;
             return self.finish_tab_activation();
         }
 
@@ -550,16 +571,15 @@ impl App {
             if let Some(slot) = self.tab_slots.get_mut(old) {
                 slot.session = Some(stashed);
             }
+            self.jobs.next_dialog_serial();
             self.active_tab = index;
             self.hovered_tab = None;
-            self.crop = None;
             self.tab_drag = None;
-            self.annotation_consumed_press = false;
-            self.annotation_space_held = false;
+            self.gesture.reset_annotation_pointer();
             self.motion.set_annotation(false);
             self.motion.set_find(false);
             self.sidebar.clear_document();
-            self.organizer.set_document(0);
+            self.tab.organizer.set_document(0);
             self.sync_reader_viewport();
             self.touch_active_tab_seq();
             self.trim_dormant_tab_caches();
@@ -595,7 +615,7 @@ impl App {
     }
 
     pub(super) fn open_in_tab(&mut self, path: PathBuf) -> Task<Message> {
-        if self.document_busy() {
+        if self.tab_transition_blocked() {
             self.notify(
                 self.language.pick(
                     "请等待当前操作完成后再打开文档",
@@ -608,7 +628,7 @@ impl App {
         if let Some(existing) = self.find_tab_by_path(&path) {
             return self.select_tab(existing);
         }
-        if self.document().is_none() && self.opening.is_none() {
+        if self.document().is_none() && self.tab.opening.is_none() {
             self.open(path);
             return Task::none();
         }
@@ -616,13 +636,13 @@ impl App {
         // Preserve the user's PDF sidebar/double-page layout preference if the
         // new tab is opening a static image.
         if crate::formats::is_image(&path) {
-            let sidebar = if self.view_mode == ViewMode::Organizer {
-                self.reader_sidebar_open
+            let sidebar = if self.tab.view_mode == ViewMode::Organizer {
+                self.tab.reader_sidebar_open
             } else {
                 self.sidebar.open
             };
             self.pdf_layout_before_image
-                .get_or_insert((sidebar, self.viewer.is_double_page()));
+                .get_or_insert((sidebar, self.tab.viewer.is_double_page()));
         }
 
         // Stash the currently active document into its tab slot and open `path` in a new tab.
@@ -633,6 +653,7 @@ impl App {
         if let Some(slot) = self.tab_slots.get_mut(old) {
             slot.session = Some(stashed);
         }
+        self.jobs.next_dialog_serial();
         let title = title_for_path(&path, None);
         let mut slot = TabSlot::active(title, Some(path.clone()));
         if !cfg!(test) && !self.tab_slots.is_empty() {
@@ -644,12 +665,11 @@ impl App {
         self.trim_dormant_tab_caches();
         self.hovered_tab = None;
         self.tab_drag = None;
-        self.annotation_consumed_press = false;
-        self.annotation_space_held = false;
+        self.gesture.reset_annotation_pointer();
         self.motion.set_annotation(false);
         self.motion.set_find(false);
         self.sidebar.clear_document();
-        self.organizer.set_document(0);
+        self.tab.organizer.set_document(0);
         self.sync_reader_viewport();
         self.open(path);
         sidebar::reset_scroll()
@@ -659,7 +679,7 @@ impl App {
         if index >= self.tab_slots.len() || self.tab_slots[index].closing {
             return Task::none();
         }
-        if self.document_busy() || self.opening.is_some() {
+        if self.tab_transition_blocked() {
             self.notify(
                 self.language.pick(
                     "请等待当前操作完成后再关闭标签页",
@@ -763,8 +783,15 @@ impl App {
             return Task::none();
         }
         let select_task = if index != self.active_tab {
-            self.select_tab(index)
+            let task = self.select_tab(index);
+            if self.active_tab != index {
+                return task;
+            }
+            task
         } else {
+            if self.document_busy() {
+                return Task::none();
+            }
             Task::none()
         };
         self.tab_drag = Some(TabDrag {
@@ -982,9 +1009,10 @@ impl App {
                     .map(|doc| doc.path.clone())
                     .or_else(|| self.opening_path().cloned())
                     .or_else(|| self.tab_slots[index].path.clone()),
-                self.viewer
+                self.tab
+                    .viewer
                     .document()
-                    .map(|_| self.viewer.navigation_position().page + 1),
+                    .map(|_| self.tab.viewer.navigation_position().page + 1),
             )
         } else {
             (
@@ -1063,7 +1091,7 @@ impl App {
         if self.find_tab_by_path(&path).is_some() {
             return;
         }
-        if self.document().is_none() && self.opening.is_none() {
+        if self.document().is_none() && self.tab.opening.is_none() {
             self.open(path);
             return;
         }

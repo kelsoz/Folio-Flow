@@ -660,3 +660,111 @@ impl Find {
     /// Identifies the find field for focus operations.
     pub const FIELD: &'static str = "find";
 }
+
+/// Window lifecycle, saved geometry, and native menu sync state.
+pub(super) struct WindowRuntime {
+    pub(super) state_revision: u64,
+    pub(super) saved: crate::preferences::WindowPreferences,
+    pub(super) pending_initial_maximize_until: Option<Instant>,
+    pub(super) prefs_save_at: Option<Instant>,
+    pub(super) shown: bool,
+    pub(super) focused: bool,
+    pub(super) bring_to_front_on_ready: bool,
+    pub(super) last_menu_state: Option<macos_menu::MenuState>,
+}
+
+/// In-flight async document jobs, dialogs, and leave-confirmation state.
+#[derive(Default)]
+pub(super) struct AsyncJobs {
+    pub(super) pending_edit: Option<PendingEdit>,
+    pub(super) pending_job: Option<PendingJob>,
+    pub(super) pending_print: Option<(u64, u64)>,
+    pub(super) dialog_serial: u64,
+    pub(super) estimate_revision: u64,
+    pub(super) leave_action: Option<LeaveAction>,
+    pub(super) leave_after_save: bool,
+}
+
+impl AsyncJobs {
+    pub(super) fn is_busy(&self) -> bool {
+        self.pending_edit.is_some() || self.pending_job.is_some()
+    }
+
+    pub(super) fn next_dialog_serial(&mut self) -> u64 {
+        self.dialog_serial += 1;
+        self.dialog_serial
+    }
+
+    pub(super) fn next_estimate_revision(&mut self) -> u64 {
+        self.estimate_revision += 1;
+        self.estimate_revision
+    }
+}
+
+/// Transient pointer, trackpad gesture, sidebar resize, and multi-file drop batch state.
+#[derive(Default)]
+pub(super) struct InteractionState {
+    pub(super) annotation_consumed_press: bool,
+    pub(super) annotation_space_held: bool,
+    pub(super) trackpad_rotate_accum: f32,
+    pub(super) pending_rotate_start_angle: Option<f32>,
+    pub(super) sidebar_resize_origin: Option<Option<f32>>,
+    pub(super) recent_drop_batch_at: Option<Instant>,
+}
+
+impl InteractionState {
+    pub(super) fn reset_annotation_pointer(&mut self) {
+        self.annotation_consumed_press = false;
+        self.annotation_space_held = false;
+    }
+}
+
+/// Toolbar button hover highlight animation state.
+pub(super) struct ToolbarHover {
+    pub(super) control: Option<ToolbarControl>,
+    pub(super) amount: Tween,
+}
+
+impl ToolbarHover {
+    pub(super) fn new() -> Self {
+        Self {
+            control: None,
+            amount: Tween::new(0.0),
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.control = None;
+        self.amount = Tween::new(0.0);
+    }
+
+    pub(super) fn amount_for(&self, control: ToolbarControl) -> f32 {
+        if self.control == Some(control) {
+            self.amount.value
+        } else {
+            0.0
+        }
+    }
+
+    pub(super) fn is_active(&self, now: Instant) -> bool {
+        self.amount.is_active(now)
+    }
+
+    pub(super) fn advance(&mut self, now: Instant) {
+        self.amount.advance(now);
+    }
+
+    pub(super) fn set(&mut self, control: ToolbarControl, hovered: bool) {
+        if hovered {
+            if self.control != Some(control) {
+                self.control = Some(control);
+                self.amount = Tween::new(0.0);
+            }
+            self.amount
+                .retarget(1.0, crate::motion::duration::TOOLBAR_HOVER);
+        } else if self.control == Some(control) {
+            self.amount
+                .retarget(0.0, crate::motion::duration::TOOLBAR_HOVER);
+        }
+    }
+}

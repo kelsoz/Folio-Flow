@@ -1,0 +1,689 @@
+//! Document open/close/save/extract/print, page edits/crop, and external file drag-and-drop.
+
+use super::super::*;
+
+impl App {
+    pub(super) fn handle_open_dialog(&mut self) -> Task<Message> {
+        self.close_more_menu();
+        if self.document_busy() {
+            return Task::none();
+        }
+        let lang = self.language;
+        Task::perform(
+            async move {
+                rfd::AsyncFileDialog::new()
+                    .set_title(lang.pick("打开 PDF 或图片", "Open PDF or image"))
+                    .add_filter(
+                        lang.pick("支持的文档", "Supported documents"),
+                        &[&["pdf"][..], crate::formats::IMAGES].concat(),
+                    )
+                    .add_filter(lang.pick("图片", "Images"), crate::formats::IMAGES)
+                    .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"])
+                    .add_filter(lang.pick("所有文件", "All Files"), &["*"])
+                    .pick_file()
+                    .await
+                    .map(|file| file.path().to_path_buf())
+            },
+            Message::Open,
+        )
+    }
+
+    pub(super) fn handle_rotate(&mut self, quarter_turns: i8) {
+        self.tab.crop = None;
+        let targets = self.target_slots();
+        if targets.is_empty() {
+            return;
+        }
+        let mut next = self.tab.edits.current().clone();
+        next.rotate_slots(&targets, quarter_turns.rem_euclid(4) as u8);
+        self.commit_edit(next);
+    }
+
+    pub(super) fn handle_crop_toggle(&mut self) {
+        self.close_more_menu();
+        if self.tab.crop.is_some() {
+            self.tab.crop = None;
+            return;
+        }
+        if self.document().is_none() || self.tab.opening.is_some() || self.document_busy() {
+            return;
+        }
+        let targets = self.target_slots();
+        if targets.is_empty() {
+            return;
+        }
+        if self.tab.annotation.mode_open {
+            if self.tab.annotation.commit_text_edit() {
+                self.record_annotation_undo();
+            }
+            let _ = self.tab.annotation.cancel_drag();
+            self.tab.annotation.mode_open = false;
+            self.gesture.annotation_space_held = false;
+            self.motion.set_annotation(false);
+        }
+        let page = targets[0];
+        if self.tab.view_mode != ViewMode::Reader {
+            self.set_view(ViewMode::Reader);
+            self.tab.viewer.go_to_page(page);
+        }
+        self.tab.crop = Some(ui::crop::CropSession::new(page, targets));
+    }
+
+    pub(super) fn handle_crop_reset(&mut self) {
+        let Some(session) = self.tab.crop.as_mut() else {
+            return;
+        };
+        let targets = session.target_slots(self.tab.viewer.page_count());
+        let has_existing_crop = targets.iter().any(|&slot| {
+            self.tab
+                .edits
+                .current()
+                .crop_of(self.tab.edits.current().order.source_at(slot))
+                .is_some()
+        });
+        if has_existing_crop {
+            let mut next = self.tab.edits.current().clone();
+            next.reset_crop_slots(&targets);
+            self.tab.crop = None;
+            self.commit_edit(next);
+        } else {
+            session.rect = engine::NormalizedCrop::FULL;
+        }
+    }
+
+    pub(super) fn handle_crop_apply(&mut self) {
+        let Some(session) = self.tab.crop.take() else {
+            return;
+        };
+        if session.rect.is_full() || !session.rect.is_valid() {
+            return;
+        }
+        let targets = session.target_slots(self.tab.viewer.page_count());
+        if targets.is_empty() {
+            return;
+        }
+        let mut next = self.tab.edits.current().clone();
+        next.crop_slots(&targets, session.rect);
+        self.commit_edit(next);
+    }
+
+    pub(super) fn handle_insert_blank_page(&mut self) {
+        let Some(doc) = self.document().cloned() else {
+            return;
+        };
+        if self.tab.opening.is_some() || self.document_busy() {
+            return;
+        }
+        if self.tab.annotation.commit_text_edit() {
+            self.record_annotation_undo();
+        }
+        let active_page = self.current_page();
+        let slot = (active_page + 1).min(self.tab.order.as_sources().len() as u32);
+        let (width_pt, height_pt) = doc
+            .pages
+            .get(self.tab.order.source_at(active_page) as usize)
+            .map(|p| (p.width, p.height))
+            .unwrap_or((595.0, 842.0));
+        let request = self.tab.engine.insert_blank_page(
+            engine::EditRequest {
+                doc: doc.id,
+                sources: self.tab.edits.current().order.as_sources().to_vec(),
+                rotations: self.tab.edits.current().rotations().collect(),
+                crops: self.tab.edits.current().crops().collect(),
+            },
+            slot,
+            width_pt,
+            height_pt,
+        );
+        self.jobs.pending_edit = Some(PendingEdit {
+            request,
+            doc: doc.id,
+            imported: true,
+            previous: self.tab.edits.clone(),
+            animation: None,
+            focus: None,
+            selection: Vec::new(),
+        });
+    }
+
+    pub(super) fn handle_delete_pages(&mut self) {
+        let targets = self.target_slots();
+        if !self.can_delete() {
+            return;
+        }
+        let mut next = self.tab.edits.current().clone();
+        next.delete_slots(&targets);
+        self.commit_edit(next);
+    }
+
+    pub(super) fn handle_extract(&mut self) -> Task<Message> {
+        self.close_more_menu();
+        let Some(doc) = self.document().cloned() else {
+            return Task::none();
+        };
+        let pages = self.target_slots();
+        if pages.is_empty() || self.document_busy() {
+            return Task::none();
+        }
+        let stem = doc
+            .path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document".into());
+        let name = if pages.len() == 1 {
+            format!("{stem}-page-{}.pdf", pages[0] + 1)
+        } else {
+            format!("{stem}-extracted.pdf")
+        };
+        let directory = doc.path.parent().map(PathBuf::from);
+        let serial = self.jobs.next_dialog_serial();
+        let lang = self.language;
+
+        Task::perform(
+            async move {
+                let mut dialog = rfd::AsyncFileDialog::new()
+                    .set_title(lang.pick("提取页面", "Extract Pages"))
+                    .set_file_name(name)
+                    .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"]);
+                if let Some(directory) = directory {
+                    dialog = dialog.set_directory(directory);
+                }
+                dialog
+                    .save_file()
+                    .await
+                    .map(|file| file.path().to_path_buf())
+            },
+            move |path| Message::ExtractTo {
+                doc: doc.id,
+                serial,
+                path,
+                pages,
+            },
+        )
+    }
+
+    pub(super) fn handle_extract_to(
+        &mut self,
+        doc: u64,
+        serial: u64,
+        path: Option<PathBuf>,
+        pages: Vec<u32>,
+    ) {
+        if let Some(path) = path {
+            if self.document().is_none_or(|current| current.id != doc)
+                || self.jobs.dialog_serial != serial
+                || self.document_busy()
+            {
+                return;
+            }
+            self.close_more_menu();
+            self.toast = Some(Toast {
+                text: self
+                    .language
+                    .pick("正在提取页面…", "Extracting pages…")
+                    .into(),
+                tone: Tone::Info,
+                expires: None,
+                progress: Some(0.0),
+            });
+            let annotations = self.annotation_export_snapshot();
+            let request =
+                self.tab
+                    .engine
+                    .extract_with_annotations(path.clone(), pages, Some(annotations));
+            self.jobs.pending_job = Some(PendingJob {
+                request,
+                doc,
+                kind: JobKind::Extract,
+                path,
+            });
+        }
+    }
+
+    pub(super) fn handle_save(&mut self) -> Task<Message> {
+        self.close_more_menu();
+        let Some(doc) = self.document().cloned() else {
+            self.notify(
+                self.language
+                    .pick("请先打开 PDF 再保存。", "Open a PDF before saving."),
+                Tone::Error,
+            );
+            return Task::none();
+        };
+        if self.document_busy() || self.tab.opening.is_some() {
+            return Task::none();
+        }
+        if self.tab.annotation.commit_text_edit() {
+            self.record_annotation_undo();
+        }
+        if crate::formats::is_image(&doc.path) {
+            return if self.is_dirty() {
+                self.handle(Message::SaveAs)
+            } else {
+                Task::none()
+            };
+        }
+        if !self.is_dirty() {
+            self.notify(
+                self.language.pick("没有未保存的更改", "No unsaved changes"),
+                Tone::Info,
+            );
+            return Task::none();
+        }
+        self.close_more_menu();
+        self.toast = Some(Toast {
+            text: self.language.pick("正在保存 PDF…", "Saving PDF…").into(),
+            tone: Tone::Info,
+            expires: None,
+            progress: None,
+        });
+        let annotations = self.annotation_export_snapshot();
+        let request = self
+            .tab
+            .engine
+            .save_with_annotations(doc.path.clone(), Some(annotations));
+        self.jobs.pending_job = Some(PendingJob {
+            request,
+            doc: doc.id,
+            kind: JobKind::Save,
+            path: doc.path.clone(),
+        });
+        Task::none()
+    }
+
+    pub(super) fn handle_close_document(&mut self) -> Task<Message> {
+        self.close_more_menu();
+        if self.document().is_none() {
+            return Task::none();
+        }
+        self.request_leave(LeaveAction::CloseDocument)
+    }
+
+    pub(super) fn handle_save_as(&mut self) -> Task<Message> {
+        let Some(doc) = self.document().cloned() else {
+            return Task::none();
+        };
+        if self.document_busy() || self.tab.opening.is_some() {
+            return Task::none();
+        }
+        self.close_more_menu();
+        let suggested = if crate::formats::is_image(&doc.path) {
+            doc.path.with_extension("pdf")
+        } else {
+            doc.path.clone()
+        };
+        let name = suggested
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document.pdf".into());
+        let directory = doc.path.parent().map(PathBuf::from);
+        let serial = self.jobs.next_dialog_serial();
+        let lang = self.language;
+
+        Task::perform(
+            async move {
+                let mut dialog = rfd::AsyncFileDialog::new()
+                    .set_title(lang.pick("PDF 另存为", "Save PDF As"))
+                    .set_file_name(name)
+                    .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"]);
+                if let Some(directory) = directory {
+                    dialog = dialog.set_directory(directory);
+                }
+                dialog
+                    .save_file()
+                    .await
+                    .map(|file| file.path().to_path_buf())
+            },
+            move |path| Message::SaveTo {
+                doc: doc.id,
+                serial,
+                path,
+            },
+        )
+    }
+
+    pub(super) fn handle_save_to(&mut self, doc: u64, serial: u64, path: Option<PathBuf>) {
+        if path.is_none()
+            && self.jobs.dialog_serial == serial
+            && self.document().is_some_and(|d| d.id == doc)
+            && self.jobs.leave_after_save
+        {
+            self.jobs.leave_after_save = false;
+            self.jobs.leave_action = None;
+        }
+        if let Some(path) = path {
+            if self.document().is_none_or(|current| current.id != doc)
+                || self.jobs.dialog_serial != serial
+                || self.document_busy()
+                || self.tab.opening.is_some()
+            {
+                return;
+            }
+            self.close_more_menu();
+            self.toast = Some(Toast {
+                text: self.language.pick("正在保存 PDF…", "Saving PDF…").into(),
+                tone: Tone::Info,
+                expires: None,
+                progress: None,
+            });
+            let annotations = self.annotation_export_snapshot();
+            let request = self
+                .tab
+                .engine
+                .save_with_annotations(path.clone(), Some(annotations));
+            self.jobs.pending_job = Some(PendingJob {
+                request,
+                doc,
+                kind: JobKind::Save,
+                path,
+            });
+        }
+    }
+
+    pub(super) fn handle_leave_choice(&mut self, choice: LeaveChoice) -> Task<Message> {
+        if self.document_busy() || self.jobs.leave_action.is_none() {
+            return Task::none();
+        }
+        self.dialog_motion
+            .retarget(0.0, crate::motion::duration::DIALOG_CLOSE);
+        match choice {
+            LeaveChoice::Discard => {
+                let action = self.jobs.leave_action.take().unwrap();
+                self.finish_leave(action)
+            }
+            LeaveChoice::Save => {
+                if !self.is_dirty() {
+                    let action = self.jobs.leave_action.take().unwrap();
+                    return self.finish_leave(action);
+                }
+                self.jobs.leave_after_save = true;
+                self.handle(Message::Save)
+            }
+        }
+    }
+
+    pub(super) fn handle_open_external(&mut self, path: PathBuf) -> Task<Message> {
+        let open_in_tabs = if cfg!(test) {
+            self.open_in_tabs
+        } else {
+            crate::preferences::load_open_in_tabs()
+        };
+        self.open_in_tabs = open_in_tabs;
+        if let Some(existing) = self.find_tab_by_path(&path) {
+            let select = self.select_tab(existing);
+            let focus = if cfg!(test) {
+                Task::none()
+            } else {
+                window::oldest().and_then(window::gain_focus)
+            };
+            return Task::batch([select, focus]);
+        }
+        if !open_in_tabs && (self.document().is_some() || self.tab.opening.is_some()) {
+            if !cfg!(test)
+                && let Err(error) = tabs::spawn_detached_window(
+                    &path,
+                    None,
+                    self.options.chrome,
+                    self.options.light,
+                )
+            {
+                self.notify(
+                    format!(
+                        "{}{error}",
+                        self.language
+                            .pick("无法打开独立窗口：", "Could not open a new window: ")
+                    ),
+                    Tone::Error,
+                );
+            }
+            return Task::none();
+        }
+        if !self.window_rt.focused
+            && !cfg!(test)
+            && crate::instance::try_handoff_to_focused_peer(&path)
+        {
+            return Task::none();
+        }
+        let in_batch = self
+            .gesture
+            .recent_drop_batch_at
+            .is_some_and(|at| at.elapsed() <= DROP_BATCH_WINDOW);
+        self.gesture.recent_drop_batch_at = Some(Instant::now());
+        let open_task = if self.tab_transition_blocked() || in_batch {
+            self.open_in_background_tab(path);
+            Task::none()
+        } else {
+            self.open_in_tab(path)
+        };
+        let focus = if cfg!(test) {
+            Task::none()
+        } else {
+            window::oldest().and_then(window::gain_focus)
+        };
+        Task::batch([open_task, focus])
+    }
+
+    pub(super) fn handle_print(&mut self) -> Task<Message> {
+        self.close_more_menu();
+        if self.document_busy() || self.tab.opening.is_some() {
+            return Task::none();
+        }
+        let Some(doc) = self.document().cloned() else {
+            return Task::none();
+        };
+        let serial = self.jobs.next_dialog_serial();
+        window::oldest()
+            .and_then(|id| window::run(id, |window| native_window::window_handle(window)))
+            .map(move |owner| Message::PrintOwner {
+                owner,
+                doc: doc.id,
+                serial,
+            })
+    }
+
+    pub(super) fn handle_print_owner(
+        &mut self,
+        owner: isize,
+        doc: u64,
+        serial: u64,
+    ) -> Task<Message> {
+        if self.document().is_none_or(|current| current.id != doc)
+            || self.jobs.dialog_serial != serial
+        {
+            return Task::none();
+        }
+        let pages = self.tab.viewer.page_count();
+        let current = self.current_page();
+
+        // The system dialog is modal and blocks its thread.
+        let (sender, receiver) = oneshot::channel();
+
+        std::thread::spawn(move || {
+            let _ = sender.send(print::prompt(owner, pages, current));
+        });
+
+        Task::perform(receiver, move |target| Message::PrintTarget {
+            doc,
+            serial,
+            target: Once::new(target.unwrap_or(Ok(None))),
+        })
+    }
+
+    pub(super) fn handle_print_target(
+        &mut self,
+        doc: u64,
+        serial: u64,
+        target: Once<Result<Option<print::Target>, String>>,
+    ) {
+        match target.take() {
+            Some(Ok(Some(target)))
+                if self.document().is_some_and(|current| current.id == doc)
+                    && self.jobs.dialog_serial == serial =>
+            {
+                self.toast = Some(Toast {
+                    text: self.language.pick("正在打印…", "Printing…").into(),
+                    tone: Tone::Info,
+                    expires: None,
+                    progress: Some(0.0),
+                });
+                let annotations = self.annotation_export_snapshot();
+                let request = self
+                    .tab
+                    .engine
+                    .print_with_annotations(target, Some(annotations));
+                self.jobs.pending_print = Some((request, doc));
+            }
+            Some(Err(error))
+                if self.document().is_some_and(|current| current.id == doc)
+                    && self.jobs.dialog_serial == serial =>
+            {
+                self.notify(error, Tone::Error);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn handle_file_hovered(&mut self, path: PathBuf) -> Task<Message> {
+        if self.document_busy() || self.tab.opening.is_some() || self.dialog.is_some() {
+            return Task::none();
+        }
+        self.close_more_menu();
+        self.external_drop.path = Some(path);
+        self.external_drop.hovering = true;
+        external_position_task(None)
+    }
+
+    pub(super) fn handle_file_hover_left(&mut self) {
+        self.tab.organizer.clamp(self.tab.viewer.page_count());
+        self.sidebar
+            .clamp_pages(&self.tab.order, &self.tab.viewer_order);
+        if !self.external_drop.importing {
+            self.external_drop = file_drop::State::default();
+        }
+    }
+
+    pub(super) fn handle_drop_at(&mut self, path: PathBuf, point: Option<Point>) -> Task<Message> {
+        if self.document_busy() || self.dialog.is_some() {
+            self.notify(
+                self.language.pick(
+                    "请等待当前操作完成后再拖入文件",
+                    "Please wait for the current operation to finish before dropping files",
+                ),
+                Tone::Info,
+            );
+            return Task::none();
+        }
+        let in_drop_batch = self
+            .gesture
+            .recent_drop_batch_at
+            .is_some_and(|at| at.elapsed() <= DROP_BATCH_WINDOW);
+        if self.tab.opening.is_some() {
+            self.external_drop = file_drop::State::default();
+            if file_drop::supported(&path) {
+                self.gesture.recent_drop_batch_at = Some(Instant::now());
+                if !cfg!(test) && crate::instance::try_activate_existing_document(&path) {
+                    return Task::none();
+                }
+                self.open_in_background_tab(path);
+            } else {
+                self.notify(
+                    self.language.pick(
+                        "不支持此文件格式，请打开 PDF 或常见图片",
+                        "Unsupported format. Open a PDF or supported image",
+                    ),
+                    Tone::Info,
+                );
+            }
+            return Task::none();
+        }
+        if point.is_none() && self.document().is_some() {
+            self.external_drop = file_drop::State::default();
+            self.notify(
+                self.language.pick(
+                    "无法确定放置位置，请重新拖入页面导航栏或页面编排视图",
+                    "Could not determine drop position; drop onto the Pages sidebar or Page Organizer",
+                ),
+                Tone::Error,
+            );
+            return Task::none();
+        }
+        self.external_drop.path = Some(path.clone());
+        self.update_drop_target(point, false);
+        self.external_drop.hovering = false;
+        if let Some(target) = self.external_drop.target {
+            if !file_drop::supported(&path) {
+                self.external_drop = file_drop::State::default();
+                self.notify(
+                    self.language.pick(
+                        "支持拖入 PDF、PNG、JPG、WebP、BMP、GIF 和 TIFF 文件",
+                        "Supported drop formats: PDF, PNG, JPG, WebP, BMP, GIF, and TIFF",
+                    ),
+                    Tone::Error,
+                );
+                return Task::none();
+            }
+            let doc = self.document().unwrap().clone();
+            self.external_drop.importing = true;
+            let request = self.tab.engine.import_pages(engine::ImportRequest {
+                edit: engine::EditRequest {
+                    doc: doc.id,
+                    sources: self.tab.edits.current().order.as_sources().to_vec(),
+                    rotations: self.tab.edits.current().rotations().collect(),
+                    crops: self.tab.edits.current().crops().collect(),
+                },
+                source: engine::ImportSource::File(path),
+                slot: target.slot,
+            });
+            self.jobs.pending_edit = Some(PendingEdit {
+                request,
+                doc: doc.id,
+                imported: true,
+                previous: self.tab.edits.clone(),
+                animation: None,
+                focus: None,
+                selection: Vec::new(),
+            });
+            self.toast = Some(Toast {
+                text: self
+                    .language
+                    .pick("正在插入页面…", "Inserting pages…")
+                    .into(),
+                tone: Tone::Info,
+                expires: None,
+                progress: None,
+            });
+            Task::none()
+        } else {
+            self.external_drop = file_drop::State::default();
+            if self.tab.annotation.mode_open
+                && self.tab.view_mode == ViewMode::Reader
+                && self.document().is_some()
+                && crate::formats::is_image(&path)
+                && let Some(drop_pt) = point
+                && self.try_drop_image_annotation(&path, drop_pt)
+            {
+                return Task::none();
+            }
+            if file_drop::supported(&path) {
+                self.gesture.recent_drop_batch_at = Some(Instant::now());
+                if in_drop_batch {
+                    if !cfg!(test) && crate::instance::try_activate_existing_document(&path) {
+                        return Task::none();
+                    }
+                    self.open_in_background_tab(path);
+                    return Task::none();
+                }
+                return self.request_open(path);
+            } else {
+                self.notify(
+                    self.language.pick(
+                        "不支持此文件格式，请打开 PDF 或常见图片",
+                        "Unsupported format. Open a PDF or supported image",
+                    ),
+                    Tone::Info,
+                );
+            }
+            Task::none()
+        }
+    }
+}

@@ -254,6 +254,28 @@ impl App {
             self.toast = None;
         }
 
+        if !cfg!(target_os = "macos") {
+            const PRINT_SLOW_THRESHOLD: Duration = Duration::from_secs(10);
+            if let Some(print) = self.jobs.pending_print.as_mut()
+                && !print.slow_warned
+                && now.duration_since(print.last_progress_at) >= PRINT_SLOW_THRESHOLD
+            {
+                print.slow_warned = true;
+                let progress = self
+                    .toast
+                    .as_ref()
+                    .and_then(|toast| toast.progress)
+                    .unwrap_or(0.0);
+                self.set_print_toast(
+                    self.language.pick(
+                        "打印机响应缓慢，可点击「取消打印」或检查系统打印队列",
+                        "Printer is responding slowly. Click 'Cancel print' or check the system print queue.",
+                    ),
+                    progress,
+                );
+            }
+        }
+
         if self
             .probe
             .resting_since

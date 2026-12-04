@@ -410,6 +410,7 @@ impl App {
             tone: Tone::Info,
             expires: None,
             progress: Some(0.0),
+            action: None,
         });
         let page_count = self
             .document()

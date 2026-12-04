@@ -1716,7 +1716,7 @@ pub(crate) fn request_tool_cursor(cursor: CustomCursor) {
     #[cfg(windows)]
     PENDING_TOOL_CURSOR.store(cursor as u8, std::sync::atomic::Ordering::Relaxed);
     #[cfg(target_os = "macos")]
-    if cursor.is_rotate() {
+    if cursor.macos_custom() {
         MACOS_PENDING_CURSOR.store(cursor as u8, std::sync::atomic::Ordering::Relaxed);
     }
     #[cfg(not(any(windows, target_os = "macos")))]

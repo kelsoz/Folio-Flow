@@ -123,7 +123,6 @@ pub struct Match {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobKind {
     Export,
-    Print,
     Save,
     Extract,
     Compact,
@@ -223,15 +222,19 @@ pub enum Event {
         after: u64,
         replaced: bool,
     },
-    Printed {
-        request: u64,
-        cancelled: bool,
-    },
     JobFailed {
         request: u64,
         kind: JobKind,
         error: String,
     },
+}
+
+/// Events emitted by an independent `"pdf-print"` thread.
+#[derive(Debug)]
+pub enum PrintEvent {
+    Progress { request: u64, done: u32, total: u32 },
+    Finished { request: u64, cancelled: bool },
+    Failed { request: u64, error: String },
 }
 
 /// Content the UI is missing, most urgent first.
@@ -403,6 +406,8 @@ pub(crate) enum Job {
         request: u64,
         target: print::Target,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+        emit: Box<dyn Fn(PrintEvent) + Send + 'static>,
     },
     Save {
         request: u64,
@@ -656,14 +661,21 @@ impl Engine {
     }
 
     #[allow(dead_code)]
-    pub fn print(&self, target: print::Target) -> u64 {
-        self.print_with_annotations(target, None)
+    pub fn print(
+        &self,
+        target: print::Target,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+        emit: impl Fn(PrintEvent) + Send + 'static,
+    ) -> u64 {
+        self.print_with_annotations(target, None, cancel, emit)
     }
 
     pub fn print_with_annotations(
         &self,
         target: print::Target,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+        emit: impl Fn(PrintEvent) + Send + 'static,
     ) -> u64 {
         let request = next_request_id();
         self.with_queue(|queue| {
@@ -671,6 +683,8 @@ impl Engine {
                 request,
                 target,
                 annotations,
+                cancel,
+                emit: Box::new(emit),
             })
         });
         request
@@ -2358,14 +2372,27 @@ pub(crate) mod tests {
                 Some(printed.clone()),
             )
             .unwrap();
-            fixture.engine.print(target);
-            fixture.wait(|event| {
-                if matches!(event, Event::Printed { .. }) {
-                    Some(())
-                } else {
-                    None
-                }
+            let (print_tx, print_rx) = std::sync::mpsc::channel();
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            fixture.engine.print(target, cancel, move |event| {
+                let _ = print_tx.send(event);
             });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            loop {
+                let remaining = deadline
+                    .checked_duration_since(std::time::Instant::now())
+                    .expect("timed out waiting for PrintEvent::Finished");
+                match print_rx
+                    .recv_timeout(remaining)
+                    .expect("print channel closed before Finished")
+                {
+                    PrintEvent::Finished {
+                        cancelled: false, ..
+                    } => break,
+                    PrintEvent::Progress { .. } => continue,
+                    other => panic!("unexpected print event: {other:?}"),
+                }
+            }
             let check = open_path(printed.clone());
             assert_eq!(check.doc.pages.len(), 1);
             assert!(

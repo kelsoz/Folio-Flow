@@ -19,7 +19,7 @@ use crate::trace;
 use super::text;
 use super::{
     CopyRequest, DocInfo, EditRequest, Event, ImportRequest, Job, JobKind, Open, OutlineItem,
-    PageSize, SearchRequest, Shared, TileKey, Wanted, markdown, page_pixels, print, raster,
+    PageSize, SearchRequest, Shared, TileKey, Wanted, markdown, page_pixels, raster,
 };
 
 type Emit = Box<dyn Fn(Event) + Send>;
@@ -58,7 +58,7 @@ fn next_document_id() -> u64 {
     NEXT_DOCUMENT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn exclusive() -> MutexGuard<'static, ()> {
+pub(crate) fn exclusive() -> MutexGuard<'static, ()> {
     // There is nothing behind the lock for a panic to have left half done.
     EXCLUSIVE.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -470,10 +470,6 @@ enum Active<'p> {
         done: usize,
         pages: Vec<markdown::Page>,
     },
-    Print {
-        request: u64,
-        session: print::Session,
-    },
     Save {
         request: u64,
         dest: PathBuf,
@@ -497,7 +493,6 @@ impl Active<'_> {
         match self {
             Active::Raster { .. } | Active::Estimate { .. } => JobKind::Raster,
             Active::Export { .. } => JobKind::Export,
-            Active::Print { .. } => JobKind::Print,
             Active::Save { .. } => JobKind::Save,
             Active::Extract { .. } => JobKind::Extract,
             Active::Compact { .. } => JobKind::Compact,

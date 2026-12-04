@@ -225,6 +225,7 @@ impl App {
                 tone: Tone::Info,
                 expires: None,
                 progress: Some(0.0),
+                action: None,
             });
             let annotations = self.annotation_export_snapshot();
             let request =
@@ -276,6 +277,7 @@ impl App {
             tone: Tone::Info,
             expires: None,
             progress: None,
+            action: None,
         });
         let annotations = self.annotation_export_snapshot();
         let request = self
@@ -365,6 +367,7 @@ impl App {
                 tone: Tone::Info,
                 expires: None,
                 progress: None,
+                action: None,
             });
             let annotations = self.annotation_export_snapshot();
             let request = self
@@ -465,6 +468,21 @@ impl App {
 
     pub(super) fn handle_print(&mut self) -> Task<Message> {
         self.close_more_menu();
+        if self.jobs.pending_print.is_some() {
+            let progress = self
+                .toast
+                .as_ref()
+                .and_then(|toast| toast.progress)
+                .unwrap_or(0.0);
+            self.set_print_toast(
+                self.language.pick(
+                    "当前已有打印任务正在进行，请等待或点击「取消打印」",
+                    "A print job is already in progress. Wait or click 'Cancel print'.",
+                ),
+                progress,
+            );
+            return Task::none();
+        }
         if self.document_busy() || self.tab.opening.is_some() {
             return Task::none();
         }
@@ -479,6 +497,19 @@ impl App {
                 doc: doc.id,
                 serial,
             })
+    }
+
+    pub(super) fn handle_cancel_print(&mut self) {
+        if let Some(print) = self.jobs.pending_print.take() {
+            print.cancel.store(true, Ordering::Release);
+            self.notify(
+                self.language.pick(
+                    "已取消打印（若驱动仍在等待响应，请检查系统打印队列）",
+                    "Print cancelled (check the system print queue if the driver is still busy)",
+                ),
+                Tone::Info,
+            );
+        }
     }
 
     pub(super) fn handle_print_owner(
@@ -520,18 +551,32 @@ impl App {
                 if self.document().is_some_and(|current| current.id == doc)
                     && self.jobs.dialog_serial == serial =>
             {
-                self.toast = Some(Toast {
-                    text: self.language.pick("正在打印…", "Printing…").into(),
-                    tone: Tone::Info,
-                    expires: None,
-                    progress: Some(0.0),
-                });
+                if self.jobs.pending_print.is_some() {
+                    return;
+                }
+                let cancel = Arc::new(AtomicBool::new(false));
+                let tx = self.print_events_tx.clone();
+                let pending = self.print_pending.clone();
+                let waker = self.waker.clone();
                 let annotations = self.annotation_export_snapshot();
-                let request = self
-                    .tab
-                    .engine
-                    .print_with_annotations(target, Some(annotations));
-                self.jobs.pending_print = Some((request, doc));
+                let request = self.tab.engine.print_with_annotations(
+                    target,
+                    Some(annotations),
+                    cancel.clone(),
+                    move |event| {
+                        let _ = tx.send(event);
+                        if !pending.swap(true, Ordering::SeqCst) {
+                            let _ = waker.unbounded_send(());
+                        }
+                    },
+                );
+                self.jobs.pending_print = Some(PendingPrint {
+                    request,
+                    cancel,
+                    last_progress_at: Instant::now(),
+                    slow_warned: false,
+                });
+                self.set_print_toast(self.language.pick("正在打印…", "Printing…"), 0.0);
             }
             Some(Err(error))
                 if self.document().is_some_and(|current| current.id == doc)
@@ -651,6 +696,7 @@ impl App {
                 tone: Tone::Info,
                 expires: None,
                 progress: None,
+                action: None,
             });
             Task::none()
         } else {

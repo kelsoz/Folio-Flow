@@ -175,7 +175,38 @@ impl App {
             }
         }
 
+        loop {
+            while let Ok(event) = self.print_events.try_recv() {
+                self.print_event(event);
+            }
+
+            self.print_pending.swap(false, Ordering::SeqCst);
+
+            match self.print_events.try_recv() {
+                Ok(event) => self.print_event(event),
+                Err(_) => break,
+            }
+        }
+
         Task::batch(tasks)
+    }
+
+    pub(super) fn set_print_toast(&mut self, text: impl Into<String>, progress: f32) {
+        let action = if cfg!(target_os = "macos") {
+            None
+        } else {
+            Some(ToastAction {
+                label: self.language.pick("取消打印", "Cancel print").into(),
+                message: Message::CancelPrint,
+            })
+        };
+        self.toast = Some(Toast {
+            text: text.into(),
+            tone: Tone::Info,
+            expires: None,
+            progress: Some(progress),
+            action,
+        });
     }
 
     pub(super) fn notify(&mut self, text: impl Into<String>, tone: Tone) {
@@ -187,6 +218,7 @@ impl App {
                     + Duration::from_millis(if tone == Tone::Error { 6000 } else { 2600 }),
             ),
             progress: None,
+            action: None,
         });
     }
 
@@ -409,7 +441,6 @@ impl App {
         self.jobs.leave_after_save = false;
         self.jobs.pending_edit = None;
         self.jobs.pending_job = None;
-        self.jobs.pending_print = None;
         self.edit_animation = None;
         self.sidebar_animating = false;
         self.organizer_animating = false;

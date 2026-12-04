@@ -15,17 +15,18 @@ mod types;
 mod update;
 
 use types::{
-    AsyncJobs, InteractionState, LeaveAction, PendingEdit, PendingJob, ToolbarHover, UndoEntry,
-    WindowRuntime,
+    AsyncJobs, InteractionState, LeaveAction, PendingEdit, PendingJob, PendingPrint, ToolbarHover,
+    UndoEntry, WindowRuntime,
 };
 pub(crate) use types::{EditAnimation, EditKind, Opening, PageEditAnimation};
 pub use types::{
-    Find, LeaveChoice, Message, Once, Options, Toast, Tone, ToolbarControl, ViewMode, WindowAction,
+    Find, LeaveChoice, Message, Once, Options, Toast, ToastAction, Tone, ToolbarControl, ViewMode,
+    WindowAction,
 };
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use iced::futures::StreamExt;
@@ -52,6 +53,10 @@ use crate::web;
 pub struct App {
     /// Shared channel used by every tab's [`Engine`] to wake the Iced loop.
     waker: mpsc::UnboundedSender<()>,
+    /// Global channel receiving progress/completion events from detached `"pdf-print"` threads.
+    print_events: std::sync::mpsc::Receiver<engine::PrintEvent>,
+    print_events_tx: std::sync::mpsc::Sender<engine::PrintEvent>,
+    print_pending: Arc<AtomicBool>,
     /// Active document tab session (single source of truth for per-tab state).
     pub(crate) tab: tabs::TabSession,
     pub(crate) window_size: Size,
@@ -149,6 +154,8 @@ impl App {
         // carries the news that there are some. A burst of tiles is then one
         // update of the interface rather than one each.
         let (waker, woken) = mpsc::unbounded();
+        let (print_events_tx, print_events) = std::sync::mpsc::channel();
+        let print_pending = Arc::new(AtomicBool::new(false));
 
         let language = if cfg!(test) {
             Language::Zh
@@ -207,6 +214,9 @@ impl App {
             .unwrap_or_else(|| Size::new(saved_window.width, saved_window.height));
         let mut app = Self {
             waker,
+            print_events,
+            print_events_tx,
+            print_pending,
             tab: tabs::TabSession::fresh(
                 engine,
                 events,
@@ -817,6 +827,7 @@ impl App {
         }
 
         if self.toast.is_some()
+            || self.jobs.pending_print.is_some()
             || self.probe.screenshot_countdown.is_some()
             || self.probe.resting_since.is_some()
             || self.presentation_cursor_visible()
@@ -864,7 +875,7 @@ impl App {
     }
 
     pub(crate) fn has_pending_engine_events(&self) -> bool {
-        self.tab.pending.load(Ordering::Acquire)
+        self.tab.pending.load(Ordering::Acquire) || self.print_pending.load(Ordering::Acquire)
     }
 
     pub fn view(&self) -> Element<'_, Message> {

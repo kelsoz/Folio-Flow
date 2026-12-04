@@ -18,7 +18,7 @@
 | TD-1B | 状态分层 | P0 | 收拢 `App` 26 个零 UI 引用内部字段为 5 个私有子结构体 | 极低 | **已完成**（395 tests passed，`App` 87→66 字段） |
 | TD-2 | 状态真相源 | P1 | 消除 `App` ↔ `TabSession` 19 字段重复与手工 `swap_active_tab`，审计跨标签状态 | 低 | **已完成**（397 tests passed，`App` 66→48 字段，`crop` 纳入每标签会话） |
 | TD-3A | 并发与事件边界 | P1 | 每标签独立唤醒隔离（消除休眠假唤醒）+ `opening` 切标签守卫一致化与外部打开防丢 | 低 | **已完成**（401 tests passed，`App` 48→47 字段） |
-| TD-3B | 打印抗故障隔离 | P1 | 打印快照剥离出标签 worker、缩小全局 `EXCLUSIVE` 锁、进度 toast 增设「取消打印」与慢响应兜底 | **中~高** | **设计讨论中**（需 Win/macOS 双端实机打印验证） |
+| TD-3B | 打印抗故障隔离 | P1 | 打印快照剥离出标签 worker、缩小全局 `EXCLUSIVE` 锁、进度 toast 增设「取消打印」与慢响应兜底 | **中~高** | **代码已完成**（406 tests passed，macOS 编译预检已收口，待 macOS 实机打印冒烟） |
 | TD-4 | 性能与功耗 | P1 | 消除静止态常驻 300ms `Tick` 磁盘轮询，回归纯事件驱动跨进程通信 | 中~高 | 待规划 |
 | TD-5 | 性能与内存 | P1 | 全局 PDFium 串行锁下的多标签线程/调度防饥饿，以及 CPU 瓦片预算与 GPU atlas 实测联控 | 中 | 待规划 |
 | TD-6 | 交互与一致性 | P2 | 已知边界交互缺陷收敛 + 裁剪(`CropSession`)与标注(`AnnotationState`)混合编辑/撤销一致性核验 | 低~中 | 待规划 |
@@ -56,16 +56,13 @@
 
 ---
 
-### TD-3B（P1 · 硬件抗故障专项）：打印管线快照剥离、减锁与「取消打印」逃生通道
-* **已验证现状（严重风险）**：
-  * `worker::Session::serve`（`src/engine/worker/mod.rs:661`）在 `Task::Start(Job::Print)` 与 `Task::Step` 全程持有全进程唯一的 `worker::EXCLUSIVE` 锁；
-  * Windows 的 `StartDocW`/`StartPage`/`EndPage`/`EndDoc` 等打印机驱动 IO、以及 macOS 的原生 `NSPrintOperation`（甚至根本不调 PDFium）全在全局锁内执行——离线/故障打印机卡顿会连带锁死全进程所有标签的 PDFium 渲染与打开；
-  * 打印任务绑定在原标签的 `pdf-engine` 线程与事件通道上，切标签或关标签会导致 `"正在打印…"` 常驻 toast 卡死或丢失完成通知，且无主动取消入口。
-* **产品交互与架构目标（已确认）**：
-  1. **脱离标签生命周期**：`pdf-engine` 仅短暂产出打印快照（原路径或含编辑/标注的 `Vec<u8>`），实际打印提交移至独立打印线程并向全局打印事件通道汇报——打印中途用户可自由切标签、编辑甚至关闭原标签，结果与报错准确送达；
-  2. **缩小全局 `EXCLUSIVE` 锁粒度**：macOS `NSPrintOperation` 全程零持锁；Windows 将 `StartDocW`/`StartPage`/`EndPage`/`EndDoc`/`AbortDoc` 移出全局锁，仅 PDFium C API 调用瞬间持锁（保留矢量 `HDC` 锐度，不强转高内存光栅）；
-  3. **明确无歧义的逃生通道**：打印进度 toast 增设明确文案的 **「取消打印」/「Cancel print」** 按钮（避免单写「取消」引发关闭提示条的歧义），触发 `cancel: Arc<AtomicBool>` 在页间安全 `AbortDoc`；单步无进展超过阈值（约 8–10 秒）自动提示“打印机响应缓慢，可取消打印或检查系统打印队列”。
-* **macOS 耦合**：**中~高**（触及 `src/engine/print.rs` Windows/macOS 双平台实现，须在双端用真实/虚拟打印机实机验收正常打印、取消打印与切标签场景）。
+### TD-3B（P1 · 代码已完成，待 macOS 实机冒烟）：打印管线快照剥离、减锁与「取消打印」逃生通道
+* **已落地结果（2026-12-04）**：
+  * 删除 `Active::Print`、`Event::Printed`、`JobKind::Print`，新增 `engine::PrintEvent` 与全局 `App.print_events` / `print_pending` 通道；`pdf-engine` 仅短暂制备不可变快照（路径或 `Vec<u8>`），打印提交交由独立 `"pdf-print"` 线程执行，彻底脱离标签生命周期（切标签/关标签均不丢进度与完成通知）。
+  * 暴露 `worker::exclusive()`：macOS/Linux 打印全程零锁；Windows 将 `StartDocW`/`StartPage`/`EndPage`/`EndDoc`/`AbortDoc` 移出锁外，仅 PDFium C API 调用与 `Drop::close` 持锁。
+  * `Toast` 新增通用 `ToastAction`，非 macOS 进度条附带明确文案按钮 **「取消打印」/「Cancel print」**（`Message::CancelPrint`）；点击取消立即置位 `cancel` 并让 UI 脱离卡死驱动；10 秒无进展自动切换慢响应警告，进度恢复自动复原；重复打印拦截时保留进度条与取消按钮。
+  * 同步修复 macOS CI 编译与 `dead_code` 预检项（`presentation.rs` `Tween` 路径、`native_window.rs` `macos_custom`、`window_lifecycle.rs` `if !cfg!(target_os = "macos")`、`print.rs` 取消早退），406 tests passed。
+* **剩余人工验收**：在 macOS 实机跑一次编译 + `Cmd+P` 冒烟（弹出原生面板、点取消、正常打印、期间切换其他标签不卡顿）。
 
 ---
 

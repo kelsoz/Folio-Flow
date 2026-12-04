@@ -1,6 +1,7 @@
 //! Application message enum, CLI options, transient state structs, and edit animations.
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -313,6 +314,7 @@ pub enum Message {
     ClearRecentFiles,
     Export,
     Print,
+    CancelPrint,
     PrintOwner {
         owner: isize,
         doc: u64,
@@ -391,12 +393,19 @@ pub enum Tone {
 }
 
 #[derive(Debug, Clone)]
+pub struct ToastAction {
+    pub label: String,
+    pub message: Message,
+}
+
+#[derive(Debug, Clone)]
 pub struct Toast {
     pub text: String,
     pub tone: Tone,
     /// `None` while the work it reports on is still running.
     pub expires: Option<Instant>,
     pub progress: Option<f32>,
+    pub action: Option<ToastAction>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -673,12 +682,20 @@ pub(super) struct WindowRuntime {
     pub(super) last_menu_state: Option<macos_menu::MenuState>,
 }
 
+/// In-flight detached print job state.
+pub(super) struct PendingPrint {
+    pub(super) request: u64,
+    pub(super) cancel: Arc<AtomicBool>,
+    pub(super) last_progress_at: Instant,
+    pub(super) slow_warned: bool,
+}
+
 /// In-flight async document jobs, dialogs, and leave-confirmation state.
 #[derive(Default)]
 pub(super) struct AsyncJobs {
     pub(super) pending_edit: Option<PendingEdit>,
     pub(super) pending_job: Option<PendingJob>,
-    pub(super) pending_print: Option<(u64, u64)>,
+    pub(super) pending_print: Option<PendingPrint>,
     pub(super) dialog_serial: u64,
     pub(super) estimate_revision: u64,
     pub(super) leave_action: Option<LeaveAction>,

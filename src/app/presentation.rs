@@ -92,7 +92,7 @@ impl App {
 
         #[cfg(target_os = "macos")]
         {
-            self.presentation_fade = Tween::new(1.0);
+            self.presentation_fade = crate::motion::Tween::new(1.0);
             self.presentation_fade
                 .retarget(0.0, crate::motion::duration::PRESENTATION_ENTER);
             super::native_window::enter_macos_presentation_task()
@@ -143,7 +143,7 @@ impl App {
         let revision = self.next_window_state_revision();
         #[cfg(target_os = "macos")]
         {
-            self.presentation_fade = Tween::new(0.65);
+            self.presentation_fade = crate::motion::Tween::new(0.65);
             self.presentation_fade
                 .retarget(0.0, crate::motion::duration::PRESENTATION_EXIT);
             super::native_window::exit_macos_presentation_task()

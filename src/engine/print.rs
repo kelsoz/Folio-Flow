@@ -5,9 +5,74 @@
 //! printer as text and vector art rather than as a bitmap. Elsewhere the file
 //! is handed to the system spooler.
 
-use super::DocInfo;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-pub use platform::{Session, Target, prompt};
+use super::{DocInfo, PrintEvent};
+
+pub use platform::{Target, prompt};
+
+pub(crate) enum Source {
+    File(PathBuf),
+    Bytes(Vec<u8>),
+}
+
+pub(crate) fn run_job(
+    request: u64,
+    target: Target,
+    info: Arc<DocInfo>,
+    source: Source,
+    cancel: Arc<AtomicBool>,
+    emit: Box<dyn Fn(PrintEvent) + Send + 'static>,
+) {
+    if cancel.load(Ordering::Acquire) {
+        emit(PrintEvent::Finished {
+            request,
+            cancelled: true,
+        });
+        return;
+    }
+
+    let mut session = match platform::Session::begin_source(target, &info, source, &cancel) {
+        Ok(session) => session,
+        Err(error) => {
+            emit(PrintEvent::Failed { request, error });
+            return;
+        }
+    };
+
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            drop(session);
+            emit(PrintEvent::Finished {
+                request,
+                cancelled: true,
+            });
+            return;
+        }
+        match session.step(&cancel) {
+            Ok(Some((done, total))) => {
+                emit(PrintEvent::Progress {
+                    request,
+                    done,
+                    total,
+                });
+            }
+            Ok(None) => {
+                let cancelled = session.was_cancelled() || cancel.load(Ordering::Acquire);
+                drop(session);
+                emit(PrintEvent::Finished { request, cancelled });
+                return;
+            }
+            Err(error) => {
+                drop(session);
+                emit(PrintEvent::Failed { request, error });
+                return;
+            }
+        }
+    }
+}
 
 /// What the user chose in the print dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +101,7 @@ mod platform {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use windows::Win32::Foundation::{GlobalFree, HGLOBAL, HWND};
     use windows::Win32::Graphics::Gdi::{
@@ -49,7 +115,7 @@ mod platform {
     };
     use windows::core::PCWSTR;
 
-    use super::{DocInfo, Selection};
+    use super::{DocInfo, Selection, Source};
 
     const MAX_RANGES: usize = 32;
 
@@ -259,36 +325,56 @@ mod platform {
         target: Target,
         pages: Vec<u32>,
         next: usize,
+        started: bool,
         finished: bool,
+        cancelled: bool,
     }
 
     impl Session {
         pub fn was_cancelled(&self) -> bool {
-            false
+            self.cancelled
         }
 
-        pub fn begin(target: Target, info: &DocInfo) -> Result<Self, String> {
-            let file = std::fs::File::open(&info.path).map_err(|error| error.to_string())?;
-            let data = unsafe { memmap2::Mmap::map(&file) }.map_err(|error| error.to_string())?;
-            Self::begin_data(target, info, Data::Mapped(data))
-        }
-
-        pub fn begin_current(
+        pub fn begin_source(
             target: Target,
             info: &DocInfo,
-            bytes: Vec<u8>,
+            source: Source,
+            cancel: &AtomicBool,
         ) -> Result<Self, String> {
-            Self::begin_data(target, info, Data::Owned(bytes))
+            match source {
+                Source::File(path) => {
+                    let file = std::fs::File::open(&path).map_err(|error| error.to_string())?;
+                    let data =
+                        unsafe { memmap2::Mmap::map(&file) }.map_err(|error| error.to_string())?;
+                    Self::begin_data(target, info, Data::Mapped(data), cancel)
+                }
+                Source::Bytes(bytes) => Self::begin_data(target, info, Data::Owned(bytes), cancel),
+            }
         }
 
-        fn begin_data(target: Target, info: &DocInfo, data: Data) -> Result<Self, String> {
-            let pdfium = Pdfium::load()?;
-            let document = unsafe {
-                (pdfium.load)(
-                    data.bytes().as_ptr().cast(),
-                    data.bytes().len(),
-                    std::ptr::null(),
-                )
+        #[cfg(test)]
+        pub fn begin(target: Target, info: &DocInfo) -> Result<Self, String> {
+            let cancel = AtomicBool::new(false);
+            Self::begin_source(target, info, Source::File(info.path.clone()), &cancel)
+        }
+
+        fn begin_data(
+            target: Target,
+            info: &DocInfo,
+            data: Data,
+            cancel: &AtomicBool,
+        ) -> Result<Self, String> {
+            let (pdfium, document) = {
+                let _exclusive = crate::engine::worker::exclusive();
+                let pdfium = Pdfium::load()?;
+                let document = unsafe {
+                    (pdfium.load)(
+                        data.bytes().as_ptr().cast(),
+                        data.bytes().len(),
+                        std::ptr::null(),
+                    )
+                };
+                (pdfium, document)
             };
 
             if document.is_null() {
@@ -301,8 +387,29 @@ mod platform {
 
             let pages = target.selection.resolve(info.pages.len() as u32);
 
+            let mut session = Self {
+                pdfium,
+                document,
+                _data: data,
+                target,
+                pages,
+                next: 0,
+                started: false,
+                finished: false,
+                cancelled: false,
+            };
+
+            if cancel.load(Ordering::Acquire) {
+                session.cancelled = true;
+                return Ok(session);
+            }
+
             let name = wide(info.title.as_ref());
-            let output = target.output.as_ref().map(|path| wide(path.as_os_str()));
+            let output = session
+                .target
+                .output
+                .as_ref()
+                .map(|path| wide(path.as_os_str()));
             let doc_info = DOCINFOW {
                 cbSize: std::mem::size_of::<DOCINFOW>() as i32,
                 lpszDocName: PCWSTR(name.as_ptr()),
@@ -312,16 +419,6 @@ mod platform {
                 ..Default::default()
             };
 
-            let session = Self {
-                pdfium,
-                document,
-                _data: data,
-                target,
-                pages,
-                next: 0,
-                finished: false,
-            };
-
             if unsafe { StartDocW(session.dc(), &doc_info) } <= 0 {
                 return Err(crate::i18n::pick(
                     "打印机未接受任务。",
@@ -329,6 +426,7 @@ mod platform {
                 )
                 .into());
             }
+            session.started = true;
 
             Ok(session)
         }
@@ -338,11 +436,20 @@ mod platform {
         }
 
         /// Prints one page. Returns progress, or `None` once the job has
-        /// been handed to the spooler.
-        pub fn step(&mut self) -> Result<Option<(u32, u32)>, String> {
+        /// been handed to the spooler (or cancelled).
+        pub fn step(&mut self, cancel: &AtomicBool) -> Result<Option<(u32, u32)>, String> {
+            if self.cancelled || cancel.load(Ordering::Acquire) {
+                self.cancelled = true;
+                return Ok(None);
+            }
+
             let dc = self.dc();
 
             let Some(index) = self.pages.get(self.next).copied() else {
+                if cancel.load(Ordering::Acquire) {
+                    self.cancelled = true;
+                    return Ok(None);
+                }
                 self.finished = true;
 
                 return if unsafe { EndDoc(dc) } > 0 {
@@ -355,71 +462,69 @@ mod platform {
                 };
             };
 
-            let page = unsafe { (self.pdfium.load_page)(self.document, index as i32) };
+            if unsafe { StartPage(dc) } <= 0 {
+                return Err(
+                    crate::i18n::pick("打印机停止响应。", "Printer stopped responding.").into(),
+                );
+            }
 
-            if !page.is_null() {
-                unsafe {
-                    if StartPage(dc) <= 0 {
+            {
+                let _exclusive = crate::engine::worker::exclusive();
+                let page = unsafe { (self.pdfium.load_page)(self.document, index as i32) };
+
+                if !page.is_null() {
+                    unsafe {
+                        // Device units of the printable area, whose origin is
+                        // also the origin of the device context.
+                        let area = (
+                            GetDeviceCaps(Some(dc), HORZRES),
+                            GetDeviceCaps(Some(dc), VERTRES),
+                        );
+                        let dpi = (
+                            GetDeviceCaps(Some(dc), LOGPIXELSX) as f32,
+                            GetDeviceCaps(Some(dc), LOGPIXELSY) as f32,
+                        );
+
+                        let mut size = (
+                            (self.pdfium.page_width)(page),
+                            (self.pdfium.page_height)(page),
+                        );
+
+                        // Turn the page when that matches the paper's orientation.
+                        let rotate = (size.0 > size.1) != (area.0 > area.1);
+                        if rotate {
+                            size = (size.1, size.0);
+                        }
+
+                        let natural = (size.0 / 72.0 * dpi.0, size.1 / 72.0 * dpi.1);
+                        // Print at actual size, shrinking only when the page
+                        // would not fit the printable area.
+                        let fit = (area.0 as f32 / natural.0)
+                            .min(area.1 as f32 / natural.1)
+                            .min(1.0);
+                        let width = (natural.0 * fit).round() as i32;
+                        let height = (natural.1 * fit).round() as i32;
+
+                        (self.pdfium.render)(
+                            dc,
+                            page,
+                            (area.0 - width) / 2,
+                            (area.1 - height) / 2,
+                            width,
+                            height,
+                            if rotate { 1 } else { 0 },
+                            FPDF_ANNOT | FPDF_PRINTING,
+                        );
+
                         (self.pdfium.close_page)(page);
-                        return Err(crate::i18n::pick(
-                            "打印机停止响应。",
-                            "Printer stopped responding.",
-                        )
-                        .into());
-                    }
-
-                    // Device units of the printable area, whose origin is
-                    // also the origin of the device context.
-                    let area = (
-                        GetDeviceCaps(Some(dc), HORZRES),
-                        GetDeviceCaps(Some(dc), VERTRES),
-                    );
-                    let dpi = (
-                        GetDeviceCaps(Some(dc), LOGPIXELSX) as f32,
-                        GetDeviceCaps(Some(dc), LOGPIXELSY) as f32,
-                    );
-
-                    let mut size = (
-                        (self.pdfium.page_width)(page),
-                        (self.pdfium.page_height)(page),
-                    );
-
-                    // Turn the page when that matches the paper's orientation.
-                    let rotate = (size.0 > size.1) != (area.0 > area.1);
-                    if rotate {
-                        size = (size.1, size.0);
-                    }
-
-                    let natural = (size.0 / 72.0 * dpi.0, size.1 / 72.0 * dpi.1);
-                    // Print at actual size, shrinking only when the page
-                    // would not fit the printable area.
-                    let fit = (area.0 as f32 / natural.0)
-                        .min(area.1 as f32 / natural.1)
-                        .min(1.0);
-                    let width = (natural.0 * fit).round() as i32;
-                    let height = (natural.1 * fit).round() as i32;
-
-                    (self.pdfium.render)(
-                        dc,
-                        page,
-                        (area.0 - width) / 2,
-                        (area.1 - height) / 2,
-                        width,
-                        height,
-                        if rotate { 1 } else { 0 },
-                        FPDF_ANNOT | FPDF_PRINTING,
-                    );
-
-                    (self.pdfium.close_page)(page);
-
-                    if EndPage(dc) <= 0 {
-                        return Err(crate::i18n::pick(
-                            "打印机停止响应。",
-                            "Printer stopped responding.",
-                        )
-                        .into());
                     }
                 }
+            }
+
+            if unsafe { EndPage(dc) } <= 0 {
+                return Err(
+                    crate::i18n::pick("打印机停止响应。", "Printer stopped responding.").into(),
+                );
             }
 
             self.next += 1;
@@ -431,10 +536,11 @@ mod platform {
     impl Drop for Session {
         fn drop(&mut self) {
             unsafe {
-                if !self.finished {
+                if self.started && !self.finished {
                     let _ = AbortDoc(self.dc());
                 }
 
+                let _exclusive = crate::engine::worker::exclusive();
                 (self.pdfium.close)(self.document);
             }
         }
@@ -446,8 +552,9 @@ mod platform {
     use std::path::PathBuf;
     #[cfg(not(target_os = "macos"))]
     use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::{DocInfo, Selection};
+    use super::{DocInfo, Selection, Source};
 
     pub struct Target {
         selection: Selection,
@@ -478,14 +585,22 @@ mod platform {
             self.cancelled
         }
 
-        pub fn begin(target: Target, info: &DocInfo) -> Result<Self, String> {
-            Ok(Self {
-                path: info.path.clone(),
-                pages: target.selection.resolve(info.pages.len() as u32),
-                sent: false,
-                temporary: false,
-                cancelled: false,
-            })
+        pub fn begin_source(
+            target: Target,
+            info: &DocInfo,
+            source: Source,
+            _cancel: &AtomicBool,
+        ) -> Result<Self, String> {
+            match source {
+                Source::File(path) => Ok(Self {
+                    path,
+                    pages: target.selection.resolve(info.pages.len() as u32),
+                    sent: false,
+                    temporary: false,
+                    cancelled: false,
+                }),
+                Source::Bytes(bytes) => Self::begin_current(target, info, bytes),
+            }
         }
 
         pub fn begin_current(
@@ -519,7 +634,11 @@ mod platform {
             })
         }
 
-        pub fn step(&mut self) -> Result<Option<(u32, u32)>, String> {
+        pub fn step(&mut self, cancel: &AtomicBool) -> Result<Option<(u32, u32)>, String> {
+            if self.cancelled || cancel.load(Ordering::Acquire) {
+                self.cancelled = true;
+                return Ok(None);
+            }
             if self.sent {
                 return Ok(None);
             }
@@ -530,6 +649,9 @@ mod platform {
                 let temporary = std::mem::take(&mut self.temporary);
                 let printed = macos_show_print_dialog(path, temporary)?;
                 self.cancelled = !printed;
+                if self.cancelled {
+                    return Ok(None);
+                }
             }
 
             #[cfg(not(target_os = "macos"))]
@@ -741,10 +863,11 @@ mod tests {
             Some(output.clone()),
         )
         .expect("open printer");
-        let mut session = Session::begin(target, &info).expect("begin job");
+        let mut session = platform::Session::begin(target, &info).expect("begin job");
+        let cancel = AtomicBool::new(false);
         let mut pages = 0;
 
-        while let Some((done, total)) = session.step().expect("print page") {
+        while let Some((done, total)) = session.step(&cancel).expect("print page") {
             assert_eq!(total, 2);
             pages = done;
         }
@@ -758,5 +881,61 @@ mod tests {
 
         assert!(printed.starts_with(b"%PDF"), "output is a PDF");
         assert!(printed.len() > 2_000, "output has content");
+    }
+
+    #[test]
+    fn cancelled_print_job_exits_cleanly_without_writing_output() {
+        let fixture = crate::engine::tests::fixture_path();
+        let output =
+            std::env::temp_dir().join(format!("folio-print-cancel-{}.pdf", std::process::id()));
+        let _ = std::fs::remove_file(&output);
+
+        let info = Arc::new(DocInfo {
+            id: 1,
+            path: fixture.clone(),
+            title: "Folio print cancel test".into(),
+            pages: vec![
+                PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                };
+                2
+            ],
+            outline: Vec::new(),
+        });
+
+        let _engine = crate::engine::tests::open_fixture();
+
+        let target = Target::printer(
+            "Microsoft Print to PDF",
+            Selection::All,
+            Some(output.clone()),
+        )
+        .expect("open printer");
+        let cancel = Arc::new(AtomicBool::new(true));
+        let (tx, rx) = std::sync::mpsc::channel();
+        run_job(
+            7,
+            target,
+            info,
+            Source::File(fixture),
+            cancel,
+            Box::new(move |event| {
+                let _ = tx.send(event);
+            }),
+        );
+
+        let event = rx.try_recv().expect("expected Finished event");
+        assert!(matches!(
+            event,
+            PrintEvent::Finished {
+                request: 7,
+                cancelled: true
+            }
+        ));
+        assert!(
+            !output.exists(),
+            "cancelled print job must not write an output file"
+        );
     }
 }

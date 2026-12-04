@@ -4728,3 +4728,186 @@ fn external_open_while_document_busy_queues_background_tab() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn print_events_deliver_across_tab_switch_and_tab_close() {
+    let dir = std::env::temp_dir().join(format!(
+        "folio-print-cross-tab-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc_a = dir.join("doc-a.pdf");
+    let doc_b = dir.join("doc-b.pdf");
+    std::fs::copy(fixture_path(), &doc_a).unwrap();
+    std::fs::copy(fixture_path(), &doc_b).unwrap();
+
+    let (mut app, _) = App::boot(Options {
+        file: Some(doc_a.clone()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
+    let _ = app.update(Message::OpenExternal(doc_b.clone()));
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
+    });
+    let _ = app.update(Message::SelectTab(0));
+    assert_eq!(app.active_tab, 0);
+
+    // Start a print job on Tab 0.
+    let cancel = Arc::new(AtomicBool::new(false));
+    app.jobs.pending_print = Some(PendingPrint {
+        request: 77,
+        cancel,
+        last_progress_at: Instant::now(),
+        slow_warned: false,
+    });
+    app.set_print_toast("正在打印…", 0.0);
+
+    // Switch to Tab 1 and close Tab 0 while print is still in flight.
+    let _ = app.update(Message::SelectTab(1));
+    assert_eq!(app.active_tab, 1);
+    let _ = app.update(Message::CloseTab(0));
+    assert_eq!(app.tab_slots.len(), 1);
+    assert!(app.jobs.pending_print.is_some());
+
+    // Inject Progress and verify drain updates toast progress.
+    app.print_events_tx
+        .send(engine::PrintEvent::Progress {
+            request: 77,
+            done: 1,
+            total: 2,
+        })
+        .unwrap();
+    let _ = app.drain();
+    assert_eq!(app.toast.as_ref().and_then(|t| t.progress), Some(0.5));
+
+    // Inject Finished and verify pending_print clears and success toast is shown.
+    app.print_events_tx
+        .send(engine::PrintEvent::Finished {
+            request: 77,
+            cancelled: false,
+        })
+        .unwrap();
+    let _ = app.drain();
+    assert!(app.jobs.pending_print.is_none());
+    let toast = app.toast.as_ref().expect("expected completion toast");
+    assert!(toast.progress.is_none());
+    assert!(toast.action.is_none());
+    assert_eq!(toast.tone, Tone::Info);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cancel_print_sets_flag_detaches_ui_and_ignores_late_events() {
+    let (mut app, _) = App::boot(Options::default());
+    let cancel = Arc::new(AtomicBool::new(false));
+    app.jobs.pending_print = Some(PendingPrint {
+        request: 88,
+        cancel: cancel.clone(),
+        last_progress_at: Instant::now(),
+        slow_warned: false,
+    });
+    app.set_print_toast("正在打印…", 0.25);
+
+    let _ = app.update(Message::CancelPrint);
+    assert!(cancel.load(Ordering::Acquire));
+    assert!(app.jobs.pending_print.is_none());
+    let cancelled_text = app
+        .toast
+        .as_ref()
+        .expect("expected cancel toast")
+        .text
+        .clone();
+    assert!(app.toast.as_ref().unwrap().action.is_none());
+
+    // Late events for the cancelled request must all be ignored.
+    for event in [
+        engine::PrintEvent::Progress {
+            request: 88,
+            done: 2,
+            total: 2,
+        },
+        engine::PrintEvent::Finished {
+            request: 88,
+            cancelled: false,
+        },
+        engine::PrintEvent::Failed {
+            request: 88,
+            error: "driver timeout".into(),
+        },
+    ] {
+        app.print_events_tx.send(event).unwrap();
+        let _ = app.drain();
+        assert_eq!(app.toast.as_ref().unwrap().text, cancelled_text);
+        assert!(app.toast.as_ref().unwrap().action.is_none());
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn slow_print_tick_warns_and_progress_clears_warning() {
+    let (mut app, _) = App::boot(Options::default());
+    let started = Instant::now();
+    app.jobs.pending_print = Some(PendingPrint {
+        request: 99,
+        cancel: Arc::new(AtomicBool::new(false)),
+        last_progress_at: started,
+        slow_warned: false,
+    });
+    app.set_print_toast("正在打印…", 0.25);
+
+    // Tick 11 seconds later -> triggers slow warning while preserving CancelPrint action.
+    let _ = app.update(Message::Tick(started + Duration::from_secs(11)));
+    assert!(app.jobs.pending_print.as_ref().unwrap().slow_warned);
+    let toast = app.toast.as_ref().expect("expected slow-print toast");
+    assert!(matches!(
+        toast.action.as_ref().map(|a| &a.message),
+        Some(Message::CancelPrint)
+    ));
+
+    // Progress arrives -> clears slow_warned, restores normal printing text, keeps CancelPrint.
+    app.print_events_tx
+        .send(engine::PrintEvent::Progress {
+            request: 99,
+            done: 1,
+            total: 2,
+        })
+        .unwrap();
+    let _ = app.drain();
+    assert!(!app.jobs.pending_print.as_ref().unwrap().slow_warned);
+    let toast = app.toast.as_ref().expect("expected progress toast");
+    assert_eq!(toast.progress, Some(0.5));
+    assert!(matches!(
+        toast.action.as_ref().map(|a| &a.message),
+        Some(Message::CancelPrint)
+    ));
+}
+
+#[test]
+fn duplicate_print_while_active_keeps_cancel_print_action() {
+    let (mut app, _) = App::boot(Options::default());
+    app.jobs.pending_print = Some(PendingPrint {
+        request: 101,
+        cancel: Arc::new(AtomicBool::new(false)),
+        last_progress_at: Instant::now(),
+        slow_warned: false,
+    });
+    app.set_print_toast("正在打印…", 0.4);
+    let serial_before = app.jobs.dialog_serial;
+
+    let _ = app.update(Message::Print);
+    assert_eq!(app.jobs.dialog_serial, serial_before);
+    let toast = app.toast.as_ref().expect("expected active print toast");
+    assert_eq!(toast.progress, Some(0.4));
+    #[cfg(not(target_os = "macos"))]
+    assert!(matches!(
+        toast.action.as_ref().map(|a| &a.message),
+        Some(Message::CancelPrint)
+    ));
+}

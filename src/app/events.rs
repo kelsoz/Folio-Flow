@@ -76,7 +76,6 @@ impl App {
                 self.tab.navigation.clear();
                 self.jobs.pending_edit = None;
                 self.jobs.pending_job = None;
-                self.jobs.pending_print = None;
                 self.edit_animation = None;
                 self.close_more_menu();
                 self.set_view(if self.options.organizer && !image {
@@ -271,19 +270,13 @@ impl App {
                 done,
                 total,
             } => {
-                let job = self.pending_job_matches(request, kind, None);
-                let printing = self
-                    .jobs
-                    .pending_print
-                    .is_some_and(|(id, doc)| id == request && Some(doc) == current);
-                if !job && !printing {
+                if !self.pending_job_matches(request, kind, None) {
                     return Task::none();
                 }
                 let label = match kind {
                     JobKind::Export => self
                         .language
                         .pick("正在导出 Markdown…", "Exporting Markdown…"),
-                    JobKind::Print => self.language.pick("正在打印…", "Printing…"),
                     JobKind::Save => self.language.pick("正在保存 PDF…", "Saving PDF…"),
                     JobKind::Extract => self.language.pick("正在提取页面…", "Extracting pages…"),
                     JobKind::Compact => self.language.pick("正在压缩 PDF…", "Compressing PDF…"),
@@ -295,6 +288,7 @@ impl App {
                     tone: Tone::Info,
                     expires: None,
                     progress: Some(done as f32 / total.max(1) as f32),
+                    action: None,
                 });
             }
             engine::Event::Copied(text) => {
@@ -410,22 +404,6 @@ impl App {
                 };
                 self.notify(message, Tone::Info);
             }
-            engine::Event::Printed { request, cancelled } => {
-                if !self
-                    .jobs
-                    .pending_print
-                    .is_some_and(|(id, doc)| id == request && Some(doc) == current)
-                {
-                    return Task::none();
-                }
-                self.jobs.pending_print = None;
-                if !cancelled {
-                    self.notify(
-                        self.language.pick("已发送至打印机", "Sent to printer"),
-                        Tone::Info,
-                    );
-                }
-            }
             engine::Event::JobFailed {
                 request,
                 kind,
@@ -439,19 +417,11 @@ impl App {
                         self.jobs.leave_action = None;
                         self.jobs.leave_after_save = false;
                     }
-                } else if kind == JobKind::Print
-                    && self
-                        .jobs
-                        .pending_print
-                        .is_some_and(|(id, doc)| id == request && Some(doc) == current)
-                {
-                    self.jobs.pending_print = None;
                 } else {
                     return Task::none();
                 }
                 let what = match kind {
                     JobKind::Export => self.language.pick("导出失败", "Export failed"),
-                    JobKind::Print => self.language.pick("打印失败", "Print failed"),
                     JobKind::Save => self.language.pick("保存失败", "Save failed"),
                     JobKind::Extract => self.language.pick("提取失败", "Extract failed"),
                     JobKind::Compact => self.language.pick("压缩失败", "Compression failed"),
@@ -463,6 +433,72 @@ impl App {
         }
 
         Task::none()
+    }
+
+    pub(super) fn print_event(&mut self, event: engine::PrintEvent) {
+        match event {
+            engine::PrintEvent::Progress {
+                request,
+                done,
+                total,
+            } => {
+                let Some(print) = self.jobs.pending_print.as_mut() else {
+                    return;
+                };
+                if print.request != request {
+                    return;
+                }
+                print.last_progress_at = Instant::now();
+                print.slow_warned = false;
+                self.set_print_toast(
+                    self.language.pick("正在打印…", "Printing…"),
+                    done as f32 / total.max(1) as f32,
+                );
+            }
+            engine::PrintEvent::Finished { request, cancelled } => {
+                if !self
+                    .jobs
+                    .pending_print
+                    .as_ref()
+                    .is_some_and(|print| print.request == request)
+                {
+                    return;
+                }
+                self.jobs.pending_print = None;
+                if cancelled {
+                    if self
+                        .toast
+                        .as_ref()
+                        .is_some_and(|toast| toast.expires.is_none() && toast.progress.is_some())
+                    {
+                        self.toast = None;
+                    }
+                } else {
+                    self.notify(
+                        self.language.pick("已发送至打印机", "Sent to printer"),
+                        Tone::Info,
+                    );
+                }
+            }
+            engine::PrintEvent::Failed { request, error } => {
+                if !self
+                    .jobs
+                    .pending_print
+                    .as_ref()
+                    .is_some_and(|print| print.request == request)
+                {
+                    return;
+                }
+                self.jobs.pending_print = None;
+                self.notify(
+                    format!(
+                        "{}：{error}",
+                        self.language.pick("打印失败", "Print failed")
+                    ),
+                    Tone::Error,
+                );
+            }
+        }
     }
 
     pub(super) fn pending_job_matches(

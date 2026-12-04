@@ -1339,6 +1339,17 @@ fn toast_view<'a>(palette: Palette, toast: &'a crate::app::Toast) -> Element<'a,
         );
     }
 
+    let action_btn = toast.action.as_ref().map(|action| {
+        button(
+            text(action.label.as_str())
+                .size(theme::TEXT_SMALL)
+                .color(palette.text),
+        )
+        .padding([4, 10])
+        .on_press(action.message.clone())
+        .style(move |_, status| theme::ghost_button(palette, status, false))
+    });
+
     let dismiss = (toast.tone == Tone::Error).then(|| {
         button(container(Icon::Close.view(13.0, palette.muted)).center(20))
             .padding(0)
@@ -1346,11 +1357,17 @@ fn toast_view<'a>(palette: Palette, toast: &'a crate::app::Toast) -> Element<'a,
             .style(move |_, status| theme::ghost_button(palette, status, false))
     });
 
-    container(row![content].push(dismiss).spacing(12).align_y(Center))
-        .padding([10, 14])
-        .max_width(520)
-        .style(move |_| theme::popover(palette))
-        .into()
+    container(
+        row![content]
+            .push(action_btn)
+            .push(dismiss)
+            .spacing(12)
+            .align_y(Center),
+    )
+    .padding([10, 14])
+    .max_width(520)
+    .style(move |_| theme::popover(palette))
+    .into()
 }
 
 #[cfg(test)]

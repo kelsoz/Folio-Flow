@@ -11,7 +11,7 @@ use super::*;
 impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         if matches!(message, Message::Animate(_)) {
-            if self.tab.pending.load(Ordering::Acquire) {
+            if self.has_pending_engine_events() {
                 let produced = self.drain();
                 let task = self.handle(message);
                 return Task::batch([produced, task]);
@@ -528,6 +528,10 @@ impl App {
                 Task::none()
             }
             Message::Print => self.handle_print(),
+            Message::CancelPrint => {
+                self.handle_cancel_print();
+                Task::none()
+            }
             Message::PrintOwner { owner, doc, serial } => {
                 self.handle_print_owner(owner, doc, serial)
             }

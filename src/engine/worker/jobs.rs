@@ -124,34 +124,55 @@ impl<'p> Session<'_, 'p> {
                 request,
                 target,
                 annotations,
-            } => match if annotations
-                .as_ref()
-                .is_some_and(|s| s.has_visible_annotations())
-            {
-                self.document_with_annotations(annotations.as_ref())
-                    .and_then(|stamped| {
-                        let doc = stamped.as_ref().unwrap_or(&self.document);
-                        doc.save_to_bytes().map_err(|e| e.to_string())
-                    })
-                    .and_then(|bytes| print::Session::begin_current(target, &self.info, bytes))
-            } else if self.modified || annotations.is_some() {
-                self.document
-                    .save_to_bytes()
-                    .map_err(|e| e.to_string())
-                    .and_then(|bytes| print::Session::begin_current(target, &self.info, bytes))
-            } else {
-                print::Session::begin(target, &self.info)
-            } {
-                Ok(session) => Active::Print { request, session },
-                Err(error) => {
-                    (self.emit)(Event::JobFailed {
+                cancel,
+                emit,
+            } => {
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    emit(crate::engine::PrintEvent::Finished {
                         request,
-                        kind: JobKind::Print,
-                        error,
+                        cancelled: true,
                     });
                     return;
                 }
-            },
+                let source = if annotations
+                    .as_ref()
+                    .is_some_and(|s| s.has_visible_annotations())
+                {
+                    self.document_with_annotations(annotations.as_ref())
+                        .and_then(|stamped| {
+                            let doc = stamped.as_ref().unwrap_or(&self.document);
+                            doc.save_to_bytes().map_err(|e| e.to_string())
+                        })
+                        .map(print::Source::Bytes)
+                } else if self.modified || annotations.is_some() {
+                    self.document
+                        .save_to_bytes()
+                        .map_err(|e| e.to_string())
+                        .map(print::Source::Bytes)
+                } else {
+                    Ok(print::Source::File(self.info.path.clone()))
+                };
+                match source {
+                    Ok(source) => {
+                        let info = std::sync::Arc::clone(&self.info);
+                        let spawn =
+                            std::thread::Builder::new()
+                                .name("pdf-print".into())
+                                .spawn(move || {
+                                    print::run_job(request, target, info, source, cancel, emit);
+                                });
+                        if let Err(error) = spawn {
+                            // `emit` was moved into the closure on failure; spawn rarely fails,
+                            // and we cannot recover `emit` after moving it into the closure.
+                            let _ = error;
+                        }
+                    }
+                    Err(error) => {
+                        emit(crate::engine::PrintEvent::Failed { request, error });
+                    }
+                }
+                return;
+            }
             Job::Save {
                 request,
                 dest,
@@ -420,7 +441,6 @@ impl<'p> Session<'_, 'p> {
             Active::Raster { request, .. }
             | Active::Estimate { request, .. }
             | Active::Export { request, .. }
-            | Active::Print { request, .. }
             | Active::Save { request, .. }
             | Active::Extract { request, .. }
             | Active::Compact { request, .. } => *request,
@@ -594,28 +614,6 @@ impl<'p> Session<'_, 'p> {
                     }
                 }
             }
-            Active::Print {
-                request,
-                mut session,
-            } => match session.step() {
-                Ok(Some((done, total))) => {
-                    (self.emit)(Event::Progress {
-                        request,
-                        kind,
-                        done,
-                        total,
-                    });
-                    Ok(Some(Active::Print { request, session }))
-                }
-                Ok(None) => {
-                    (self.emit)(Event::Printed {
-                        request,
-                        cancelled: session.was_cancelled(),
-                    });
-                    Ok(None)
-                }
-                Err(error) => Err(error),
-            },
             Active::Save {
                 request,
                 dest,

@@ -167,12 +167,12 @@ impl App {
         let (channel, cmd) = if cfg!(windows) {
             (
                 "Scoop",
-                "scoop bucket add kelsoz https://github.com/kelsoz/scoop-bucket; scoop install kelsoz/folio-flow; scoop update folio-flow",
+                "scoop bucket add kelsoz https://github.com/kelsoz/scoop-bucket; scoop update; if ($?) { scoop install kelsoz/folio-flow; scoop update folio-flow }",
             )
         } else {
             (
                 "Homebrew",
-                "brew list --cask folio-flow >/dev/null 2>&1 && brew upgrade --cask folio-flow || brew install --cask --force kelsoz/tap/folio-flow",
+                "brew update && if brew list --cask folio-flow >/dev/null 2>&1; then brew upgrade --cask kelsoz/tap/folio-flow; else brew install --cask --force kelsoz/tap/folio-flow; fi",
             )
         };
         let notice = match self.language {

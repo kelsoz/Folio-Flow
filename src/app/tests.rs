@@ -2318,10 +2318,24 @@ fn shows_a_document_given_at_start_up() {
     });
 
     assert!(app.tab.opening.is_none());
-    assert_eq!(app.title(), "Sample Document — Folio Flow");
+    let file_name = fixture_path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(app.title(), format!("{file_name} — Folio Flow"));
     assert_eq!(app.tab.viewer.current_page(), 1);
     assert_eq!(app.tab.page_input, "2");
     assert_eq!(app.sidebar.tab, sidebar::Tab::Pages);
+}
+
+#[test]
+fn window_title_uses_the_file_name() {
+    let path = std::path::Path::new(r"C:\docs\国海证券品牌视觉规范手册2026年12月.pdf");
+    assert_eq!(
+        super::window_document_name(path).as_deref(),
+        Some("国海证券品牌视觉规范手册2026年12月.pdf")
+    );
 }
 
 #[test]

@@ -428,15 +428,28 @@ impl App {
 
     pub fn title(&self) -> String {
         match self.tab.viewer.document() {
-            Some(doc) if !doc.title.is_empty() => format!(
-                "{}{} — Folio Flow",
-                if self.is_dirty() { "● " } else { "" },
-                doc.title
-            ),
-            _ => "Folio Flow".into(),
+            Some(doc) => match window_document_name(&doc.path) {
+                Some(name) => format!(
+                    "{}{name} — Folio Flow",
+                    if self.is_dirty() { "● " } else { "" }
+                ),
+                None => "Folio Flow".into(),
+            },
+            None => "Folio Flow".into(),
         }
     }
+}
 
+/// File name shown in the OS window and taskbar. PDF metadata titles are
+/// ignored: exports often store `about:blank`, 「未标题」, or an internal name
+/// that does not match the file the user opened.
+fn window_document_name(path: &std::path::Path) -> Option<String> {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+}
+
+impl App {
     pub fn theme(&self) -> iced::Theme {
         self.palette.iced(self.language)
     }

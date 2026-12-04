@@ -283,7 +283,7 @@ impl App {
                     self.tab.annotation.update_text_highlight(pages);
                 } else if self.tab.annotation.is_dragging() {
                     if let Some(source) = self.tab.annotation.dragging_source()
-                        && let Some(tf) = self.annotation_page_transform(source)
+                        && let Some(origin_view) = self.annotation_page_view(source)
                     {
                         let mods = PointerMods {
                             shift: self.modifiers.shift(),
@@ -297,21 +297,31 @@ impl App {
                             .or_else(|| {
                                 self.tab
                                     .annotation
-                                    .move_preview_center_screen(at, tf, mods.shift)
+                                    .move_preview_center_screen(at, origin_view, mods.shift)
                                     .and_then(|center| self.tab.viewer.page_at_screen(center))
                             })
                             .map(|(slot, rect, page_size)| {
                                 let target_source = self.tab.viewer_order.source_at(slot);
                                 let rotation = self.tab.edits.current().rotation_of(target_source);
+                                let crop = self
+                                    .tab
+                                    .edits
+                                    .current()
+                                    .crop_of(target_source)
+                                    .unwrap_or(crate::engine::NormalizedCrop::FULL);
                                 (
                                     target_source,
-                                    PageTransform::new(rect, rotation),
-                                    Size::new(page_size.width, page_size.height),
+                                    PageView::new(
+                                        rect,
+                                        Size::new(page_size.width, page_size.height),
+                                        rotation,
+                                        crop,
+                                    ),
                                 )
                             });
                         self.tab
                             .annotation
-                            .pointer_drag_with_target(at, tf, target, mods);
+                            .pointer_drag_with_target(at, origin_view, target, mods);
                     }
                 } else {
                     self.tab.viewer.drag(at);
@@ -474,14 +484,22 @@ impl App {
         };
         let source = self.tab.viewer_order.source_at(slot);
         let rotation = self.tab.edits.current().rotation_of(source);
-        let tf = crate::annotation::geometry::PageTransform::new(rect, rotation);
-        let center_vis = tf.screen_to_vis(target_screen);
-        let page_points = Size::new(page_size.width, page_size.height);
+        let crop = self
+            .tab
+            .edits
+            .current()
+            .crop_of(source)
+            .unwrap_or(crate::engine::NormalizedCrop::FULL);
+        let view = PageView::new(
+            rect,
+            Size::new(page_size.width, page_size.height),
+            rotation,
+            crop,
+        );
         if self.tab.annotation.insert_image_annotation(
             source,
-            tf,
-            page_points,
-            center_vis,
+            view,
+            target_screen,
             width,
             height,
             png,
@@ -530,17 +548,25 @@ impl App {
         };
         let source = self.tab.viewer_order.source_at(slot);
         let rotation = self.tab.edits.current().rotation_of(source);
-        let tf = crate::annotation::geometry::PageTransform::new(rect, rotation);
-        let center_vis = tf.screen_to_vis(screen_center);
-        let page_points = Size::new(page_size.width, page_size.height);
+        let crop = self
+            .tab
+            .edits
+            .current()
+            .crop_of(source)
+            .unwrap_or(crate::engine::NormalizedCrop::FULL);
+        let view = PageView::new(
+            rect,
+            Size::new(page_size.width, page_size.height),
+            rotation,
+            crop,
+        );
 
         match content {
             crate::annotation::clipboard::ClipboardContent::Image { width, height, png } => {
                 if self.tab.annotation.insert_image_annotation(
                     source,
-                    tf,
-                    page_points,
-                    center_vis,
+                    view,
+                    screen_center,
                     width,
                     height,
                     png,
@@ -556,9 +582,8 @@ impl App {
             crate::annotation::clipboard::ClipboardContent::Text(text) => {
                 if self.tab.annotation.insert_pasted_text_annotation(
                     source,
-                    tf,
-                    page_points,
-                    center_vis,
+                    view,
+                    screen_center,
                     text,
                 ) {
                     self.record_annotation_undo();

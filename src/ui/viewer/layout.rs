@@ -114,7 +114,7 @@ impl Viewer {
         self.doc.as_ref().map_or(0, |doc| doc.pages.len() as u32)
     }
 
-    pub(super) fn size(&self, page: u32) -> PageSize {
+    pub(crate) fn size(&self, page: u32) -> PageSize {
         self.doc
             .as_ref()
             .and_then(|doc| doc.pages.get(page as usize).copied())

@@ -18,7 +18,8 @@
 | TD-1B | 状态分层 | P0 | 收拢 `App` 26 个零 UI 引用内部字段为 5 个私有子结构体 | 极低 | **已完成**（395 tests passed，`App` 87→66 字段） |
 | TD-2 | 状态真相源 | P1 | 消除 `App` ↔ `TabSession` 19 字段重复与手工 `swap_active_tab`，审计跨标签状态 | 低 | **已完成**（397 tests passed，`App` 66→48 字段，`crop` 纳入每标签会话） |
 | TD-3A | 并发与事件边界 | P1 | 每标签独立唤醒隔离（消除休眠假唤醒）+ `opening` 切标签守卫一致化与外部打开防丢 | 低 | **已完成**（401 tests passed，`App` 48→47 字段） |
-| TD-3B | 打印抗故障隔离 | P1 | 打印快照剥离出标签 worker、缩小全局 `EXCLUSIVE` 锁、进度 toast 增设「取消打印」与慢响应兜底 | **中~高** | **代码已完成**（406 tests passed，macOS 编译预检已收口，待 macOS 实机打印冒烟） |
+| TD-3B | 打印抗故障隔离 | P1 | 打印快照剥离出标签 worker、缩小全局 `EXCLUSIVE` 锁、进度 toast 增设「取消打印」与慢响应兜底 | **中~高** | **已完成**（406 tests passed，Win/macOS 实机打印与光标均验证通过） |
+| TD-ROT / TD-GEO | 统一坐标架构 | P0（插队） | 双类型强隔离（`PageView` 视口态 vs `PaperFrame` 原纸态）：统一管理缩放+旋转+裁切、旋转拖动跟手、旋转动画同步与保存烘焙 | 低 | **已完成**（416 tests passed，含 `Freehand` 补丁，零残留 `PageTransform`，待实机验收） |
 | TD-4 | 性能与功耗 | P1 | 消除静止态常驻 300ms `Tick` 磁盘轮询，回归纯事件驱动跨进程通信 | 中~高 | 待规划 |
 | TD-5 | 性能与内存 | P1 | 全局 PDFium 串行锁下的多标签线程/调度防饥饿，以及 CPU 瓦片预算与 GPU atlas 实测联控 | 中 | 待规划 |
 | TD-6 | 交互与一致性 | P2 | 已知边界交互缺陷收敛 + 裁剪(`CropSession`)与标注(`AnnotationState`)混合编辑/撤销一致性核验 | 低~中 | 待规划 |

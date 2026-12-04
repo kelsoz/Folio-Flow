@@ -2025,6 +2025,10 @@ fn edit_animation_maps_rotation_and_deleted_slots() {
     let pages = changes
         .into_iter()
         .map(|(from_slot, to_slot, turns)| PageEditAnimation {
+            source: from_slot,
+            old_rotation: 0,
+            old_crop: crate::engine::NormalizedCrop::FULL,
+            old_page_points: Size::new(612.0, 792.0),
             from_slot,
             to_slot,
             turns,
@@ -3439,24 +3443,18 @@ fn annotation_dirty_leave_prompt_save_reopen_and_raster_export_respect_eye_toggl
         rgba: [1.0, 0.0, 0.0, 1.0],
     }));
 
-    let hit0 = make_page_hit(
-        0,
+    let view = PageView::new(
         Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0)),
-        0,
         Size::new(612.0, 792.0),
-        Point::new(80.0, 80.0),
-    );
-    let hit1 = make_page_hit(
         0,
-        Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0)),
-        0,
-        Size::new(612.0, 792.0),
-        Point::new(360.0, 320.0),
+        crate::engine::NormalizedCrop::FULL,
     );
+    let hit0 = make_page_hit(0, view, Point::new(80.0, 80.0));
+    let hit1 = make_page_hit(0, view, Point::new(360.0, 320.0));
     assert!(app.tab.annotation.pointer_down(hit0, false).consumed);
     app.tab
         .annotation
-        .pointer_drag(hit1.point_vis, hit1.transform, PointerMods::default());
+        .pointer_drag(hit1.point_vis, hit1.view, PointerMods::default());
     assert!(app.tab.annotation.pointer_up().recorded_edit);
     app.record_annotation_undo();
 
@@ -3625,24 +3623,18 @@ fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edi
     let _ = app.update(Message::Annotation(AnnotationMessage::SelectTool(
         ToolId::Rect,
     )));
-    let hit0 = make_page_hit(
-        0,
+    let view = PageView::new(
         Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0)),
-        0,
         Size::new(612.0, 792.0),
-        Point::new(80.0, 80.0),
-    );
-    let hit1 = make_page_hit(
         0,
-        Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0)),
-        0,
-        Size::new(612.0, 792.0),
-        Point::new(300.0, 260.0),
+        crate::engine::NormalizedCrop::FULL,
     );
+    let hit0 = make_page_hit(0, view, Point::new(80.0, 80.0));
+    let hit1 = make_page_hit(0, view, Point::new(300.0, 260.0));
     assert!(app.tab.annotation.pointer_down(hit0, false).consumed);
     app.tab
         .annotation
-        .pointer_drag(hit1.point_vis, hit1.transform, PointerMods::default());
+        .pointer_drag(hit1.point_vis, hit1.view, PointerMods::default());
     assert!(app.tab.annotation.pointer_up().recorded_edit);
     assert!(app.tab.annotation.selected().is_none());
     app.record_annotation_undo();
@@ -4910,4 +4902,45 @@ fn duplicate_print_while_active_keeps_cancel_print_action() {
         toast.action.as_ref().map(|a| &a.message),
         Some(Message::CancelPrint)
     ));
+}
+
+#[test]
+fn rotate_page_animation_captures_annotation_source_and_old_rotation() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
+    seed_thumbnails(&mut app);
+
+    let source0 = app.tab.viewer_order.source_at(0);
+    let sz0 = app.tab.viewer.size(0);
+    let _ = app.update(Message::Annotation(AnnotationMessage::ToggleMode));
+    let rect0 = app.tab.viewer.page_rect(0);
+    let pts0 = Size::new(sz0.width, sz0.height);
+    let view0 = PageView::new(rect0, pts0, 0, crate::engine::NormalizedCrop::FULL);
+    assert!(app.tab.annotation.insert_pasted_text_annotation(
+        source0,
+        view0,
+        rect0.center(),
+        "Rotate sync".into(),
+    ));
+
+    let _ = app.update(Message::Rotate(1));
+    settle(&mut app, |a| !a.document_busy());
+    let anim = app
+        .edit_animation
+        .as_ref()
+        .expect("expected rotate edit animation");
+    let page = anim
+        .pages
+        .iter()
+        .find(|p| p.from_slot == 0)
+        .expect("expected slot 0 in rotate animation");
+    assert_eq!(page.source, source0);
+    assert_eq!(page.old_rotation, 0);
+    assert!((page.old_page_points.width - sz0.width).abs() < 1e-3);
+    assert!((page.old_page_points.height - sz0.height).abs() < 1e-3);
 }

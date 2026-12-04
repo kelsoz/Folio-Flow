@@ -1226,15 +1226,73 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
                 continue;
             }
             let mut ann_frame = canvas::Frame::new(renderer, bounds.size());
+            let view = crate::annotation::geometry::PageView::new(
+                picture,
+                Size::new(size.width, size.height),
+                edits.rotation_of(source),
+                edits
+                    .crop_of(source)
+                    .unwrap_or(crate::engine::NormalizedCrop::FULL),
+            );
             if crate::annotation::render::draw_thumbnail_annotations(
                 &mut ann_frame,
                 &app.tab.annotation,
                 source,
-                picture,
-                edits.rotation_of(source),
-                Size::new(size.width, size.height),
+                view,
             ) {
                 use iced::advanced::graphics::geometry::Renderer as _;
+                renderer.draw_geometry(ann_frame.into_geometry());
+            }
+        }
+
+        if let Some(animation) = app.edit_animation.as_ref() {
+            use iced::advanced::graphics::geometry::Renderer as _;
+            for page in &animation.pages {
+                if page.snapshot.thumbnail.is_none()
+                    || app
+                        .tab
+                        .annotation
+                        .page_annotations(page.source)
+                        .is_none_or(|list| list.is_empty())
+                {
+                    continue;
+                }
+                let old_y = overlay_layout.slot_top(page.from_slot) - app.sidebar.offset;
+                let (old_width, old_height) =
+                    fit_page(page.snapshot.size, max_width, PAGE_MAX_HEIGHT);
+                let old = Rectangle {
+                    x: (center_x - old_width / 2.0).round(),
+                    y: (old_y + CARD_PAD_TOP).round(),
+                    width: old_width,
+                    height: old_height,
+                };
+                let target = match animation.kind {
+                    crate::app::EditKind::Delete => old,
+                    crate::app::EditKind::Rotate => {
+                        let Some(slot) = page.to_slot else {
+                            continue;
+                        };
+                        let Some(size) = doc.pages.get(slot as usize) else {
+                            continue;
+                        };
+                        let y = overlay_layout.slot_top(slot) - app.sidebar.offset;
+                        let (width, height) = fit_page(*size, max_width, PAGE_MAX_HEIGHT);
+                        Rectangle {
+                            x: (center_x - width / 2.0).round(),
+                            y: (y + CARD_PAD_TOP).round(),
+                            width,
+                            height,
+                        }
+                    }
+                };
+                let mut ann_frame = canvas::Frame::new(renderer, bounds.size());
+                animation.draw_thumbnail_annotations(
+                    &mut ann_frame,
+                    page,
+                    old,
+                    target,
+                    &app.tab.annotation,
+                );
                 renderer.draw_geometry(ann_frame.into_geometry());
             }
         }

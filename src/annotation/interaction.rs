@@ -10,7 +10,7 @@ use super::bubble::{
     BubbleMetrics, BubbleTail, body_tl_for_tip, project_tail_from_point, tail_tip_screen,
 };
 use super::geometry::{
-    NormPoint, PageTransform, VisPoint, VisRect, constrain_angle_45, drag_line, drag_rect,
+    NormPoint, PageView, PaperFrame, VisPoint, VisRect, constrain_angle_45, drag_line, drag_rect,
     rotate_vis,
 };
 use super::hit_test::hit_annotation;
@@ -48,9 +48,9 @@ pub struct PointerMods {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PageHit {
     pub source: PageSourceId,
-    pub transform: PageTransform,
-    pub page_points: Size,
+    pub view: PageView,
     pub point_vis: VisPoint,
+    pub point_screen: Point,
 }
 
 /// Which handle of a selected annotation was grabbed or hovered.
@@ -84,10 +84,9 @@ pub enum TextEditTarget {
         /// When placing or editing an auto-sized bubble, keeps the tail tip pinned
         /// to this page-normalized coordinate as the bubble width grows/shrinks.
         pinned_tip: Option<NormPoint>,
-        /// Page transform & PDF point size captured when editing started (zoom-invariant
-        /// when converting pixel bubble dimensions back to normalized page coordinates).
-        tf: PageTransform,
-        page_points: Size,
+        /// Paper frame captured when editing started (zoom-invariant when
+        /// converting pixel bubble dimensions back to normalized page coordinates).
+        paper: PaperFrame,
     },
 }
 
@@ -102,14 +101,16 @@ pub struct ActiveTextEdit {
     pub editing_id: Option<AnnotationId>,
     pub content: text_editor::Content,
     pub style: AnnotationStyle,
+    #[allow(dead_code)]
+    pub page_rotation: u8,
+    pub initial_rotation: f32,
 }
 
 /// Computes the live on-screen bubble body rect, tail, and metrics while editing a
 /// bubble annotation, shared by `render.rs` (backdrop) and `app.rs`/`ui.rs` (editor overlay).
 pub fn live_bubble_edit_rect(
     edit: &ActiveTextEdit,
-    tf: PageTransform,
-    page_points: Size,
+    view: PageView,
 ) -> Option<(Rectangle, BubbleTail, BubbleMetrics)> {
     let TextEditTarget::Bubble {
         tail, pinned_tip, ..
@@ -117,7 +118,8 @@ pub fn live_bubble_edit_rect(
     else {
         return None;
     };
-    let font_px = tf.stroke_px(edit.style.font_size, page_points).max(1.0);
+    let paper = view.paper_frame();
+    let font_px = paper.stroke_px(edit.style.font_size).max(1.0);
     let m = BubbleMetrics::for_font(font_px);
     let raw_text = edit.content.text();
 
@@ -128,15 +130,15 @@ pub fn live_bubble_edit_rect(
             let inner_h = raw_sz.height.max(m.row_h);
             let sz = Size::new(inner_w + m.pad_x * 2.0, inner_h + m.pad_y * 2.0);
             let tl = if let Some(tip) = pinned_tip {
-                body_tl_for_tip(tf.norm_to_screen(tip), sz, tail, m)
+                body_tl_for_tip(view.paper_norm_to_screen(tip), sz, tail, m)
             } else {
-                tf.norm_to_screen(edit.anchor)
+                view.paper_norm_to_screen(edit.anchor)
             };
             (tl, sz)
         }
         TextKind::Area { end } => {
-            let p0 = tf.norm_to_screen(edit.anchor);
-            let p1 = tf.norm_to_screen(end);
+            let p0 = view.paper_norm_to_screen(edit.anchor);
+            let p1 = view.paper_norm_to_screen(end);
             let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
             let box_w = (p1.x - p0.x).abs().max(m.font_px * 4.0 + m.pad_x * 2.0);
             let inner_w = (box_w - m.pad_x * 2.0).max(m.font_px * 3.0);
@@ -178,8 +180,7 @@ pub enum ActiveDrag {
         anchor: NormPoint,
         end: NormPoint,
         began_area: bool,
-        tf: PageTransform,
-        page_points: Size,
+        view: PageView,
     },
     /// Brushing PDF text with the text-snapping highlighter (can span multiple pages).
     TextHighlight {
@@ -195,10 +196,11 @@ pub enum ActiveDrag {
         orig_index: usize,
         /// Page currently holding the live moved/cloned annotation (may differ on cross-page drags).
         current_source: PageSourceId,
-        current_tf: PageTransform,
-        current_page_points: Size,
+        origin_view: PageView,
+        current_view: PageView,
         id: AnnotationId,
         original: Annotation,
+        start_screen: Point,
         start_vis: VisPoint,
         began: bool,
         /// When `Alt` is held during a move, this holds the live cloned annotation ID.
@@ -206,8 +208,6 @@ pub enum ActiveDrag {
         /// When pressed with `ToolId::Text` or `ToolId::Bubble` on a matching annotation,
         /// a drag moves it while a clean click (`!began`) opens inline editing on release.
         open_text_on_click: bool,
-        tf: PageTransform,
-        page_points: Size,
     },
     ResizeBox {
         source: PageSourceId,
@@ -220,6 +220,7 @@ pub enum ActiveDrag {
         orig_bounds: VisRect,
         /// When `true` (`ToolId::Scale`), dimensional style properties scale with the box.
         scale_properties: bool,
+        view: PageView,
     },
     ResizeEndpoint {
         source: PageSourceId,
@@ -243,6 +244,7 @@ pub enum ActiveDrag {
         center_vis: VisPoint,
         start_angle: f32,
         corner: Handle,
+        view: PageView,
     },
 }
 
@@ -250,7 +252,7 @@ pub enum ActiveDrag {
 /// beside the right edge of a selected text box (`typewidget.rs`).
 pub fn type_widget_info(
     ann: &Annotation,
-    tf: PageTransform,
+    tf: PaperFrame,
     page_points: Size,
 ) -> Option<(VisPoint, bool)> {
     let Shape::Text { kind, .. } = &ann.shape else {
@@ -268,7 +270,7 @@ pub fn type_widget_info(
 pub fn hit_type_widget(
     ann: &Annotation,
     point: VisPoint,
-    tf: PageTransform,
+    tf: PaperFrame,
     page_points: Size,
 ) -> bool {
     let Some((center, _)) = type_widget_info(ann, tf, page_points) else {
@@ -287,7 +289,7 @@ pub fn hit_type_widget(
 /// for a `Shape::Bubble` annotation.
 pub fn bubble_tail_info(
     ann: &Annotation,
-    tf: PageTransform,
+    tf: PaperFrame,
     page_points: Size,
 ) -> Option<(Rectangle, VisPoint, BubbleMetrics)> {
     let Shape::Bubble { tail, .. } = &ann.shape else {
@@ -300,7 +302,7 @@ pub fn bubble_tail_info(
         tl,
         Size::new((br.x - tl.x).max(1.0), (br.y - tl.y).max(1.0)),
     );
-    let font_px = tf.stroke_px(ann.style.font_size, page_points).max(1.0);
+    let font_px = tf.stroke_px(ann.style.font_size).max(1.0);
     let m = BubbleMetrics::for_font(font_px);
     let tip_screen = tail_tip_screen(body, *tail, m);
     Some((body, tf.screen_to_vis(tip_screen), m))
@@ -341,7 +343,7 @@ pub fn drag_bubble_tail(
 pub fn hit_selection_handle(
     ann: &Annotation,
     point: VisPoint,
-    tf: PageTransform,
+    tf: PaperFrame,
     page_points: Size,
     allow_point_text_box: bool,
 ) -> Option<SelectionHandle> {
@@ -419,7 +421,7 @@ pub fn hit_selection_handle(
 pub fn hit_topmost_annotation(
     list: &[Annotation],
     point: VisPoint,
-    tf: PageTransform,
+    tf: PaperFrame,
     page_points: Size,
 ) -> Option<AnnotationId> {
     list.iter()
@@ -437,7 +439,7 @@ pub fn build_draw_annotation(
     current_vis: VisPoint,
     points_vis: &[VisPoint],
     style: AnnotationStyle,
-    tf: PageTransform,
+    tf: PaperFrame,
     mods: PointerMods,
 ) -> Option<Annotation> {
     let min_vis = tf.px_to_vis(MIN_DRAW_PX);
@@ -520,7 +522,7 @@ pub fn drag_endpoint(
     original: &Annotation,
     is_end: bool,
     target_vis: VisPoint,
-    tf: PageTransform,
+    tf: PaperFrame,
     shift: bool,
     scale_properties: bool,
 ) -> Annotation {
@@ -559,7 +561,7 @@ pub fn drag_endpoint(
 }
 
 /// Appends a sampled freehand point when pointer travel exceeds [`FREEHAND_SAMPLE_PX`].
-pub fn push_freehand_sample(points: &mut Vec<VisPoint>, next: VisPoint, tf: PageTransform) {
+pub fn push_freehand_sample(points: &mut Vec<VisPoint>, next: VisPoint, tf: PaperFrame) {
     let min_step = tf.px_to_vis(FREEHAND_SAMPLE_PX);
     if points
         .last()
@@ -570,6 +572,6 @@ pub fn push_freehand_sample(points: &mut Vec<VisPoint>, next: VisPoint, tf: Page
 }
 
 /// Returns whether a pointer move exceeded the Illustrator drag start threshold.
-pub fn exceeded_move_threshold(start: VisPoint, current: VisPoint, tf: PageTransform) -> bool {
+pub fn exceeded_move_threshold(start: VisPoint, current: VisPoint, tf: PaperFrame) -> bool {
     start.distance(current) >= tf.px_to_vis(MOVE_THRESHOLD_PX)
 }

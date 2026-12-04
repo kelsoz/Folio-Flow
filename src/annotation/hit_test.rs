@@ -8,7 +8,7 @@
 
 use iced::Size;
 
-use super::geometry::{PageTransform, VisPoint, VisRect};
+use super::geometry::{PaperFrame, VisPoint, VisRect};
 use super::model::{Annotation, Shape};
 
 /// Base screen-pixel hit tolerance around thin strokes.
@@ -18,7 +18,7 @@ pub const HIT_TOLERANCE_PX: f32 = 6.0;
 pub fn hit_annotation(
     ann: &Annotation,
     point: VisPoint,
-    tf: PageTransform,
+    tf: PaperFrame,
     page_points: Size,
 ) -> bool {
     let point = if ann.rotation.abs() > 1e-5 && ann.supports_rotation() {
@@ -27,7 +27,7 @@ pub fn hit_annotation(
     } else {
         point
     };
-    let stroke_px = tf.stroke_px(ann.style.stroke_width, page_points);
+    let stroke_px = tf.stroke_px(ann.style.stroke_width);
     let tol = tf.px_to_vis(stroke_px * 0.5 + HIT_TOLERANCE_PX);
 
     match &ann.shape {
@@ -133,8 +133,11 @@ mod tests {
     use crate::annotation::geometry::NormPoint;
     use crate::annotation::model::{AnnotationId, AnnotationStyle};
 
-    fn tf() -> PageTransform {
-        PageTransform::new(Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0)), 0)
+    fn tf() -> PaperFrame {
+        PaperFrame::identity(
+            Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0)),
+            Size::new(600.0, 800.0),
+        )
     }
 
     #[test]

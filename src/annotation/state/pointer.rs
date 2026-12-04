@@ -1,14 +1,14 @@
 //! Pointer press/drag/release state transitions, text-highlight brush
 //! gestures, and hover cursor resolution for [`AnnotationState`].
 
-use iced::{Point, Size, keyboard, mouse};
+use iced::{Point, keyboard, mouse};
 
 use crate::app::native_window::CustomCursor;
 use crate::engine::Granularity;
 
 use super::super::bbox;
 use super::super::bubble::{BubbleSide, BubbleTail};
-use super::super::geometry::{NormPoint, PageTransform, VisPoint, VisRect, drag_rect};
+use super::super::geometry::{NormPoint, PageView, PaperFrame, VisPoint, VisRect, drag_rect};
 use super::super::history::AnnotationCommand;
 use super::super::interaction::{
     AREA_TEXT_DRAG_PX, ActiveDrag, PageHit, PointerMods, SelectionHandle, TextEditTarget,
@@ -35,8 +35,9 @@ impl AnnotationState {
         let Some(slot) = list.iter_mut().find(|a| a.id == id) else {
             return false;
         };
+        let paper = hit.view.paper_frame();
         let before = slot.clone();
-        let bounds = before.visual_bounds(hit.transform, hit.page_points);
+        let bounds = before.visual_bounds(paper, paper.page_points);
         let Shape::Text {
             anchor,
             kind,
@@ -46,19 +47,17 @@ impl AnnotationState {
             return false;
         };
         let _ = anchor;
-        let new_anchor = hit
-            .transform
-            .vis_to_norm(VisPoint::new(bounds.x0, bounds.y0));
+        let new_anchor = paper.vis_to_norm(VisPoint::new(bounds.x0, bounds.y0));
         let new_kind = match kind {
             TextKind::Point => {
-                let min_w = hit.transform.px_to_vis(120.0);
-                let min_h = hit.transform.px_to_vis(48.0);
+                let min_w = paper.px_to_vis(120.0);
+                let min_h = paper.px_to_vis(48.0);
                 let end_vis = VisPoint::new(
                     bounds.x0 + bounds.width().max(min_w),
                     bounds.y0 + bounds.height().max(min_h),
                 );
                 TextKind::Area {
-                    end: hit.transform.vis_to_norm(end_vis),
+                    end: paper.vis_to_norm(end_vis),
                 }
             }
             TextKind::Area { .. } => TextKind::Point,
@@ -227,8 +226,7 @@ impl AnnotationState {
         &mut self,
         source: PageSourceId,
         ann: Annotation,
-        tf: PageTransform,
-        page_points: Size,
+        paper: PaperFrame,
     ) -> bool {
         match ann.shape {
             Shape::Text {
@@ -244,6 +242,8 @@ impl AnnotationState {
                     Some(ann.id),
                     content,
                     ann.style,
+                    0,
+                    ann.rotation,
                 );
                 true
             }
@@ -265,8 +265,8 @@ impl AnnotationState {
                         style: ann.style,
                         rotation: ann.rotation,
                     };
-                    bubble_tail_info(&temp, tf, page_points)
-                        .map(|(_, tip_vis, _)| tf.vis_to_norm(tip_vis))
+                    bubble_tail_info(&temp, paper, paper.page_points)
+                        .map(|(_, tip_vis, _)| paper.vis_to_norm(tip_vis))
                 } else {
                     None
                 };
@@ -277,12 +277,13 @@ impl AnnotationState {
                     TextEditTarget::Bubble {
                         tail,
                         pinned_tip,
-                        tf,
-                        page_points,
+                        paper,
                     },
                     Some(ann.id),
                     content,
                     ann.style,
+                    0,
+                    ann.rotation,
                 );
                 true
             }
@@ -327,6 +328,7 @@ impl AnnotationState {
         }
         self.history.break_coalesce();
         let tool = self.effective_tool(temp_select);
+        let paper = hit.view.paper_frame();
 
         // 0. VectorCraft `typewidget.rs`: clicking / double-clicking the Point↔Area
         //    conversion circle beside a selected text box toggles its kind in place.
@@ -337,7 +339,7 @@ impl AnnotationState {
                 .get(&hit.source)
                 .and_then(|list| list.iter().find(|a| a.id == sel_id))
                 .cloned()
-            && hit_type_widget(&selected_ann, hit.point_vis, hit.transform, hit.page_points)
+            && hit_type_widget(&selected_ann, hit.point_vis, paper, paper.page_points)
         {
             let recorded_edit = if double_click {
                 self.toggle_text_kind(hit.source, sel_id, hit)
@@ -365,14 +367,14 @@ impl AnnotationState {
             && let Some(handle) = hit_selection_handle(
                 &selected_ann,
                 hit.point_vis,
-                hit.transform,
-                hit.page_points,
+                paper,
+                paper.page_points,
                 scale_properties,
             )
         {
             self.drag = match handle {
                 SelectionHandle::Box(h) => {
-                    let orig_bounds = selected_ann.visual_bounds(hit.transform, hit.page_points);
+                    let orig_bounds = selected_ann.visual_bounds(paper, paper.page_points);
                     let mut scale_base = selected_ann.clone();
                     // In Select mode, dragging a resize handle on an Auto bubble upgrades it
                     // to a fixed-width wrapping bubble. In Scale mode, keep `TextKind::Point`
@@ -384,13 +386,9 @@ impl AnnotationState {
                             ..
                         } = &mut scale_base.shape
                     {
-                        *anchor = hit
-                            .transform
-                            .vis_to_norm(VisPoint::new(orig_bounds.x0, orig_bounds.y0));
+                        *anchor = paper.vis_to_norm(VisPoint::new(orig_bounds.x0, orig_bounds.y0));
                         *kind = TextKind::Area {
-                            end: hit
-                                .transform
-                                .vis_to_norm(VisPoint::new(orig_bounds.x1, orig_bounds.y1)),
+                            end: paper.vis_to_norm(VisPoint::new(orig_bounds.x1, orig_bounds.y1)),
                         };
                     }
                     Some(ActiveDrag::ResizeBox {
@@ -401,6 +399,7 @@ impl AnnotationState {
                         handle: h,
                         orig_bounds,
                         scale_properties,
+                        view: hit.view,
                     })
                 }
                 SelectionHandle::LineStart => Some(ActiveDrag::ResizeEndpoint {
@@ -419,7 +418,7 @@ impl AnnotationState {
                 }),
                 SelectionHandle::Rotate(corner) => {
                     let center_vis = selected_ann
-                        .visual_bounds(hit.transform, hit.page_points)
+                        .visual_bounds(paper, paper.page_points)
                         .center();
                     let start_angle =
                         (hit.point_vis.y - center_vis.y).atan2(hit.point_vis.x - center_vis.x);
@@ -430,10 +429,11 @@ impl AnnotationState {
                         center_vis,
                         start_angle,
                         corner,
+                        view: hit.view,
                     })
                 }
                 SelectionHandle::BubbleTail => {
-                    bubble_tail_info(&selected_ann, hit.transform, hit.page_points).map(
+                    bubble_tail_info(&selected_ann, paper, paper.page_points).map(
                         |(body_rect_screen, _, metrics)| ActiveDrag::ResizeBubbleTail {
                             source: hit.source,
                             id: sel_id,
@@ -459,18 +459,13 @@ impl AnnotationState {
             if self.visible
                 && let Some(list) = self.annotations.get(&hit.source)
                 && let Some(hit_id) =
-                    hit_topmost_annotation(list, hit.point_vis, hit.transform, hit.page_points)
+                    hit_topmost_annotation(list, hit.point_vis, paper, paper.page_points)
                 && let Some(ann) = list.iter().find(|a| a.id == hit_id).cloned()
                 && ((is_bubble && matches!(ann.shape, Shape::Bubble { .. }))
                     || (!is_bubble && matches!(ann.shape, Shape::Text { .. })))
             {
                 if double_click {
-                    let focused = self.open_existing_inline_edit(
-                        hit.source,
-                        ann,
-                        hit.transform,
-                        hit.page_points,
-                    );
+                    let focused = self.open_existing_inline_edit(hit.source, ann, paper);
                     return PointerDownOutcome {
                         consumed: true,
                         focus_text_input: focused,
@@ -487,16 +482,15 @@ impl AnnotationState {
                     source: hit.source,
                     orig_index,
                     current_source: hit.source,
-                    current_tf: hit.transform,
-                    current_page_points: hit.page_points,
+                    origin_view: hit.view,
+                    current_view: hit.view,
                     id: ann.id,
                     original: ann,
+                    start_screen: hit.point_screen,
                     start_vis: hit.point_vis,
                     began: false,
                     clone_id: None,
                     open_text_on_click: true,
-                    tf: hit.transform,
-                    page_points: hit.page_points,
                 });
                 return PointerDownOutcome {
                     consumed: true,
@@ -508,7 +502,7 @@ impl AnnotationState {
                 self.visible = true;
             }
             self.selected = None;
-            let norm = hit.transform.vis_to_norm(hit.point_vis);
+            let norm = paper.vis_to_norm(hit.point_vis);
             self.drag = Some(ActiveDrag::TextPlace {
                 source: hit.source,
                 is_bubble,
@@ -518,8 +512,7 @@ impl AnnotationState {
                 anchor: norm,
                 end: norm,
                 began_area: false,
-                tf: hit.transform,
-                page_points: hit.page_points,
+                view: hit.view,
             });
             return PointerDownOutcome {
                 consumed: true,
@@ -536,18 +529,13 @@ impl AnnotationState {
             if self.visible
                 && let Some(list) = self.annotations.get(&hit.source)
                 && let Some(hit_id) =
-                    hit_topmost_annotation(list, hit.point_vis, hit.transform, hit.page_points)
+                    hit_topmost_annotation(list, hit.point_vis, paper, paper.page_points)
             {
                 let original = list.iter().find(|a| a.id == hit_id).cloned().unwrap();
                 if double_click
                     && matches!(original.shape, Shape::Text { .. } | Shape::Bubble { .. })
                 {
-                    let focused = self.open_existing_inline_edit(
-                        hit.source,
-                        original,
-                        hit.transform,
-                        hit.page_points,
-                    );
+                    let focused = self.open_existing_inline_edit(hit.source, original, paper);
                     return PointerDownOutcome {
                         consumed: true,
                         focus_text_input: focused,
@@ -561,16 +549,15 @@ impl AnnotationState {
                         source: hit.source,
                         orig_index,
                         current_source: hit.source,
-                        current_tf: hit.transform,
-                        current_page_points: hit.page_points,
+                        origin_view: hit.view,
+                        current_view: hit.view,
                         id: hit_id,
                         original,
+                        start_screen: hit.point_screen,
                         start_vis: hit.point_vis,
                         began: false,
                         clone_id: None,
                         open_text_on_click: false,
-                        tf: hit.transform,
-                        page_points: hit.page_points,
                     });
                 }
                 return PointerDownOutcome {
@@ -615,28 +602,41 @@ impl AnnotationState {
     pub fn move_preview_center_screen(
         &self,
         screen_pos: Point,
-        origin_tf: PageTransform,
+        origin_view: PageView,
         shift: bool,
     ) -> Option<Point> {
         let ActiveDrag::Move {
             original,
-            start_vis,
-            page_points,
+            start_screen,
             ..
         } = self.drag.as_ref()?
         else {
             return None;
         };
-        let point_vis = origin_tf.screen_to_vis(screen_pos);
-        let (dx, dy) = bbox::move_delta(*start_vis, point_vis, shift);
-        let orig_center = original.visual_bounds(origin_tf, *page_points).center();
-        Some(origin_tf.vis_to_screen(VisPoint::new(orig_center.x + dx, orig_center.y + dy)))
+        let (screen_dx, screen_dy) = if shift {
+            let dx = screen_pos.x - start_screen.x;
+            let dy = screen_pos.y - start_screen.y;
+            if dx.abs() >= dy.abs() {
+                (dx, 0.0)
+            } else {
+                (0.0, dy)
+            }
+        } else {
+            (screen_pos.x - start_screen.x, screen_pos.y - start_screen.y)
+        };
+        let paper = origin_view.paper_frame();
+        let orig_center = original.visual_bounds(paper, paper.page_points).center();
+        let orig_screen = origin_view.paper_vis_to_screen(orig_center);
+        Some(Point::new(
+            orig_screen.x + screen_dx,
+            orig_screen.y + screen_dy,
+        ))
     }
 
     /// Updates an in-flight drag on pointer motion within its originating page.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn pointer_drag(&mut self, point_vis: VisPoint, tf: PageTransform, mods: PointerMods) {
-        self.pointer_drag_with_target(tf.vis_to_screen(point_vis), tf, None, mods);
+    pub fn pointer_drag(&mut self, point_vis: VisPoint, view: PageView, mods: PointerMods) {
+        self.pointer_drag_with_target(view.paper_vis_to_screen(point_vis), view, None, mods);
     }
 
     /// Updates an in-flight drag on pointer motion, transferring `Move` (and
@@ -644,11 +644,13 @@ impl AnnotationState {
     pub fn pointer_drag_with_target(
         &mut self,
         screen_pos: Point,
-        tf: PageTransform,
-        target: Option<(PageSourceId, PageTransform, Size)>,
+        origin_view: PageView,
+        target: Option<(PageSourceId, PageView)>,
         mods: PointerMods,
     ) {
-        let point_vis = tf.screen_to_vis(screen_pos);
+        let paper = origin_view.paper_frame();
+        let point_vis = origin_view.screen_to_paper_vis(screen_pos);
+        let tf = paper;
         let Some(mut drag) = self.drag.take() else {
             return;
         };
@@ -713,10 +715,11 @@ impl AnnotationState {
                 source,
                 orig_index,
                 current_source,
-                current_tf,
-                current_page_points,
+                origin_view: drag_origin_view,
+                current_view,
                 id,
                 original,
+                start_screen,
                 start_vis,
                 began,
                 clone_id,
@@ -727,15 +730,24 @@ impl AnnotationState {
                     return;
                 }
                 *began = true;
-                let (dx_vis, dy_vis) = bbox::move_delta(*start_vis, point_vis, mods.shift);
-                let screen_dx = dx_vis * tf.px_per_unit();
-                let screen_dy = dy_vis * tf.px_per_unit();
-
-                let (dst_source, dst_tf, dst_page_points) = match target {
-                    Some((ts, ttf, tpp)) => (ts, ttf, tpp),
-                    None => (*current_source, *current_tf, *current_page_points),
+                let (screen_dx, screen_dy) = if mods.shift {
+                    let dx = screen_pos.x - start_screen.x;
+                    let dy = screen_pos.y - start_screen.y;
+                    if dx.abs() >= dy.abs() {
+                        (dx, 0.0)
+                    } else {
+                        (0.0, dy)
+                    }
+                } else {
+                    (screen_pos.x - start_screen.x, screen_pos.y - start_screen.y)
                 };
-                let moved = original.moved_across_pages(tf, dst_tf, screen_dx, screen_dy);
+
+                let (dst_source, dst_view) = match target {
+                    Some((ts, tview)) => (ts, tview),
+                    None => (*current_source, *current_view),
+                };
+                let moved =
+                    original.moved_across_views(*drag_origin_view, dst_view, screen_dx, screen_dy);
 
                 if mods.alt {
                     let cid = match *clone_id {
@@ -777,8 +789,7 @@ impl AnnotationState {
                         }
                     };
                     *current_source = dst_source;
-                    *current_tf = dst_tf;
-                    *current_page_points = dst_page_points;
+                    *current_view = dst_view;
                     self.selected = Some((dst_source, cid));
                 } else {
                     if let Some(cid) = clone_id.take() {
@@ -799,8 +810,7 @@ impl AnnotationState {
                         *slot = moved;
                     }
                     *current_source = dst_source;
-                    *current_tf = dst_tf;
-                    *current_page_points = dst_page_points;
+                    *current_view = dst_view;
                     self.selected = Some((dst_source, *id));
                 }
             }
@@ -971,19 +981,34 @@ impl AnnotationState {
                 anchor,
                 end,
                 began_area,
-                tf,
-                page_points,
+                view,
                 ..
             } => {
-                let kind = if began_area {
-                    TextKind::Area { end }
+                let paper = view.paper_frame();
+                let page_rotation = view.rotation;
+                let upright_rotation = view.upright_paper_angle();
+                let (anchor, kind) = if began_area {
+                    if page_rotation % 2 == 1 {
+                        // Swap half-width/half-height around center in paper space so
+                        // `upright_rotation = ±90°` rotates it back to the user's screen W×H.
+                        let p0 = paper.norm_to_vis(anchor);
+                        let p1 = paper.norm_to_vis(end);
+                        let c = VisPoint::new((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5);
+                        let hw = (p1.x - p0.x).abs() * 0.5;
+                        let hh = (p1.y - p0.y).abs() * 0.5;
+                        let a_new = paper.vis_to_norm(VisPoint::new(c.x - hh, c.y - hw));
+                        let b_new = paper.vis_to_norm(VisPoint::new(c.x + hh, c.y + hw));
+                        (a_new, TextKind::Area { end: b_new })
+                    } else {
+                        (anchor, TextKind::Area { end })
+                    }
                 } else {
-                    TextKind::Point
+                    (anchor, TextKind::Point)
                 };
                 if is_bubble {
                     let style = self.style_for(ToolId::Bubble);
-                    let click_y = tf.norm_to_screen(anchor).y;
-                    let side = if !began_area && click_y - tf.rect.y < 58.0 {
+                    let click_y = view.paper_norm_to_screen(anchor).y;
+                    let side = if !began_area && click_y - view.rect.y < 58.0 {
                         BubbleSide::Top
                     } else {
                         BubbleSide::Bottom
@@ -991,10 +1016,19 @@ impl AnnotationState {
                     let target = TextEditTarget::Bubble {
                         tail: BubbleTail { side, offset: 0.5 },
                         pinned_tip: (!began_area).then_some(anchor),
-                        tf,
-                        page_points,
+                        paper,
                     };
-                    self.begin_text_edit(source, anchor, kind, target, None, String::new(), style);
+                    self.begin_text_edit(
+                        source,
+                        anchor,
+                        kind,
+                        target,
+                        None,
+                        String::new(),
+                        style,
+                        page_rotation,
+                        upright_rotation,
+                    );
                 } else {
                     let style = self.style_for(ToolId::Text);
                     self.begin_text_edit(
@@ -1005,6 +1039,8 @@ impl AnnotationState {
                         None,
                         String::new(),
                         style,
+                        page_rotation,
+                        upright_rotation,
                     );
                 }
                 return PointerUpOutcome {
@@ -1040,20 +1076,23 @@ impl AnnotationState {
                 source,
                 orig_index,
                 current_source,
-                current_tf,
-                current_page_points,
+                origin_view,
+                current_view,
                 id,
                 original,
                 began,
                 clone_id,
                 open_text_on_click,
-                tf,
-                page_points,
                 ..
             } => {
+                let current_paper = current_view.paper_frame();
                 if !began {
                     if open_text_on_click
-                        && self.open_existing_inline_edit(source, original, tf, page_points)
+                        && self.open_existing_inline_edit(
+                            source,
+                            original,
+                            origin_view.paper_frame(),
+                        )
                     {
                         return PointerUpOutcome {
                             recorded_edit: false,
@@ -1067,7 +1106,8 @@ impl AnnotationState {
                         .get_mut(&current_source)
                         .and_then(|list| list.iter_mut().find(|a| a.id == cid))
                         .map(|slot| {
-                            *slot = slot.clamped_visible_on_page(current_tf, current_page_points);
+                            *slot = slot
+                                .clamped_visible_on_page(current_paper, current_paper.page_points);
                             slot.clone()
                         });
                     if let Some(cloned) = cloned {
@@ -1085,7 +1125,8 @@ impl AnnotationState {
                         .get_mut(&current_source)
                         .and_then(|list| list.iter_mut().find(|a| a.id == id))
                         .map(|slot| {
-                            *slot = slot.clamped_visible_on_page(current_tf, current_page_points);
+                            *slot = slot
+                                .clamped_visible_on_page(current_paper, current_paper.page_points);
                             slot.clone()
                         });
                     if let Some(after) = after {
@@ -1240,10 +1281,17 @@ impl AnnotationState {
                     custom(mouse::Interaction::Grabbing, CustomCursor::Grabbing)
                 }
                 ActiveDrag::ResizeBox {
-                    handle, scale_base, ..
-                } => standard(handle.cursor_rotated(scale_base.rotation)),
+                    handle,
+                    scale_base,
+                    view,
+                    ..
+                } => standard(handle.cursor_rotated(view.screen_angle(scale_base.rotation))),
                 ActiveDrag::Rotate {
-                    source, id, corner, ..
+                    source,
+                    id,
+                    corner,
+                    view,
+                    ..
                 } => {
                     let rot = self
                         .annotations
@@ -1252,7 +1300,7 @@ impl AnnotationState {
                         .map_or(0.0, |a| a.rotation);
                     custom(
                         mouse::Interaction::Grabbing,
-                        rotate_cursor_for(*corner, rot),
+                        rotate_cursor_for(*corner, view.screen_angle(rot)),
                     )
                 }
                 ActiveDrag::ResizeEndpoint { .. } => {
@@ -1265,6 +1313,7 @@ impl AnnotationState {
         let tool = self.effective_tool(temp_select);
 
         if let Some(hit) = hit {
+            let paper = hit.view.paper_frame();
             if self.visible
                 && let Some(sel_id) = self.selected_on(hit.source)
                 && let Some(ann) = self
@@ -1272,7 +1321,7 @@ impl AnnotationState {
                     .get(&hit.source)
                     .and_then(|list| list.iter().find(|a| a.id == sel_id))
             {
-                if hit_type_widget(ann, hit.point_vis, hit.transform, hit.page_points) {
+                if hit_type_widget(ann, hit.point_vis, paper, paper.page_points) {
                     return Some(custom(
                         mouse::Interaction::Pointer,
                         CustomCursor::TypeWidget,
@@ -1281,15 +1330,16 @@ impl AnnotationState {
                 if let Some(handle) = hit_selection_handle(
                     ann,
                     hit.point_vis,
-                    hit.transform,
-                    hit.page_points,
+                    paper,
+                    paper.page_points,
                     tool == ToolId::Scale,
                 ) {
+                    let screen_rot = hit.view.screen_angle(ann.rotation);
                     return Some(match handle {
-                        SelectionHandle::Box(h) => standard(h.cursor_rotated(ann.rotation)),
+                        SelectionHandle::Box(h) => standard(h.cursor_rotated(screen_rot)),
                         SelectionHandle::Rotate(corner) => custom(
                             mouse::Interaction::Grab,
-                            rotate_cursor_for(corner, ann.rotation),
+                            rotate_cursor_for(corner, screen_rot),
                         ),
                         SelectionHandle::LineStart | SelectionHandle::LineEnd => ResolvedCursor {
                             interaction: handle.cursor(),
@@ -1303,8 +1353,8 @@ impl AnnotationState {
                     && super::super::hit_test::hit_annotation(
                         ann,
                         hit.point_vis,
-                        hit.transform,
-                        hit.page_points,
+                        paper,
+                        paper.page_points,
                     )
                 {
                     return Some(if mods.alt() {
@@ -1319,7 +1369,7 @@ impl AnnotationState {
                 && self.visible
                 && let Some(list) = self.annotations.get(&hit.source)
                 && let Some(hit_id) =
-                    hit_topmost_annotation(list, hit.point_vis, hit.transform, hit.page_points)
+                    hit_topmost_annotation(list, hit.point_vis, paper, paper.page_points)
             {
                 let is_highlight = list
                     .iter()
@@ -1399,19 +1449,12 @@ pub struct ResolvedCursor {
     pub custom: CustomCursor,
 }
 
-/// Convenience helper for building a [`PageHit`] from viewport coordinates.
-pub fn make_page_hit(
-    source: PageSourceId,
-    rect: iced::Rectangle,
-    rotation: u8,
-    page_points: Size,
-    screen_point: Point,
-) -> PageHit {
-    let transform = PageTransform::new(rect, rotation);
+/// Convenience helper for building a [`PageHit`] from a [`PageView`] and viewport point.
+pub fn make_page_hit(source: PageSourceId, view: PageView, screen_point: Point) -> PageHit {
     PageHit {
         source,
-        transform,
-        page_points,
-        point_vis: transform.screen_to_vis(screen_point),
+        view,
+        point_vis: view.screen_to_paper_vis(screen_point),
+        point_screen: screen_point,
     }
 }

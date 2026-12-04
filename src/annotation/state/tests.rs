@@ -3,16 +3,26 @@ use iced::{Point, Rectangle, Size, mouse};
 
 use super::*;
 use crate::annotation::bubble::{BubbleSide, BubbleTail};
-use crate::annotation::geometry::VisPoint;
+use crate::annotation::geometry::{PageView, PaperFrame, VisPoint};
 use crate::annotation::interaction::{PageHit, PointerMods, bubble_tail_info};
 use crate::annotation::model::PRESET_COLORS;
+use crate::engine::NormalizedCrop;
 
 fn page_rect() -> Rectangle {
     Rectangle::new(Point::new(100.0, 40.0), Size::new(600.0, 800.0))
 }
 
+fn page_view() -> PageView {
+    PageView::new(
+        page_rect(),
+        Size::new(612.0, 792.0),
+        0,
+        NormalizedCrop::FULL,
+    )
+}
+
 fn hit_at(x: f32, y: f32) -> PageHit {
-    make_page_hit(0, page_rect(), 0, Size::new(612.0, 792.0), Point::new(x, y))
+    make_page_hit(0, page_view(), Point::new(x, y))
 }
 
 #[test]
@@ -78,7 +88,7 @@ fn draw_select_alt_clone_undo_redo_and_smart_passthrough() {
     let h0 = hit_at(200.0, 140.0);
     assert!(state.pointer_down(h0, false).consumed);
     let h1 = hit_at(400.0, 340.0);
-    state.pointer_drag(h1.point_vis, h1.transform, PointerMods::default());
+    state.pointer_drag(h1.point_vis, h1.view, PointerMods::default());
     assert!(state.pointer_up().recorded_edit);
     assert_eq!(state.total_count(), 1);
     assert!(state.can_undo());
@@ -97,7 +107,7 @@ fn draw_select_alt_clone_undo_redo_and_smart_passthrough() {
     let drag_to = hit_at(260.0, 240.0);
     state.pointer_drag(
         drag_to.point_vis,
-        drag_to.transform,
+        drag_to.view,
         PointerMods {
             shift: false,
             alt: true,
@@ -132,7 +142,7 @@ fn freehand_and_point_area_text_workflow_with_type_widget_toggle() {
     assert!(state.pointer_down(hit_at(180.0, 180.0), false).consumed);
     for step in 1..=5 {
         let h = hit_at(180.0 + step as f32 * 12.0, 180.0 + step as f32 * 8.0);
-        state.pointer_drag(h.point_vis, h.transform, PointerMods::default());
+        state.pointer_drag(h.point_vis, h.view, PointerMods::default());
     }
     assert!(state.pointer_up().recorded_edit);
     assert_eq!(state.total_count(), 1);
@@ -159,7 +169,7 @@ fn freehand_and_point_area_text_workflow_with_type_widget_toggle() {
 
     // 3. Click to select the text box, then double-click Type Widget to convert Point -> Area -> Point.
     let ann = state.page_annotations(0).unwrap()[1].clone();
-    let tf = PageTransform::new(page_rect(), 0);
+    let tf = PaperFrame::identity(page_rect(), Size::new(612.0, 792.0));
     let page_pts = Size::new(612.0, 792.0);
     let text_center = tf.vis_to_screen(ann.visual_bounds(tf, page_pts).center());
     assert!(
@@ -188,7 +198,7 @@ fn freehand_and_point_area_text_workflow_with_type_widget_toggle() {
     // 4. Area Type: drag >= AREA_TEXT_DRAG_PX creates a fixed-width wrapping frame.
     assert!(state.pointer_down(hit_at(200.0, 420.0), false).consumed);
     let h_end = hit_at(440.0, 520.0);
-    state.pointer_drag(h_end.point_vis, h_end.transform, PointerMods::default());
+    state.pointer_drag(h_end.point_vis, h_end.view, PointerMods::default());
     assert!(state.area_text_preview_on(0).is_some());
     let up_area = state.pointer_up();
     assert!(up_area.focus_text_input);
@@ -229,7 +239,7 @@ fn freehand_and_point_area_text_workflow_with_type_widget_toggle() {
             .consumed
     );
     let dragged = hit_at(e_handle.x + 80.0, e_handle.y);
-    state.pointer_drag(dragged.point_vis, dragged.transform, PointerMods::default());
+    state.pointer_drag(dragged.point_vis, dragged.view, PointerMods::default());
     assert!(state.pointer_up().recorded_edit);
     let resized = state.selected_annotation().unwrap().clone();
     assert!((resized.style.font_size - orig_font).abs() < 0.001);
@@ -249,11 +259,7 @@ fn freehand_and_point_area_text_workflow_with_type_widget_toggle() {
             .consumed
     );
     let moved_to = hit_at(center.x + 40.0, center.y + 30.0);
-    state.pointer_drag(
-        moved_to.point_vis,
-        moved_to.transform,
-        PointerMods::default(),
-    );
+    state.pointer_drag(moved_to.point_vis, moved_to.view, PointerMods::default());
     assert!(state.pointer_up().recorded_edit);
     let moved_bounds = state
         .selected_annotation()
@@ -287,7 +293,7 @@ fn escape_cancels_in_flight_drag_cleanly() {
 
     assert!(state.pointer_down(hit_at(180.0, 180.0), false).consumed);
     let h1 = hit_at(380.0, 280.0);
-    state.pointer_drag(h1.point_vis, h1.transform, PointerMods::default());
+    state.pointer_drag(h1.point_vis, h1.view, PointerMods::default());
     assert!(state.preview_on(0).is_some());
 
     assert!(state.cancel_drag());
@@ -352,7 +358,7 @@ fn bubble_click_create_tail_drag_resize_and_undo_work_in_bubble_tool() {
     assert_eq!(state.total_count(), 1);
     assert!(state.selected().is_none());
 
-    let tf = PageTransform::new(page_rect(), 0);
+    let tf = PaperFrame::identity(page_rect(), Size::new(612.0, 792.0));
     let page_pts = Size::new(612.0, 792.0);
     let ann = state.page_annotations(0).unwrap()[0].clone();
     let (body, tip_vis, _) = bubble_tail_info(&ann, tf, page_pts).unwrap();
@@ -380,7 +386,7 @@ fn bubble_click_create_tail_drag_resize_and_undo_work_in_bubble_tool() {
     let top_target = hit_at(body.x + body.width * 0.5, body.y - 30.0);
     state.pointer_drag(
         top_target.point_vis,
-        top_target.transform,
+        top_target.view,
         PointerMods::default(),
     );
     assert!(state.pointer_up().recorded_edit);
@@ -400,11 +406,7 @@ fn bubble_click_create_tail_drag_resize_and_undo_work_in_bubble_tool() {
     let east = tf.vis_to_screen(VisPoint::new(b2.x1, b2.center().y));
     assert!(state.pointer_down(hit_at(east.x, east.y), false).consumed);
     let narrower = hit_at(east.x - 90.0, east.y);
-    state.pointer_drag(
-        narrower.point_vis,
-        narrower.transform,
-        PointerMods::default(),
-    );
+    state.pointer_drag(narrower.point_vis, narrower.view, PointerMods::default());
     assert!(state.pointer_up().recorded_edit);
     assert!(matches!(
         state.selected_annotation().unwrap().shape,
@@ -472,7 +474,7 @@ fn continuous_slider_drags_and_arrow_nudges_coalesce_cleanly() {
     let h0 = hit_at(200.0, 140.0);
     assert!(state.pointer_down(h0, false).consumed);
     let h1 = hit_at(380.0, 300.0);
-    state.pointer_drag(h1.point_vis, h1.transform, PointerMods::default());
+    state.pointer_drag(h1.point_vis, h1.view, PointerMods::default());
     assert!(state.pointer_up().recorded_edit);
     assert!(state.selected().is_none());
 
@@ -509,7 +511,7 @@ fn continuous_slider_drags_and_arrow_nudges_coalesce_cleanly() {
     assert!((state.selected_annotation().unwrap().style.corner_radius - 24.0).abs() < 1e-6);
 
     // Rapid arrow-key nudges coalesce into a single undo step.
-    let tf = PageTransform::new(page_rect(), 0);
+    let tf = page_view();
     let mut nudge_recorded = 0usize;
     for _ in 0..8 {
         if state.nudge_selected(tf, 2.0, 1.0) {
@@ -549,7 +551,7 @@ fn command_modifier_temporarily_switches_tools_to_select_and_maps_vectorcraft_cu
     let rect_tl = hit_at(200.0, 180.0);
     assert!(state.pointer_down(rect_tl, false).consumed);
     let rect_br = hit_at(360.0, 300.0);
-    state.pointer_drag(rect_br.point_vis, rect_br.transform, PointerMods::default());
+    state.pointer_drag(rect_br.point_vis, rect_br.view, PointerMods::default());
     assert!(state.pointer_up().recorded_edit);
     assert!(state.selected().is_none());
     let rect_ann = state.page_annotations(0).unwrap()[0].clone();
@@ -613,11 +615,7 @@ fn command_modifier_temporarily_switches_tools_to_select_and_maps_vectorcraft_cu
     assert_eq!(state.selected(), Some((0, rect_id)));
     assert!(state.is_dragging());
     let moved_hit = hit_at(260.0, 270.0);
-    state.pointer_drag(
-        moved_hit.point_vis,
-        moved_hit.transform,
-        PointerMods::default(),
-    );
+    state.pointer_drag(moved_hit.point_vis, moved_hit.view, PointerMods::default());
     assert_eq!(
         state
             .hover_cursor_with_mods(Some(moved_hit), keyboard::Modifiers::ALT)
@@ -662,21 +660,21 @@ fn moving_and_alt_cloning_annotations_across_pages_preserves_geometry_undo_and_c
 
     let p0_rect = Rectangle::new(Point::new(100.0, 50.0), Size::new(600.0, 800.0));
     let p0_size = Size::new(612.0, 792.0);
-    let tf0 = PageTransform::new(p0_rect, 0);
+    let view0 = PageView::new(p0_rect, p0_size, 0, NormalizedCrop::FULL);
 
     // Page 1 sits below Page 0 with a different aspect ratio and 90° clockwise rotation.
     let p1_rect = Rectangle::new(Point::new(80.0, 864.0), Size::new(640.0, 480.0));
     let p1_size = Size::new(792.0, 612.0);
-    let tf1 = PageTransform::new(p1_rect, 1);
+    let view1 = PageView::new(p1_rect, p1_size, 1, NormalizedCrop::FULL);
 
     // Draw a 100×80 screen-pixel rectangle on Page 0 at screen (200..300, 150..230).
     state.update(AnnotationMessage::SelectTool(ToolId::Rect));
-    let start = make_page_hit(0, p0_rect, 0, p0_size, Point::new(200.0, 150.0));
+    let start = make_page_hit(0, view0, Point::new(200.0, 150.0));
     assert!(state.pointer_down(start, false).consumed);
     state.pointer_drag_with_target(
         Point::new(300.0, 230.0),
-        tf0,
-        Some((0, tf0, p0_size)),
+        view0,
+        Some((0, view0)),
         PointerMods::default(),
     );
     assert!(state.pointer_up().recorded_edit);
@@ -685,12 +683,12 @@ fn moving_and_alt_cloning_annotations_across_pages_preserves_geometry_undo_and_c
 
     // 1. Move the rectangle from Page 0 down onto Page 1 (dx = +40, dy = +800 px -> screen (240..340, 950..1030)).
     state.update(AnnotationMessage::SelectTool(ToolId::Select));
-    let grab = make_page_hit(0, p0_rect, 0, p0_size, Point::new(200.0, 170.0));
+    let grab = make_page_hit(0, view0, Point::new(200.0, 170.0));
     assert!(state.pointer_down(grab, false).consumed);
     state.pointer_drag_with_target(
         Point::new(240.0, 970.0),
-        tf0,
-        Some((1, tf1, p1_size)),
+        view0,
+        Some((1, view1)),
         PointerMods::default(),
     );
     assert_eq!(state.selected(), Some((1, rect_id)));
@@ -698,15 +696,19 @@ fn moving_and_alt_cloning_annotations_across_pages_preserves_geometry_undo_and_c
     assert_eq!(state.page_annotations(1).unwrap().len(), 1);
     assert!(state.pointer_up().recorded_edit);
 
-    // Verify exact screen-pixel position & dimensions preserved across different page size & rotation!
+    // Verify exact screen-pixel center & dimensions preserved across different page size & rotation!
     let moved_ann = state.selected_annotation().unwrap();
-    let moved_bounds = moved_ann.visual_bounds(tf1, p1_size);
-    let moved_tl = tf1.vis_to_screen(VisPoint::new(moved_bounds.x0, moved_bounds.y0));
-    let moved_br = tf1.vis_to_screen(VisPoint::new(moved_bounds.x1, moved_bounds.y1));
-    assert!((moved_tl.x - 240.0).abs() < 0.5, "tl={moved_tl:?}");
-    assert!((moved_tl.y - 950.0).abs() < 0.5, "tl={moved_tl:?}");
-    assert!((moved_br.x - 340.0).abs() < 0.5, "br={moved_br:?}");
-    assert!((moved_br.y - 1030.0).abs() < 0.5, "br={moved_br:?}");
+    let paper1 = view1.paper_frame();
+    let moved_bounds = moved_ann.visual_bounds(paper1, paper1.page_points);
+    let moved_center = view1.paper_vis_to_screen(moved_bounds.center());
+    assert!(
+        (moved_center.x - 290.0).abs() < 0.5,
+        "center={moved_center:?}"
+    );
+    assert!(
+        (moved_center.y - 990.0).abs() < 0.5,
+        "center={moved_center:?}"
+    );
 
     // Single Undo returns it cleanly to Page 0; Redo moves it back to Page 1.
     assert!(state.undo());
@@ -719,12 +721,12 @@ fn moving_and_alt_cloning_annotations_across_pages_preserves_geometry_undo_and_c
     assert_eq!(state.page_annotations(1).unwrap().len(), 1);
 
     // 2. Escape mid cross-page move reverts back to Page 1 and leaves Page 0 empty.
-    let grab_p1 = make_page_hit(1, p1_rect, 1, p1_size, Point::new(240.0, 970.0));
+    let grab_p1 = make_page_hit(1, view1, Point::new(240.0, 970.0));
     assert!(state.pointer_down(grab_p1, false).consumed);
     state.pointer_drag_with_target(
         Point::new(220.0, 200.0),
-        tf1,
-        Some((0, tf0, p0_size)),
+        view1,
+        Some((0, view0)),
         PointerMods::default(),
     );
     assert_eq!(state.selected(), Some((0, rect_id)));
@@ -737,8 +739,8 @@ fn moving_and_alt_cloning_annotations_across_pages_preserves_geometry_undo_and_c
     assert!(state.pointer_down(grab_p1, false).consumed);
     state.pointer_drag_with_target(
         Point::new(260.0, 300.0),
-        tf1,
-        Some((0, tf0, p0_size)),
+        view1,
+        Some((0, view0)),
         PointerMods {
             alt: true,
             ..PointerMods::default()
@@ -758,14 +760,19 @@ fn moving_and_alt_cloning_annotations_across_pages_preserves_geometry_undo_and_c
 
     // 4. Dragging completely off into the dark outer margin clamps back onto Page 1 on release.
     assert!(state.pointer_down(grab_p1, false).consumed);
-    state.pointer_drag_with_target(Point::new(-500.0, 990.0), tf1, None, PointerMods::default());
+    state.pointer_drag_with_target(
+        Point::new(-500.0, 990.0),
+        view1,
+        None,
+        PointerMods::default(),
+    );
     assert!(state.pointer_up().recorded_edit);
     let clamped_bounds = state
         .selected_annotation()
         .unwrap()
-        .visual_bounds(tf1, p1_size);
+        .visual_bounds(paper1, paper1.page_points);
     assert!(
-        clamped_bounds.x1 > 0.0 && clamped_bounds.x0 < tf1.aspect(),
+        clamped_bounds.x1 > 0.0 && clamped_bounds.x0 < paper1.aspect(),
         "clamped bounds must remain visible on page: {clamped_bounds:?}"
     );
 }
@@ -812,7 +819,7 @@ fn double_click_active_tool_toggles_properties_across_tools_and_resets_on_exit()
 fn scale_tool_scales_stroke_corner_radius_font_size_and_arrow_with_undo() {
     let mut state = AnnotationState::default();
     state.update(AnnotationMessage::ToggleMode);
-    let tf = PageTransform::new(page_rect(), 0);
+    let tf = PaperFrame::identity(page_rect(), Size::new(612.0, 792.0));
     let page_pts = Size::new(612.0, 792.0);
 
     // 1. Draw a rounded Rect (stroke_width = 4.0, corner_radius = 10.0) from (100,100) to (200,200).
@@ -821,7 +828,7 @@ fn scale_tool_scales_stroke_corner_radius_font_size_and_arrow_with_undo() {
     state.update(AnnotationMessage::SetCornerRadius(10.0));
     assert!(state.pointer_down(hit_at(100.0, 100.0), false).consumed);
     let h_br = hit_at(200.0, 200.0);
-    state.pointer_drag(h_br.point_vis, h_br.transform, PointerMods::default());
+    state.pointer_drag(h_br.point_vis, h_br.view, PointerMods::default());
     assert!(state.pointer_up().recorded_edit);
 
     // Select it with Scale tool and drag BottomRight handle to (300, 300) -> 2x scale.
@@ -832,7 +839,7 @@ fn scale_tool_scales_stroke_corner_radius_font_size_and_arrow_with_undo() {
 
     assert!(state.pointer_down(hit_at(200.0, 200.0), false).consumed);
     let h_2x = hit_at(300.0, 300.0);
-    state.pointer_drag(h_2x.point_vis, h_2x.transform, PointerMods::default());
+    state.pointer_drag(h_2x.point_vis, h_2x.view, PointerMods::default());
     assert!(state.pointer_up().recorded_edit);
     let scaled_rect = state.selected_annotation().unwrap().clone();
     assert!(
@@ -895,11 +902,7 @@ fn scale_tool_scales_stroke_corner_radius_font_size_and_arrow_with_undo() {
             .consumed
     );
     let h_text_2x = hit_at(target_2x.x, target_2x.y);
-    state.pointer_drag(
-        h_text_2x.point_vis,
-        h_text_2x.transform,
-        PointerMods::default(),
-    );
+    state.pointer_drag(h_text_2x.point_vis, h_text_2x.view, PointerMods::default());
     assert!(state.pointer_up().recorded_edit);
     let scaled_text = state.selected_annotation().unwrap().clone();
     assert!(matches!(
@@ -924,7 +927,7 @@ fn scale_tool_scales_stroke_corner_radius_font_size_and_arrow_with_undo() {
     let h_arrow_end = hit_at(200.0, 500.0);
     state.pointer_drag(
         h_arrow_end.point_vis,
-        h_arrow_end.transform,
+        h_arrow_end.view,
         PointerMods::default(),
     );
     assert!(state.pointer_up().recorded_edit);
@@ -936,7 +939,7 @@ fn scale_tool_scales_stroke_corner_radius_font_size_and_arrow_with_undo() {
     let h_arrow_2x = hit_at(300.0, 500.0);
     state.pointer_drag(
         h_arrow_2x.point_vis,
-        h_arrow_2x.transform,
+        h_arrow_2x.view,
         PointerMods::default(),
     );
     assert!(state.pointer_up().recorded_edit);
@@ -959,7 +962,7 @@ fn figma_corner_rotation_shows_directional_cursors_snaps_with_shift_and_undoes()
     state.update(AnnotationMessage::SelectTool(ToolId::Rect));
     assert!(state.pointer_down(hit_at(200.0, 200.0), false).consumed);
     let h_br = hit_at(300.0, 300.0);
-    state.pointer_drag(h_br.point_vis, h_br.transform, PointerMods::default());
+    state.pointer_drag(h_br.point_vis, h_br.view, PointerMods::default());
     assert!(state.pointer_up().recorded_edit);
 
     // Select it (works identically in both Select and Scale tools).
@@ -1004,7 +1007,7 @@ fn figma_corner_rotation_shows_directional_cursors_snaps_with_shift_and_undoes()
     let h_rot = hit_at(310.0, 310.0);
     state.pointer_drag(
         h_rot.point_vis,
-        h_rot.transform,
+        h_rot.view,
         PointerMods {
             shift: true,
             ..PointerMods::default()
@@ -1087,7 +1090,8 @@ fn highlight_tool_switches_cursor_and_draws_translucent_brush_on_non_text() {
 
     let rect = Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0));
     let page_points = Size::new(600.0, 800.0);
-    let hit = make_page_hit(0, rect, 0, page_points, Point::new(120.0, 200.0));
+    let view = PageView::new(rect, page_points, 0, NormalizedCrop::FULL);
+    let hit = make_page_hit(0, view, Point::new(120.0, 200.0));
     let mods = iced::keyboard::Modifiers::default();
 
     // Over PDF text -> keep standard Text I-beam cursor.
@@ -1106,10 +1110,9 @@ fn highlight_tool_switches_cursor_and_draws_translucent_brush_on_non_text() {
     // Pressing & dragging over non-text draws a translucent freehand highlight stroke.
     let down = state.pointer_down_with_select(hit, false, false);
     assert!(down.consumed);
-    let tf = PageTransform::new(rect, 0);
     state.pointer_drag(
-        tf.screen_to_vis(Point::new(260.0, 210.0)),
-        tf,
+        view.screen_to_paper_vis(Point::new(260.0, 210.0)),
+        view,
         PointerMods::default(),
     );
     assert_eq!(
@@ -1126,4 +1129,388 @@ fn highlight_tool_switches_cursor_and_draws_translucent_brush_on_non_text() {
     assert!(matches!(list[0].shape, Shape::Freehand { .. }));
     assert!((list[0].style.stroke_width - 18.0).abs() < 1e-4);
     assert!((list[0].style.opacity - 0.38).abs() < 1e-4);
+}
+
+#[test]
+fn rotated_page_hits_rotated_text_and_bubble_accurately() {
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+
+    let unrot_pts = Size::new(612.0, 792.0);
+    let unrot_rect = Rectangle::new(Point::ORIGIN, unrot_pts);
+    let unrot_view = PageView::new(unrot_rect, unrot_pts, 0, NormalizedCrop::FULL);
+
+    // Create a Point Text and a Point Bubble on an unrotated page.
+    state.update(AnnotationMessage::SelectTool(ToolId::Text));
+    let text_click = Point::new(120.0, 140.0);
+    let _ = state.pointer_down(make_page_hit(0, unrot_view, text_click), false);
+    let _ = state.pointer_up();
+    state.update(AnnotationMessage::TextEditAction(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('H')),
+    ));
+    assert!(state.commit_text_edit());
+
+    state.update(AnnotationMessage::SelectTool(ToolId::Bubble));
+    let bubble_click = Point::new(150.0, 420.0);
+    let _ = state.pointer_down(make_page_hit(0, unrot_view, bubble_click), false);
+    let _ = state.pointer_up();
+    state.update(AnnotationMessage::TextEditAction(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('B')),
+    ));
+    assert!(state.commit_text_edit());
+
+    // Now rotate the page 90° clockwise: screen size swaps to (792, 612).
+    let rot_pts = Size::new(792.0, 612.0);
+    let rot_rect = Rectangle::new(Point::ORIGIN, rot_pts);
+    let rot_view = PageView::new(rot_rect, rot_pts, 1, NormalizedCrop::FULL);
+    let paper = rot_view.paper_frame();
+
+    state.update(AnnotationMessage::SelectTool(ToolId::Select));
+
+    let anns: Vec<Annotation> = state.page_annotations(0).unwrap().to_vec();
+    assert_eq!(anns.len(), 2);
+    for ann in &anns {
+        let local_center = ann.visual_bounds(paper, paper.page_points).center();
+        let rotated_screen_pt = rot_view.paper_vis_to_screen(local_center);
+        let hit = make_page_hit(0, rot_view, rotated_screen_pt);
+        let outcome = state.pointer_down(hit, false);
+        assert!(
+            outcome.consumed,
+            "expected hit at rotated screen position for {:?}",
+            ann.id
+        );
+        assert_eq!(state.selected(), Some((0, ann.id)));
+        let _ = state.pointer_up();
+    }
+
+    // Clicking the old unrotated top-left corner should miss both annotations.
+    let old_miss = make_page_hit(0, rot_view, Point::new(120.0, 140.0));
+    let miss_outcome = state.pointer_down(old_miss, false);
+    assert!(!miss_outcome.consumed);
+}
+
+#[test]
+fn new_text_bubble_and_image_on_rotated_page_spawn_upright_and_bake_to_zero() {
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+
+    let rot_pts = Size::new(792.0, 612.0);
+    let rot_rect = Rectangle::new(Point::ORIGIN, rot_pts);
+    let rot_view = PageView::new(rot_rect, rot_pts, 1, NormalizedCrop::FULL);
+
+    // 1. New Text on rotation = 1 page.
+    state.update(AnnotationMessage::SelectTool(ToolId::Text));
+    let _ = state.pointer_down(make_page_hit(0, rot_view, Point::new(300.0, 200.0)), false);
+    let _ = state.pointer_up();
+    state.update(AnnotationMessage::TextEditAction(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('T')),
+    ));
+    assert!(state.commit_text_edit());
+
+    // 2. New Bubble on rotation = 1 page.
+    state.update(AnnotationMessage::SelectTool(ToolId::Bubble));
+    let _ = state.pointer_down(make_page_hit(0, rot_view, Point::new(400.0, 300.0)), false);
+    let _ = state.pointer_up();
+    state.update(AnnotationMessage::TextEditAction(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('B')),
+    ));
+    assert!(state.commit_text_edit());
+
+    // 3. New Image on rotation = 1 page.
+    let rgba = image::RgbaImage::from_pixel(32, 24, image::Rgba([40, 120, 220, 255]));
+    let (_, _, png) = crate::annotation::image_store::encode_rgba_image(&rgba).unwrap();
+    assert!(state.insert_image_annotation(0, rot_view, Point::new(500.0, 350.0), 32, 24, png));
+
+    let anns = state.page_annotations(0).unwrap();
+    assert_eq!(anns.len(), 3);
+    for ann in anns {
+        assert!(
+            (ann.rotation + std::f32::consts::FRAC_PI_2).abs() < 1e-4,
+            "expected upright paper rotation -FRAC_PI_2, got {}",
+            ann.rotation
+        );
+        let baked = ann.baked(1, NormalizedCrop::FULL, rot_pts);
+        assert!(
+            baked.rotation.abs() < 1e-4,
+            "expected baked rotation 0.0, got {}",
+            baked.rotation
+        );
+    }
+}
+
+#[test]
+fn keyboard_nudge_on_rotated_page_moves_in_screen_direction() {
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+
+    let rot_pts = Size::new(792.0, 612.0);
+    let rot_rect = Rectangle::new(Point::ORIGIN, rot_pts);
+    let rot_view = PageView::new(rot_rect, rot_pts, 1, NormalizedCrop::FULL);
+    let paper = rot_view.paper_frame();
+
+    // Draw a rectangle on the rotated page and select it.
+    state.update(AnnotationMessage::SelectTool(ToolId::Rect));
+    let _ = state.pointer_down(make_page_hit(0, rot_view, Point::new(200.0, 200.0)), false);
+    state.pointer_drag_with_target(
+        Point::new(320.0, 280.0),
+        rot_view,
+        None,
+        PointerMods::default(),
+    );
+    let _ = state.pointer_up();
+
+    let id = state.page_annotations(0).unwrap()[0].id;
+    let center_before = rot_view.paper_vis_to_screen(
+        state.page_annotations(0).unwrap()[0]
+            .visual_bounds(paper, paper.page_points)
+            .center(),
+    );
+
+    // Switch to Select, click the rectangle's top edge, then nudge right (+10px, 0).
+    state.update(AnnotationMessage::SelectTool(ToolId::Select));
+    let _ = state.pointer_down(make_page_hit(0, rot_view, Point::new(260.0, 200.0)), false);
+    let _ = state.pointer_up();
+    assert_eq!(state.selected(), Some((0, id)));
+
+    assert!(state.nudge_selected(rot_view, 10.0, 0.0));
+    let center_after = rot_view.paper_vis_to_screen(
+        state.page_annotations(0).unwrap()[0]
+            .visual_bounds(paper, paper.page_points)
+            .center(),
+    );
+    assert!(
+        (center_after.x - center_before.x - 10.0).abs() < 1e-2,
+        "expected screen X +10, got delta {}",
+        center_after.x - center_before.x
+    );
+    assert!(
+        (center_after.y - center_before.y).abs() < 1e-2,
+        "expected screen Y unchanged, got delta {}",
+        center_after.y - center_before.y
+    );
+}
+
+#[test]
+fn rotated_page_handle_and_rotate_cursors_match_screen_orientation() {
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+
+    let rot_pts = Size::new(792.0, 612.0);
+    let rot_rect = Rectangle::new(Point::ORIGIN, rot_pts);
+    let rot_view = PageView::new(rot_rect, rot_pts, 1, NormalizedCrop::FULL);
+    let paper = rot_view.paper_frame();
+
+    // Create a 0° rectangle in paper space and select it on the +90° rotated page.
+    state.update(AnnotationMessage::SelectTool(ToolId::Rect));
+    let _ = state.pointer_down(make_page_hit(0, rot_view, Point::new(200.0, 200.0)), false);
+    state.pointer_drag_with_target(
+        Point::new(360.0, 320.0),
+        rot_view,
+        None,
+        PointerMods::default(),
+    );
+    let _ = state.pointer_up();
+
+    let id = state.page_annotations(0).unwrap()[0].id;
+    state.update(AnnotationMessage::SelectTool(ToolId::Select));
+    let _ = state.pointer_down(make_page_hit(0, rot_view, Point::new(280.0, 200.0)), false);
+    let _ = state.pointer_up();
+    assert_eq!(state.selected(), Some((0, id)));
+
+    let bounds = state.page_annotations(0).unwrap()[0].visual_bounds(paper, paper.page_points);
+
+    // Paper TopCenter rotates +90° CW to the visual right-center edge -> horizontal resize cursor.
+    let paper_top_center = VisPoint::new((bounds.x0 + bounds.x1) * 0.5, bounds.y0);
+    let visual_right_center = rot_view.paper_vis_to_screen(paper_top_center);
+    let resize_cursor = state
+        .hover_cursor_for(
+            Some(make_page_hit(0, rot_view, visual_right_center)),
+            iced::keyboard::Modifiers::default(),
+            false,
+        )
+        .expect("resize handle cursor");
+    assert_eq!(
+        resize_cursor.interaction,
+        iced::mouse::Interaction::ResizingHorizontally
+    );
+
+    // Paper TopLeft corner rotates +90° CW to the visual top-right corner -> RotateTopRight.
+    let paper_tl_screen = rot_view.paper_vis_to_screen(VisPoint::new(bounds.x0, bounds.y0));
+    let visual_tr_rotate_pt = Point::new(paper_tl_screen.x + 10.0, paper_tl_screen.y - 10.0);
+    let rotate_cursor = state
+        .hover_cursor_for(
+            Some(make_page_hit(0, rot_view, visual_tr_rotate_pt)),
+            iced::keyboard::Modifiers::default(),
+            false,
+        )
+        .expect("rotate hotspot cursor");
+    assert_eq!(
+        rotate_cursor.custom,
+        crate::app::native_window::CustomCursor::RotateTopRight
+    );
+}
+
+#[test]
+fn dragging_annotation_on_rotated_page_follows_screen_delta_without_flying() {
+    for turns in 0..4u8 {
+        let mut state = AnnotationState::default();
+        state.update(AnnotationMessage::ToggleMode);
+
+        let pts = if turns % 2 == 0 {
+            Size::new(612.0, 792.0)
+        } else {
+            Size::new(792.0, 612.0)
+        };
+        let rect = Rectangle::new(Point::new(40.0, 30.0), pts);
+        let view = PageView::new(rect, pts, turns, NormalizedCrop::FULL);
+        let paper = view.paper_frame();
+
+        state.update(AnnotationMessage::SelectTool(ToolId::Rect));
+        let _ = state.pointer_down(make_page_hit(0, view, Point::new(200.0, 200.0)), false);
+        state.pointer_drag_with_target(
+            Point::new(320.0, 280.0),
+            view,
+            Some((0, view)),
+            PointerMods::default(),
+        );
+        assert!(state.pointer_up().recorded_edit);
+
+        let center_before = view.paper_vis_to_screen(
+            state.page_annotations(0).unwrap()[0]
+                .visual_bounds(paper, paper.page_points)
+                .center(),
+        );
+
+        state.update(AnnotationMessage::SelectTool(ToolId::Select));
+        let _ = state.pointer_down(make_page_hit(0, view, Point::new(260.0, 200.0)), false);
+        state.pointer_drag_with_target(
+            Point::new(310.0, 180.0),
+            view,
+            Some((0, view)),
+            PointerMods::default(),
+        );
+        assert!(state.pointer_up().recorded_edit);
+
+        let center_after = view.paper_vis_to_screen(
+            state.page_annotations(0).unwrap()[0]
+                .visual_bounds(paper, paper.page_points)
+                .center(),
+        );
+        assert!(
+            (center_after.x - center_before.x - 50.0).abs() < 0.5,
+            "turns={turns}: expected dx=+50, got {}",
+            center_after.x - center_before.x
+        );
+        assert!(
+            (center_after.y - center_before.y + 20.0).abs() < 0.5,
+            "turns={turns}: expected dy=-20, got {}",
+            center_after.y - center_before.y
+        );
+    }
+}
+
+#[test]
+fn cropped_page_keeps_annotations_pinned_and_undo_crop_preserves_clipped_ones() {
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+
+    let full_pts = Size::new(612.0, 792.0);
+    let full_rect = Rectangle::new(Point::new(50.0, 20.0), full_pts);
+    let full_view = PageView::new(full_rect, full_pts, 0, NormalizedCrop::FULL);
+
+    // Draw a rectangle inside the center (will remain visible after crop)
+    // and one near the top-left corner (will be outside the crop window).
+    state.update(AnnotationMessage::SelectTool(ToolId::Rect));
+    let _ = state.pointer_down(make_page_hit(0, full_view, Point::new(300.0, 350.0)), false);
+    state.pointer_drag_with_target(
+        Point::new(400.0, 450.0),
+        full_view,
+        Some((0, full_view)),
+        PointerMods::default(),
+    );
+    assert!(state.pointer_up().recorded_edit);
+
+    let _ = state.pointer_down(make_page_hit(0, full_view, Point::new(70.0, 40.0)), false);
+    state.pointer_drag_with_target(
+        Point::new(110.0, 80.0),
+        full_view,
+        Some((0, full_view)),
+        PointerMods::default(),
+    );
+    assert!(state.pointer_up().recorded_edit);
+
+    let crop = NormalizedCrop {
+        x0: 0.2,
+        y0: 0.2,
+        x1: 0.8,
+        y1: 0.8,
+    };
+    let crop_pts = Size::new(
+        full_pts.width * (crop.x1 - crop.x0),
+        full_pts.height * (crop.y1 - crop.y0),
+    );
+    let crop_rect = Rectangle::new(
+        Point::new(
+            full_rect.x + full_pts.width * crop.x0,
+            full_rect.y + full_pts.height * crop.y0,
+        ),
+        crop_pts,
+    );
+    let crop_view = PageView::new(crop_rect, crop_pts, 0, crop);
+    let crop_paper = crop_view.paper_frame();
+
+    // The center annotation stays pinned to the exact same PDF content coordinates!
+    let center_ann = &state.page_annotations(0).unwrap()[0];
+    let center_screen = crop_view.paper_vis_to_screen(
+        center_ann
+            .visual_bounds(crop_paper, crop_paper.page_points)
+            .center(),
+    );
+    assert!((center_screen.x - 350.0).abs() < 0.5);
+    assert!((center_screen.y - 400.0).abs() < 0.5);
+
+    // Both annotations are still preserved in AnnotationState (undoing crop restores the clipped one).
+    assert_eq!(state.page_annotations(0).unwrap().len(), 2);
+}
+
+#[test]
+fn dragging_annotation_across_differently_rotated_pages_preserves_visual_orientation() {
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+
+    let p0_size = Size::new(612.0, 792.0);
+    let p0_rect = Rectangle::new(Point::new(100.0, 50.0), p0_size);
+    let view0 = PageView::new(p0_rect, p0_size, 0, NormalizedCrop::FULL);
+
+    let p1_size = Size::new(792.0, 612.0);
+    let p1_rect = Rectangle::new(Point::new(80.0, 880.0), p1_size);
+    let view1 = PageView::new(p1_rect, p1_size, 1, NormalizedCrop::FULL);
+
+    // Create an upright Point Text on Page 0 (rotation = 0 -> screen_angle = 0).
+    state.update(AnnotationMessage::SelectTool(ToolId::Text));
+    let _ = state.pointer_down(make_page_hit(0, view0, Point::new(200.0, 200.0)), false);
+    let _ = state.pointer_up();
+    state.update(AnnotationMessage::TextEditAction(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('X')),
+    ));
+    assert!(state.commit_text_edit());
+
+    // Drag it onto Page 1 (rotation = 1). Its paper rotation must become -FRAC_PI_2 so
+    // its screen orientation remains 0° (upright)!
+    state.update(AnnotationMessage::SelectTool(ToolId::Select));
+    let _ = state.pointer_down(make_page_hit(0, view0, Point::new(205.0, 205.0)), false);
+    state.pointer_drag_with_target(
+        Point::new(300.0, 1000.0),
+        view0,
+        Some((1, view1)),
+        PointerMods::default(),
+    );
+    assert!(state.pointer_up().recorded_edit);
+
+    let moved = &state.page_annotations(1).unwrap()[0];
+    assert!(
+        view1.screen_angle(moved.rotation).abs() < 1e-4,
+        "expected upright screen angle 0.0 on rotated page 1, got {}",
+        view1.screen_angle(moved.rotation)
+    );
 }

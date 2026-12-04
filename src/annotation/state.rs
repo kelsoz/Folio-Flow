@@ -19,13 +19,14 @@ use crate::engine::Granularity;
 
 use super::bubble::{BubbleMetrics, body_tl_for_tip, layout_bubble_cached};
 use super::color::{ColorPaletteState, ColorTarget};
-use super::geometry::{NormPoint, PageTransform, VisPoint, VisRect};
+use super::geometry::{NormPoint, PageView, VisPoint, VisRect};
 use super::history::{AnnotationCommand, AnnotationHistory, CoalesceKind};
 use super::interaction::{ActiveDrag, ActiveTextEdit, TextEditTarget};
 use super::model::{Annotation, AnnotationId, AnnotationStyle, PageSourceId, Shape, TextKind};
 use super::pdf_sync::LoadedDocumentAnnotations;
 use super::rasterize::AnnotationExportSnapshot;
 use super::tool::{ToolDescriptor, ToolId};
+use crate::engine::NormalizedCrop;
 
 /// Self-contained messages routed from `app::Message::Annotation`.
 #[derive(Debug, Clone)]
@@ -195,12 +196,14 @@ impl AnnotationState {
         self.next_id = max_id.saturating_add(1);
     }
 
-    /// Produces a slot-indexed snapshot with user rotations baked in, ready for
-    /// engine-thread export, printing, or PDF saving.
+    /// Produces a slot-indexed snapshot with user rotations and crops baked in,
+    /// ready for engine-thread export, printing, or PDF saving.
     pub fn export_snapshot(
         &self,
         sources: &[u32],
         rotation_of: impl Fn(u32) -> u8,
+        crop_of: impl Fn(u32) -> NormalizedCrop,
+        page_points_of: impl Fn(u32) -> iced::Size,
     ) -> AnnotationExportSnapshot {
         let mut pages = HashMap::new();
         for (slot, &source) in sources.iter().enumerate() {
@@ -208,7 +211,12 @@ impl AnnotationState {
                 && !list.is_empty()
             {
                 let turns = rotation_of(source);
-                let baked: Vec<Annotation> = list.iter().map(|ann| ann.rotated(turns)).collect();
+                let crop = crop_of(source);
+                let page_points = page_points_of(slot as u32);
+                let baked: Vec<Annotation> = list
+                    .iter()
+                    .map(|ann| ann.baked(turns, crop, page_points))
+                    .collect();
                 pages.insert(slot as u32, baked);
             }
         }
@@ -219,9 +227,15 @@ impl AnnotationState {
     }
 
     /// Re-indexes annotations to match the newly saved `0..saved_sources.len()` page
-    /// order with baked rotations and resets dirty/undo history (mirroring `EditState::reset`).
-    pub fn remap_after_save(&mut self, saved_sources: &[u32], rotation_of: impl Fn(u32) -> u8) {
-        let snapshot = self.export_snapshot(saved_sources, rotation_of);
+    /// order with baked rotations and crops, and resets dirty/undo history (mirroring `EditState::reset`).
+    pub fn remap_after_save(
+        &mut self,
+        saved_sources: &[u32],
+        rotation_of: impl Fn(u32) -> u8,
+        crop_of: impl Fn(u32) -> NormalizedCrop,
+        page_points_of: impl Fn(u32) -> iced::Size,
+    ) {
+        let snapshot = self.export_snapshot(saved_sources, rotation_of, crop_of, page_points_of);
         let old_selected = self.selected;
         self.annotations = snapshot.pages;
         self.selected = old_selected.and_then(|(old_source, ann_id)| {
@@ -487,12 +501,12 @@ impl AnnotationState {
 
     /// Nudges the selected annotation by `(dx_px, dy_px)` and records or coalesces
     /// an undo step. Returns `true` only when a brand-new undo step was pushed.
-    pub fn nudge_selected(&mut self, tf: PageTransform, dx_px: f32, dy_px: f32) -> bool {
+    pub fn nudge_selected(&mut self, view: PageView, dx_px: f32, dy_px: f32) -> bool {
         let Some((source, id)) = self.selected else {
             return false;
         };
-        let dx = tf.px_to_vis(dx_px);
-        let dy = tf.px_to_vis(dy_px);
+        let paper = view.paper_frame();
+        let (dx, dy) = view.screen_delta_to_paper_vis(dx_px, dy_px);
         let Some(list) = self.annotations.get_mut(&source) else {
             return false;
         };
@@ -503,7 +517,7 @@ impl AnnotationState {
             return false;
         }
         let before = slot.clone();
-        let after = before.translated(tf, dx, dy);
+        let after = before.translated(paper, dx, dy);
         *slot = after.clone();
         self.history
             .push_coalesced(source, before, after, CoalesceKind::Nudge)
@@ -520,6 +534,8 @@ impl AnnotationState {
         editing_id: Option<AnnotationId>,
         content: String,
         style: AnnotationStyle,
+        page_rotation: u8,
+        initial_rotation: f32,
     ) {
         if !self.visible {
             self.visible = true;
@@ -539,24 +555,29 @@ impl AnnotationState {
             editing_id,
             content: editor,
             style,
+            page_rotation,
+            initial_rotation,
         });
     }
 
-    /// Inserts an image annotation centered at `center_vis` on `source`,
+    /// Inserts an image annotation centered at `center_screen` on `source`,
     /// preserving aspect ratio and clamping within the page bounds.
     /// Leaves the newly inserted annotation unselected (consistent with all tools).
     #[allow(clippy::too_many_arguments)]
     pub fn insert_image_annotation(
         &mut self,
         source: PageSourceId,
-        tf: PageTransform,
-        page_points: iced::Size,
-        center_vis: VisPoint,
+        view: PageView,
+        center_screen: iced::Point,
         width: u32,
         height: u32,
         png: super::image_store::ImageBytes,
     ) -> bool {
-        if width == 0 || height == 0 || page_points.width <= 0.0 || page_points.height <= 0.0 {
+        if width == 0
+            || height == 0
+            || view.page_points.width <= 0.0
+            || view.page_points.height <= 0.0
+        {
             return false;
         }
         if !self.visible {
@@ -564,6 +585,12 @@ impl AnnotationState {
         }
         self.history.break_coalesce();
         self.cancel_drag();
+
+        let paper = view.paper_frame();
+        let center_vis = view.screen_to_paper_vis(center_screen);
+        let tf = paper;
+        let page_points = paper.page_points;
+        let upright_rotation = view.upright_paper_angle();
 
         let aspect = tf.aspect().max(1e-4);
         // Natural size at 96 DPI -> 72 pt, capped to 48% of page width/height while preserving ratio.
@@ -604,7 +631,7 @@ impl AnnotationState {
                 png,
             },
             style: AnnotationStyle::default_shape(),
-            rotation: 0.0,
+            rotation: upright_rotation,
         };
         self.annotations
             .entry(source)
@@ -615,18 +642,20 @@ impl AnnotationState {
         true
     }
 
-    /// Inserts a pasted plain-text annotation centered at `center_vis` on `source`.
+    /// Inserts a pasted plain-text annotation centered at `center_screen` on `source`.
     /// Short snippets become `TextKind::Point`; long paragraphs become a wrapped `TextKind::Area`.
     pub fn insert_pasted_text_annotation(
         &mut self,
         source: PageSourceId,
-        tf: PageTransform,
-        page_points: iced::Size,
-        center_vis: VisPoint,
+        view: PageView,
+        center_screen: iced::Point,
         content: String,
     ) -> bool {
         let normalized = content.replace("\r\n", "\n");
-        if normalized.trim().is_empty() || page_points.width <= 0.0 || page_points.height <= 0.0 {
+        if normalized.trim().is_empty()
+            || view.page_points.width <= 0.0
+            || view.page_points.height <= 0.0
+        {
             return false;
         }
         if !self.visible {
@@ -635,9 +664,14 @@ impl AnnotationState {
         self.history.break_coalesce();
         self.cancel_drag();
 
+        let paper = view.paper_frame();
+        let center_vis = view.screen_to_paper_vis(center_screen);
+        let tf = paper;
+        let upright_rotation = view.upright_paper_angle();
+
         let style = self.style_for(ToolId::Text);
         let aspect = tf.aspect().max(1e-4);
-        let font_px = tf.stroke_px(style.font_size, page_points);
+        let font_px = tf.stroke_px(style.font_size);
         let is_long = normalized.lines().any(|line| line.chars().count() > 42);
 
         let shape = if is_long {
@@ -690,7 +724,7 @@ impl AnnotationState {
             id,
             shape,
             style,
-            rotation: 0.0,
+            rotation: upright_rotation,
         };
         self.annotations
             .entry(source)
@@ -718,18 +752,17 @@ impl AnnotationState {
             TextEditTarget::Bubble {
                 tail,
                 pinned_tip,
-                tf,
-                page_points,
+                paper,
             } => {
                 let anchor = if matches!(edit.kind, TextKind::Point)
                     && let Some(tip) = pinned_tip
                 {
-                    let font_px = tf.stroke_px(edit.style.font_size, page_points).max(1.0);
+                    let font_px = paper.stroke_px(edit.style.font_size).max(1.0);
                     let m = BubbleMetrics::for_font(font_px);
                     let layout = layout_bubble_cached(&content, font_px, None, 0.0);
                     let tl_screen =
-                        body_tl_for_tip(tf.norm_to_screen(tip), layout.body_size, tail, m);
-                    tf.vis_to_norm(tf.screen_to_vis(tl_screen))
+                        body_tl_for_tip(paper.norm_to_screen(tip), layout.body_size, tail, m);
+                    paper.screen_to_norm(tl_screen)
                 } else {
                     edit.anchor
                 };
@@ -794,7 +827,7 @@ impl AnnotationState {
                     id,
                     shape: build_shape(raw),
                     style: edit.style,
-                    rotation: 0.0,
+                    rotation: edit.initial_rotation,
                 };
                 self.annotations
                     .entry(edit.source)

@@ -546,15 +546,75 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 continue;
             }
             let mut ann_frame = canvas::Frame::new(renderer, bounds.size());
+            let view = crate::annotation::geometry::PageView::new(
+                picture,
+                Size::new(page_size.width, page_size.height),
+                edits.rotation_of(source),
+                edits
+                    .crop_of(source)
+                    .unwrap_or(crate::engine::NormalizedCrop::FULL),
+            );
             if crate::annotation::render::draw_thumbnail_annotations(
                 &mut ann_frame,
                 &app.tab.annotation,
                 source,
-                picture,
-                edits.rotation_of(source),
-                Size::new(page_size.width, page_size.height),
+                view,
             ) {
                 use iced::advanced::graphics::geometry::Renderer as _;
+                renderer.draw_geometry(ann_frame.into_geometry());
+            }
+        }
+
+        if let Some(animation) = app.edit_animation.as_ref() {
+            use iced::advanced::graphics::geometry::Renderer as _;
+            for page in &animation.pages {
+                if page.snapshot.thumbnail.is_none()
+                    || app
+                        .tab
+                        .annotation
+                        .page_annotations(page.source)
+                        .is_none_or(|list| list.is_empty())
+                {
+                    continue;
+                }
+                let mut old_max = geometry.thumbnail_rect(page.from_slot);
+                old_max.y -= app.tab.organizer.offset;
+                let (old_width, old_height) =
+                    fit_page(page.snapshot.size, old_max.width, old_max.height);
+                let old = Rectangle {
+                    x: old_max.x + (old_max.width - old_width) / 2.0,
+                    y: old_max.y + (old_max.height - old_height) / 2.0,
+                    width: old_width,
+                    height: old_height,
+                };
+                let target = match animation.kind {
+                    crate::app::EditKind::Delete => old,
+                    crate::app::EditKind::Rotate => {
+                        let Some(slot) = page.to_slot else {
+                            continue;
+                        };
+                        let Some(size) = doc.pages.get(slot as usize) else {
+                            continue;
+                        };
+                        let mut max = geometry.thumbnail_rect(slot);
+                        max.y -= app.tab.organizer.offset;
+                        let (width, height) = fit_page(*size, max.width, max.height);
+                        Rectangle {
+                            x: max.x + (max.width - width) / 2.0,
+                            y: max.y + (max.height - height) / 2.0,
+                            width,
+                            height,
+                        }
+                    }
+                };
+                let mut ann_frame = canvas::Frame::new(renderer, bounds.size());
+                animation.draw_thumbnail_annotations(
+                    &mut ann_frame,
+                    page,
+                    old,
+                    target,
+                    &app.tab.annotation,
+                );
                 renderer.draw_geometry(ann_frame.into_geometry());
             }
         }

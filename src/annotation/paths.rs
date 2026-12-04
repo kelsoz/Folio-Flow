@@ -11,7 +11,7 @@ use iced::{Point, Rectangle, Size};
 use resvg::tiny_skia::{Path as SkiaPath, PathBuilder as SkiaBuilder};
 
 use super::bubble::{BubbleMetrics, BubbleSide, BubbleTail, beak_geometry};
-use super::geometry::{NormPoint, PageTransform};
+use super::geometry::{NormPoint, PaperFrame};
 
 /// Magic Bezier constant `(4/3) * tan(pi/8)` for quarter-circle / ellipse arcs.
 pub const KAPPA: f32 = 0.552_284_8;
@@ -333,7 +333,7 @@ pub fn compute_arrow(
 pub fn highlight_quad_screen(
     a: NormPoint,
     b: NormPoint,
-    tf: PageTransform,
+    tf: PaperFrame,
     unit_px: f32,
 ) -> (Rectangle, f32) {
     let p0 = tf.norm_to_screen(a);

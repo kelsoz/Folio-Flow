@@ -13,11 +13,21 @@ impl App {
         if self.tab.annotation.commit_text_edit() {
             self.record_annotation_undo();
         }
-        self.tab
-            .annotation
-            .export_snapshot(self.tab.viewer_order.as_sources(), |source| {
-                self.tab.edits.current().rotation_of(source)
-            })
+        self.tab.annotation.export_snapshot(
+            self.tab.viewer_order.as_sources(),
+            |source| self.tab.edits.current().rotation_of(source),
+            |source| {
+                self.tab
+                    .edits
+                    .current()
+                    .crop_of(source)
+                    .unwrap_or(crate::engine::NormalizedCrop::FULL)
+            },
+            |slot| {
+                let sz = self.tab.viewer.size(slot);
+                Size::new(sz.width, sz.height)
+            },
+        )
     }
 
     pub(super) fn save_reading(&mut self) {
@@ -582,7 +592,21 @@ impl App {
             .iter()
             .copied()
             .filter_map(|slot| {
+                let source = self.tab.viewer_order.source_at(slot);
+                let old_rotation = self.tab.edits.current().rotation_of(source);
+                let old_crop = self
+                    .tab
+                    .edits
+                    .current()
+                    .crop_of(source)
+                    .unwrap_or(crate::engine::NormalizedCrop::FULL);
+                let sz = self.tab.viewer.size(slot);
+                let old_page_points = Size::new(sz.width, sz.height);
                 Some(PageEditAnimation {
+                    source,
+                    old_rotation,
+                    old_crop,
+                    old_page_points,
                     from_slot: slot,
                     to_slot: Some(slot),
                     turns: 0,
@@ -618,7 +642,19 @@ impl App {
         let pages: Vec<_> = changes
             .into_iter()
             .filter_map(|(from_slot, to_slot, turns)| {
+                let source = previous.current().order.source_at(from_slot);
+                let old_rotation = previous.current().rotation_of(source);
+                let old_crop = previous
+                    .current()
+                    .crop_of(source)
+                    .unwrap_or(crate::engine::NormalizedCrop::FULL);
+                let sz = self.tab.viewer.size(from_slot);
+                let old_page_points = Size::new(sz.width, sz.height);
                 Some(PageEditAnimation {
+                    source,
+                    old_rotation,
+                    old_crop,
+                    old_page_points,
                     from_slot,
                     to_slot,
                     turns,

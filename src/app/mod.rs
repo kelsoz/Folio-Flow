@@ -35,7 +35,7 @@ use iced::keyboard::{self, Key, key::Named};
 use iced::window;
 use iced::{Element, Point, Rectangle, Size, Subscription, Task};
 
-use crate::annotation::geometry::PageTransform;
+use crate::annotation::geometry::PageView;
 use crate::annotation::interaction::{PageHit, PointerMods};
 use crate::annotation::state::make_page_hit;
 use crate::annotation::{AnnotationMessage, AnnotationState, tool::ToolId};
@@ -583,17 +583,14 @@ impl App {
         window: Size,
     ) -> Option<(Point, Option<Size>, f32)> {
         let edit = self.tab.annotation.active_text_edit()?;
-        let slot = self.tab.viewer_order.slot_of(edit.source)?;
-        let (page_rect, page_size) = self.tab.viewer.page_geometry(slot)?;
-        let tf = PageTransform::new(page_rect, self.tab.edits.current().rotation_of(edit.source));
+        let view = self.annotation_page_view(edit.source)?;
         let insets = if self.immersive {
             iced::Padding::ZERO
         } else {
             self.reader_insets_at(window.width)
         };
-        let page_pts = Size::new(page_size.width, page_size.height);
         if let Some((body_rect, _, m)) =
-            crate::annotation::interaction::live_bubble_edit_rect(edit, tf, page_pts)
+            crate::annotation::interaction::live_bubble_edit_rect(edit, view)
         {
             return Some((
                 Point::new(
@@ -607,12 +604,15 @@ impl App {
                 m.font_px,
             ));
         }
-        let font_px = tf.stroke_px(edit.style.font_size, page_pts).max(6.0);
+        let paper = view.paper_frame();
+        let font_px = paper.stroke_px(edit.style.font_size).max(6.0);
         let (local_tl, area_size) = match edit.kind {
-            crate::annotation::model::TextKind::Point => (tf.norm_to_screen(edit.anchor), None),
+            crate::annotation::model::TextKind::Point => {
+                (view.paper_norm_to_screen(edit.anchor), None)
+            }
             crate::annotation::model::TextKind::Area { end } => {
-                let p0 = tf.norm_to_screen(edit.anchor);
-                let p1 = tf.norm_to_screen(end);
+                let p0 = view.paper_norm_to_screen(edit.anchor);
+                let p1 = view.paper_norm_to_screen(end);
                 let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
                 let sz = Size::new(
                     (p1.x - p0.x).abs().max(font_px),
@@ -630,11 +630,22 @@ impl App {
         ))
     }
 
-    fn annotation_page_transform(&self, source: u32) -> Option<PageTransform> {
+    pub(crate) fn annotation_page_view(&self, source: u32) -> Option<PageView> {
         let slot = self.tab.viewer_order.slot_of(source)?;
-        let (rect, _) = self.tab.viewer.page_geometry(slot)?;
+        let (rect, page_size) = self.tab.viewer.page_geometry(slot)?;
         let rotation = self.tab.edits.current().rotation_of(source);
-        Some(PageTransform::new(rect, rotation))
+        let crop = self
+            .tab
+            .edits
+            .current()
+            .crop_of(source)
+            .unwrap_or(crate::engine::NormalizedCrop::FULL);
+        Some(PageView::new(
+            rect,
+            Size::new(page_size.width, page_size.height),
+            rotation,
+            crop,
+        ))
     }
 
     fn text_highlight_pages(
@@ -649,7 +660,6 @@ impl App {
             crate::annotation::geometry::NormPoint,
         )>,
     )> {
-        use crate::annotation::geometry::VisPoint;
         self.tab
             .viewer
             .text_highlight_quads(start, end, granularity)
@@ -658,16 +668,32 @@ impl App {
                 let (page_rect, _) = self.tab.viewer.page_geometry(slot)?;
                 let source = self.tab.viewer_order.source_at(slot);
                 let rotation = self.tab.edits.current().rotation_of(source);
-                let tf = PageTransform::new(page_rect, rotation);
-                let aspect = tf.aspect();
+                let crop = self
+                    .tab
+                    .edits
+                    .current()
+                    .crop_of(source)
+                    .unwrap_or(crate::engine::NormalizedCrop::FULL);
+                let view = PageView::new(
+                    page_rect,
+                    Size::new(page_size.width, page_size.height),
+                    rotation,
+                    crop,
+                );
                 let w = page_size.width.max(1e-4);
                 let h = page_size.height.max(1e-4);
                 let quads = rects
                     .into_iter()
                     .map(|r| {
-                        let a = tf.vis_to_norm(VisPoint::new((r.x0 / w) * aspect, r.y0 / h));
-                        let b = tf.vis_to_norm(VisPoint::new((r.x1 / w) * aspect, r.y1 / h));
-                        (a, b)
+                        let p0 = Point::new(
+                            page_rect.x + (r.x0 / w) * page_rect.width,
+                            page_rect.y + (r.y0 / h) * page_rect.height,
+                        );
+                        let p1 = Point::new(
+                            page_rect.x + (r.x1 / w) * page_rect.width,
+                            page_rect.y + (r.y1 / h) * page_rect.height,
+                        );
+                        (view.screen_to_paper_norm(p0), view.screen_to_paper_norm(p1))
                     })
                     .collect();
                 Some((source, quads))
@@ -679,13 +705,19 @@ impl App {
         if let Some((slot, rect, page_size)) = self.tab.viewer.page_at_screen(at) {
             let source = self.tab.viewer_order.source_at(slot);
             let rotation = self.tab.edits.current().rotation_of(source);
-            return Some(make_page_hit(
-                source,
+            let crop = self
+                .tab
+                .edits
+                .current()
+                .crop_of(source)
+                .unwrap_or(crate::engine::NormalizedCrop::FULL);
+            let view = PageView::new(
                 rect,
-                rotation,
                 Size::new(page_size.width, page_size.height),
-                at,
-            ));
+                rotation,
+                crop,
+            );
+            return Some(make_page_hit(source, view, at));
         }
         // Allow grabbing handles and the Point/Area Type widget circle slightly outside paper bounds.
         if let Some((source, _)) = self.tab.annotation.selected()
@@ -712,13 +744,19 @@ impl App {
             };
             if expanded.contains(at) {
                 let rotation = self.tab.edits.current().rotation_of(source);
-                return Some(make_page_hit(
-                    source,
+                let crop = self
+                    .tab
+                    .edits
+                    .current()
+                    .crop_of(source)
+                    .unwrap_or(crate::engine::NormalizedCrop::FULL);
+                let view = PageView::new(
                     rect,
-                    rotation,
                     Size::new(page_size.width, page_size.height),
-                    at,
-                ));
+                    rotation,
+                    crop,
+                );
+                return Some(make_page_hit(source, view, at));
             }
         }
         None

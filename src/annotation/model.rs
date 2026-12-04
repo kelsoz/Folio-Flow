@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use super::bbox::ScaleTransform;
 use super::bubble::{BubbleTail, layout_bubble_cached};
 pub use super::color::{PRESET_COLORS, rgba_with_opacity};
-use super::geometry::{NormPoint, PageTransform, VisPoint, VisRect, rotate_norm};
+use super::geometry::{NormPoint, PageView, PaperFrame, VisPoint, VisRect};
 use super::tool::ToolId;
+use crate::engine::NormalizedCrop;
 
 const TEXT_LAYOUT_CACHE_CAP: usize = 256;
 
@@ -360,7 +361,7 @@ impl Annotation {
 
     /// Axis-aligned bounding box in visual page space that encloses this
     /// annotation after applying [`Self::rotation`] around its unrotated center.
-    pub fn rotated_visual_bounds(&self, tf: PageTransform, page_points: Size) -> VisRect {
+    pub fn rotated_visual_bounds(&self, tf: PaperFrame, page_points: Size) -> VisRect {
         let local = self.visual_bounds(tf, page_points);
         if self.rotation.abs() <= 1e-5 || !self.supports_rotation() {
             return local;
@@ -396,7 +397,8 @@ impl Annotation {
     }
 
     /// Bounding box in visual page space (`[0, aspect] x [0, 1]`).
-    pub fn visual_bounds(&self, tf: PageTransform, page_points: Size) -> VisRect {
+    pub fn visual_bounds(&self, tf: PaperFrame, page_points: Size) -> VisRect {
+        let _ = page_points;
         match &self.shape {
             Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Image { a, b, .. } => {
                 VisRect::from_points(tf.norm_to_vis(*a), tf.norm_to_vis(*b))
@@ -444,7 +446,7 @@ impl Annotation {
                 }
                 TextKind::Point => {
                     let tl = tf.norm_to_vis(*anchor);
-                    let font_px = tf.stroke_px(self.style.font_size, page_points);
+                    let font_px = tf.stroke_px(self.style.font_size);
                     let measured = measure_text_px(
                         content,
                         font_px,
@@ -466,7 +468,7 @@ impl Annotation {
                 content,
                 ..
             } => {
-                let font_px = tf.stroke_px(self.style.font_size, page_points).max(1.0);
+                let font_px = tf.stroke_px(self.style.font_size).max(1.0);
                 match *kind {
                     TextKind::Point => {
                         let tl = tf.norm_to_vis(*anchor);
@@ -497,34 +499,137 @@ impl Annotation {
     }
 
     /// Returns a translated copy shifted by `(dx, dy)` in visual page space.
-    pub fn translated(&self, tf: PageTransform, dx: f32, dy: f32) -> Self {
+    pub fn translated(&self, tf: PaperFrame, dx: f32, dy: f32) -> Self {
         self.map_norm_points(|norm| {
             let v = tf.norm_to_vis(norm);
             tf.vis_to_norm(VisPoint::new(v.x + dx, v.y + dy))
         })
     }
 
-    /// Re-projects this annotation from `src_tf` onto `dst_tf` after shifting
-    /// every vertex by `(screen_dx, screen_dy)` in viewport-local logical pixels.
-    /// Keeps exact visual size and pointer lock even across pages with different
-    /// dimensions or rotations.
-    pub fn moved_across_pages(
+    /// Re-projects this annotation from `src` onto `dst` after shifting by
+    /// `(screen_dx, screen_dy)` in viewport-local logical pixels.
+    /// Keeps exact visual size, pointer lock, and screen orientation even across
+    /// pages with different dimensions, crops, or rotations.
+    pub fn moved_across_views(
         &self,
-        src_tf: PageTransform,
-        dst_tf: PageTransform,
+        src: PageView,
+        dst: PageView,
         screen_dx: f32,
         screen_dy: f32,
     ) -> Self {
-        self.map_norm_points(|norm| {
-            let p = src_tf.norm_to_screen(norm);
-            let moved = iced::Point::new(p.x + screen_dx, p.y + screen_dy);
-            dst_tf.vis_to_norm(dst_tf.screen_to_vis(moved))
-        })
+        if !self.supports_rotation() {
+            return self.map_norm_points(|norm| {
+                let p = src.paper_norm_to_screen(norm);
+                let moved = iced::Point::new(p.x + screen_dx, p.y + screen_dy);
+                dst.screen_to_paper_norm(moved)
+            });
+        }
+
+        let src_paper = src.paper_frame();
+        let dst_paper = dst.paper_frame();
+        let local = self.visual_bounds(src_paper, src_paper.page_points);
+        let old_center_screen = src.paper_vis_to_screen(local.center());
+        let new_center_screen = iced::Point::new(
+            old_center_screen.x + screen_dx,
+            old_center_screen.y + screen_dy,
+        );
+        let new_center_dst = dst.screen_to_paper_vis(new_center_screen);
+
+        let w_px = local.width() * src_paper.px_per_unit();
+        let h_px = local.height() * src_paper.px_per_unit();
+        let w_dst = dst_paper.px_to_vis(w_px);
+        let h_dst = dst_paper.px_to_vis(h_px);
+
+        let a_new = dst_paper.vis_to_norm(VisPoint::new(
+            new_center_dst.x - w_dst * 0.5,
+            new_center_dst.y - h_dst * 0.5,
+        ));
+        let b_new = dst_paper.vis_to_norm(VisPoint::new(
+            new_center_dst.x + w_dst * 0.5,
+            new_center_dst.y + h_dst * 0.5,
+        ));
+        let delta_turns = ((src.rotation as i8) - (dst.rotation as i8)).rem_euclid(4);
+        let new_rotation = super::geometry::wrap_radians(
+            self.rotation + (delta_turns as f32) * std::f32::consts::FRAC_PI_2,
+        );
+
+        let shape = match &self.shape {
+            Shape::Rect { .. } => Shape::Rect { a: a_new, b: b_new },
+            Shape::Ellipse { .. } => Shape::Ellipse { a: a_new, b: b_new },
+            Shape::Image {
+                width, height, png, ..
+            } => Shape::Image {
+                a: a_new,
+                b: b_new,
+                width: *width,
+                height: *height,
+                png: png.clone(),
+            },
+            Shape::Text { kind, content, .. } => match *kind {
+                TextKind::Point => Shape::Text {
+                    anchor: a_new,
+                    kind: TextKind::Point,
+                    content: content.clone(),
+                },
+                TextKind::Area { .. } => Shape::Text {
+                    anchor: a_new,
+                    kind: TextKind::Area { end: b_new },
+                    content: content.clone(),
+                },
+            },
+            Shape::Bubble {
+                kind,
+                tail,
+                content,
+                ..
+            } => match *kind {
+                TextKind::Point => Shape::Bubble {
+                    anchor: a_new,
+                    kind: TextKind::Point,
+                    tail: *tail,
+                    content: content.clone(),
+                },
+                TextKind::Area { .. } => Shape::Bubble {
+                    anchor: a_new,
+                    kind: TextKind::Area { end: b_new },
+                    tail: *tail,
+                    content: content.clone(),
+                },
+            },
+            Shape::Freehand { points } => {
+                let local_c = local.center();
+                let src_unit = src_paper.px_per_unit();
+                let moved_points = points
+                    .iter()
+                    .map(|(p, pr)| {
+                        let v = src_paper.norm_to_vis(*p);
+                        let ox = (v.x - local_c.x) * src_unit;
+                        let oy = (v.y - local_c.y) * src_unit;
+                        let next = dst_paper.vis_to_norm(VisPoint::new(
+                            new_center_dst.x + dst_paper.px_to_vis(ox),
+                            new_center_dst.y + dst_paper.px_to_vis(oy),
+                        ));
+                        (next, *pr)
+                    })
+                    .collect();
+                Shape::Freehand {
+                    points: moved_points,
+                }
+            }
+            Shape::Line { .. } | Shape::Arrow { .. } | Shape::Highlight { .. } => unreachable!(),
+        };
+
+        Self {
+            id: self.id,
+            shape,
+            style: self.style,
+            rotation: new_rotation,
+        }
     }
 
     /// Ensures at least a grabbable portion of this annotation stays inside the
     /// visible page bounds `[0, aspect] x [0, 1]` so it can never be lost off-page.
-    pub fn clamped_visible_on_page(&self, tf: PageTransform, page_points: Size) -> Self {
+    pub fn clamped_visible_on_page(&self, tf: PaperFrame, page_points: Size) -> Self {
         let bounds = self.rotated_visual_bounds(tf, page_points);
         let aspect = tf.aspect();
         let min_x = tf
@@ -633,7 +738,7 @@ impl Annotation {
     /// Returns a scaled copy transformed by `scale` in visual page space.
     /// For [`TextKind::Area`], this resizes the text frame so wrapped text
     /// reflows live without distorting `style.font_size` (exact VectorCraft rule).
-    pub fn scaled(&self, tf: PageTransform, scale: ScaleTransform) -> Self {
+    pub fn scaled(&self, tf: PaperFrame, scale: ScaleTransform) -> Self {
         let map_pt = |norm: NormPoint| tf.vis_to_norm(scale.apply(tf.norm_to_vis(norm)));
         let shape = match &self.shape {
             Shape::Rect { a, b } => Shape::Rect {
@@ -737,7 +842,7 @@ impl Annotation {
     /// `font_size`) by `factor` (used by `ToolId::Scale`).
     pub fn scaled_with_properties(
         &self,
-        tf: PageTransform,
+        tf: PaperFrame,
         scale: ScaleTransform,
         orig_bounds: VisRect,
         factor: f32,
@@ -792,86 +897,62 @@ impl Annotation {
     }
 
     /// Returns a copy whose normalized coordinates are baked into a page rotated
-    /// clockwise by `turns` quarter-turns (`0..4`), used when saving or exporting.
-    pub fn rotated(&self, turns: u8) -> Self {
+    /// clockwise by `turns` quarter-turns (`0..4`) and cropped by `crop`, used
+    /// when saving or exporting.
+    pub fn baked(&self, turns: u8, crop: NormalizedCrop, baked_page_points: Size) -> Self {
         let turns = turns % 4;
-        if turns == 0 {
+        if turns == 0 && crop.is_full() {
             return self.clone();
         }
-        let rot = |p: NormPoint| {
-            let (rx, ry) = rotate_norm(p.x, p.y, turns);
-            NormPoint::new(rx, ry)
-        };
-        let shape =
-            match &self.shape {
+        let src_view = PageView::new(
+            iced::Rectangle::new(iced::Point::ORIGIN, baked_page_points),
+            baked_page_points,
+            turns,
+            crop,
+        );
+        let dst_paper = PaperFrame::identity(
+            iced::Rectangle::new(iced::Point::ORIGIN, baked_page_points),
+            baked_page_points,
+        );
+        let map_norm = |p: NormPoint| dst_paper.screen_to_norm(src_view.paper_norm_to_screen(p));
+
+        let has_self_rotation = self.rotation.abs() > 1e-5;
+        let use_rigid_box = matches!(self.shape, Shape::Text { .. } | Shape::Bubble { .. })
+            || (has_self_rotation
+                && matches!(
+                    self.shape,
+                    Shape::Rect { .. }
+                        | Shape::Ellipse { .. }
+                        | Shape::Image { .. }
+                        | Shape::Freehand { .. }
+                ));
+
+        if !use_rigid_box {
+            let shape = match &self.shape {
                 Shape::Rect { a, b } => Shape::Rect {
-                    a: rot(*a),
-                    b: rot(*b),
+                    a: map_norm(*a),
+                    b: map_norm(*b),
                 },
                 Shape::Ellipse { a, b } => Shape::Ellipse {
-                    a: rot(*a),
-                    b: rot(*b),
+                    a: map_norm(*a),
+                    b: map_norm(*b),
                 },
                 Shape::Line { start, end } => Shape::Line {
-                    start: rot(*start),
-                    end: rot(*end),
+                    start: map_norm(*start),
+                    end: map_norm(*end),
                 },
                 Shape::Arrow { start, end } => Shape::Arrow {
-                    start: rot(*start),
-                    end: rot(*end),
+                    start: map_norm(*start),
+                    end: map_norm(*end),
                 },
                 Shape::Highlight { quads } => Shape::Highlight {
-                    quads: quads.iter().map(|(a, b)| (rot(*a), rot(*b))).collect(),
+                    quads: quads
+                        .iter()
+                        .map(|(a, b)| (map_norm(*a), map_norm(*b)))
+                        .collect(),
                 },
                 Shape::Freehand { points } => Shape::Freehand {
-                    points: points.iter().map(|(p, pr)| (rot(*p), *pr)).collect(),
-                },
-                Shape::Text {
-                    anchor,
-                    kind,
-                    content,
-                } => match *kind {
-                    TextKind::Point => Shape::Text {
-                        anchor: rot(*anchor),
-                        kind: TextKind::Point,
-                        content: content.clone(),
-                    },
-                    TextKind::Area { end } => {
-                        let p0 = rot(*anchor);
-                        let p1 = rot(end);
-                        Shape::Text {
-                            anchor: NormPoint::new(p0.x.min(p1.x), p0.y.min(p1.y)),
-                            kind: TextKind::Area {
-                                end: NormPoint::new(p0.x.max(p1.x), p0.y.max(p1.y)),
-                            },
-                            content: content.clone(),
-                        }
-                    }
-                },
-                Shape::Bubble {
-                    anchor,
-                    kind,
-                    tail,
-                    content,
-                } => match *kind {
-                    TextKind::Point => Shape::Bubble {
-                        anchor: rot(*anchor),
-                        kind: TextKind::Point,
-                        tail: *tail,
-                        content: content.clone(),
-                    },
-                    TextKind::Area { end } => {
-                        let p0 = rot(*anchor);
-                        let p1 = rot(end);
-                        Shape::Bubble {
-                            anchor: NormPoint::new(p0.x.min(p1.x), p0.y.min(p1.y)),
-                            kind: TextKind::Area {
-                                end: NormPoint::new(p0.x.max(p1.x), p0.y.max(p1.y)),
-                            },
-                            tail: *tail,
-                            content: content.clone(),
-                        }
-                    }
+                    points: points.iter().map(|(p, pr)| (map_norm(*p), *pr)).collect(),
                 },
                 Shape::Image {
                     a,
@@ -883,19 +964,111 @@ impl Annotation {
                     let (rw, rh, rpng) = super::image_store::rotate_png_bytes(png, turns)
                         .unwrap_or((*width, *height, png.clone()));
                     Shape::Image {
-                        a: rot(*a),
-                        b: rot(*b),
+                        a: map_norm(*a),
+                        b: map_norm(*b),
                         width: rw,
                         height: rh,
                         png: rpng,
                     }
                 }
+                Shape::Text { .. } | Shape::Bubble { .. } => unreachable!(),
             };
+            return Self {
+                id: self.id,
+                shape,
+                style: self.style,
+                rotation: 0.0,
+            };
+        }
+
+        // Rigid box baking: preserve unrotated local (w_pt, h_pt) around transformed center
+        // and compose `self.rotation + turns * 90°`.
+        let src_paper = src_view.paper_frame();
+        let local = self.visual_bounds(src_paper, src_paper.page_points);
+        let w_pt = local.width() * src_paper.px_per_unit();
+        let h_pt = local.height() * src_paper.px_per_unit();
+        let new_center = src_view.paper_vis_to_screen(local.center());
+        let a_new = dst_paper.screen_to_norm(iced::Point::new(
+            new_center.x - w_pt * 0.5,
+            new_center.y - h_pt * 0.5,
+        ));
+        let b_new = dst_paper.screen_to_norm(iced::Point::new(
+            new_center.x + w_pt * 0.5,
+            new_center.y + h_pt * 0.5,
+        ));
+        let new_rotation = super::geometry::wrap_radians(
+            self.rotation + turns as f32 * std::f32::consts::FRAC_PI_2,
+        );
+
+        let shape = match &self.shape {
+            Shape::Rect { .. } => Shape::Rect { a: a_new, b: b_new },
+            Shape::Ellipse { .. } => Shape::Ellipse { a: a_new, b: b_new },
+            Shape::Image {
+                width, height, png, ..
+            } => Shape::Image {
+                a: a_new,
+                b: b_new,
+                width: *width,
+                height: *height,
+                png: png.clone(),
+            },
+            Shape::Text { kind, content, .. } => match *kind {
+                TextKind::Point => Shape::Text {
+                    anchor: a_new,
+                    kind: TextKind::Point,
+                    content: content.clone(),
+                },
+                TextKind::Area { .. } => Shape::Text {
+                    anchor: a_new,
+                    kind: TextKind::Area { end: b_new },
+                    content: content.clone(),
+                },
+            },
+            Shape::Bubble {
+                kind,
+                tail,
+                content,
+                ..
+            } => match *kind {
+                TextKind::Point => Shape::Bubble {
+                    anchor: a_new,
+                    kind: TextKind::Point,
+                    tail: *tail,
+                    content: content.clone(),
+                },
+                TextKind::Area { .. } => Shape::Bubble {
+                    anchor: a_new,
+                    kind: TextKind::Area { end: b_new },
+                    tail: *tail,
+                    content: content.clone(),
+                },
+            },
+            Shape::Freehand { points } => {
+                let local_c = local.center();
+                let src_unit = src_paper.px_per_unit();
+                let baked_points = points
+                    .iter()
+                    .map(|(p, pr)| {
+                        let v = src_paper.norm_to_vis(*p);
+                        let ox = (v.x - local_c.x) * src_unit;
+                        let oy = (v.y - local_c.y) * src_unit;
+                        let next = dst_paper
+                            .screen_to_norm(iced::Point::new(new_center.x + ox, new_center.y + oy));
+                        (next, *pr)
+                    })
+                    .collect();
+                Shape::Freehand {
+                    points: baked_points,
+                }
+            }
+            Shape::Line { .. } | Shape::Arrow { .. } | Shape::Highlight { .. } => unreachable!(),
+        };
+
         Self {
             id: self.id,
             shape,
             style: self.style,
-            rotation: self.rotation,
+            rotation: new_rotation,
         }
     }
 }
@@ -1011,42 +1184,255 @@ mod tests {
                 style: AnnotationStyle::default_bubble(),
                 rotation: 0.0,
             },
+            Annotation {
+                id: AnnotationId(9),
+                shape: Shape::Rect {
+                    a: NormPoint::new(0.20, 0.25),
+                    b: NormPoint::new(0.55, 0.50),
+                },
+                style: AnnotationStyle::default_shape(),
+                rotation: 0.5,
+            },
+            Annotation {
+                id: AnnotationId(10),
+                shape: Shape::Text {
+                    anchor: NormPoint::new(0.24, 0.30),
+                    kind: TextKind::Point,
+                    content: "自转文字".into(),
+                },
+                style: AnnotationStyle::default_text(),
+                rotation: 0.5,
+            },
+            Annotation {
+                id: AnnotationId(11),
+                shape: Shape::Bubble {
+                    anchor: NormPoint::new(0.28, 0.34),
+                    kind: TextKind::Point,
+                    tail: BubbleTail::default(),
+                    content: "自转气泡".into(),
+                },
+                style: AnnotationStyle::default_bubble(),
+                rotation: 0.5,
+            },
         ];
 
-        for turns in 0..4u8 {
-            let page_pts = if turns % 2 == 0 {
-                Size::new(612.0, 792.0)
-            } else {
-                Size::new(792.0, 612.0)
-            };
-            let rect = Rectangle::new(Point::new(40.0, 30.0), page_pts);
-            let live_tf = PageTransform::new(rect, turns);
-            let baked_tf = PageTransform::new(rect, 0);
-
-            for ann in &samples {
-                let b_live = ann.visual_bounds(live_tf, page_pts);
-                let b_baked = ann.rotated(turns).visual_bounds(baked_tf, page_pts);
-                assert!(
-                    (b_live.x0 - b_baked.x0).abs() < 1e-4,
-                    "turns={turns} ann={:?}",
-                    ann.id
-                );
-                assert!(
-                    (b_live.y0 - b_baked.y0).abs() < 1e-4,
-                    "turns={turns} ann={:?}",
-                    ann.id
-                );
-                assert!(
-                    (b_live.x1 - b_baked.x1).abs() < 1e-4,
-                    "turns={turns} ann={:?}",
-                    ann.id
-                );
-                assert!(
-                    (b_live.y1 - b_baked.y1).abs() < 1e-4,
-                    "turns={turns} ann={:?}",
-                    ann.id
-                );
+        let screen_aabb = |bounds: VisRect, tf: PaperFrame, angle: f32, pivot: Option<Point>| {
+            let corners = [
+                tf.vis_to_screen(VisPoint::new(bounds.x0, bounds.y0)),
+                tf.vis_to_screen(VisPoint::new(bounds.x1, bounds.y0)),
+                tf.vis_to_screen(VisPoint::new(bounds.x1, bounds.y1)),
+                tf.vis_to_screen(VisPoint::new(bounds.x0, bounds.y1)),
+            ];
+            let c = pivot.unwrap_or_else(|| tf.vis_to_screen(bounds.center()));
+            let (sin, cos) = angle.sin_cos();
+            let mut min_x = f32::INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            for p in corners {
+                let dx = p.x - c.x;
+                let dy = p.y - c.y;
+                let rx = c.x + dx * cos - dy * sin;
+                let ry = c.y + dx * sin + dy * cos;
+                min_x = min_x.min(rx);
+                min_y = min_y.min(ry);
+                max_x = max_x.max(rx);
+                max_y = max_y.max(ry);
             }
+            (min_x, min_y, max_x, max_y)
+        };
+
+        let crops = [
+            NormalizedCrop::FULL,
+            NormalizedCrop {
+                x0: 0.1,
+                y0: 0.15,
+                x1: 0.85,
+                y1: 0.9,
+            },
+        ];
+
+        for crop in crops {
+            for turns in 0..4u8 {
+                let uncropped_pts = if turns % 2 == 0 {
+                    Size::new(612.0, 792.0)
+                } else {
+                    Size::new(792.0, 612.0)
+                };
+                let page_pts = Size::new(
+                    uncropped_pts.width * (crop.x1 - crop.x0),
+                    uncropped_pts.height * (crop.y1 - crop.y0),
+                );
+                let rect = Rectangle::new(Point::new(40.0, 30.0), page_pts);
+                let live_view = PageView::new(rect, page_pts, turns, crop);
+                let paper = live_view.paper_frame();
+                let baked_tf = PaperFrame::identity(rect, page_pts);
+
+                for ann in &samples {
+                    let local_live = ann.visual_bounds(paper, paper.page_points);
+                    let local_center = paper.vis_to_screen(local_live.center());
+                    let corners = [
+                        paper.vis_to_screen(VisPoint::new(local_live.x0, local_live.y0)),
+                        paper.vis_to_screen(VisPoint::new(local_live.x1, local_live.y0)),
+                        paper.vis_to_screen(VisPoint::new(local_live.x1, local_live.y1)),
+                        paper.vis_to_screen(VisPoint::new(local_live.x0, local_live.y1)),
+                    ];
+                    let (s_ann, c_ann) = ann.rotation.sin_cos();
+                    let mut live_min_x = f32::INFINITY;
+                    let mut live_min_y = f32::INFINITY;
+                    let mut live_max_x = f32::NEG_INFINITY;
+                    let mut live_max_y = f32::NEG_INFINITY;
+                    for p in corners {
+                        let dx = p.x - local_center.x;
+                        let dy = p.y - local_center.y;
+                        let p_self = Point::new(
+                            local_center.x + dx * c_ann - dy * s_ann,
+                            local_center.y + dx * s_ann + dy * c_ann,
+                        );
+                        let p_screen = live_view.paper_screen_to_screen(p_self);
+                        live_min_x = live_min_x.min(p_screen.x);
+                        live_min_y = live_min_y.min(p_screen.y);
+                        live_max_x = live_max_x.max(p_screen.x);
+                        live_max_y = live_max_y.max(p_screen.y);
+                    }
+
+                    let baked = ann.baked(turns, crop, page_pts);
+                    let b_baked = baked.visual_bounds(baked_tf, page_pts);
+                    let (baked_min_x, baked_min_y, baked_max_x, baked_max_y) =
+                        screen_aabb(b_baked, baked_tf, baked.rotation, None);
+
+                    assert!(
+                        (live_min_x - baked_min_x).abs() < 1e-2
+                            && (live_min_y - baked_min_y).abs() < 1e-2
+                            && (live_max_x - baked_max_x).abs() < 1e-2
+                            && (live_max_y - baked_max_y).abs() < 1e-2,
+                        "crop={crop:?} turns={turns} ann={:?} live=({live_min_x},{live_min_y},{live_max_x},{live_max_y}) baked=({baked_min_x},{baked_min_y},{baked_max_x},{baked_max_y})",
+                        ann.id
+                    );
+
+                    if matches!(ann.shape, Shape::Text { .. } | Shape::Bubble { .. })
+                        || ann.rotation.abs() > 1e-5
+                    {
+                        let expected_rot = crate::annotation::geometry::wrap_radians(
+                            ann.rotation + turns as f32 * std::f32::consts::FRAC_PI_2,
+                        );
+                        assert!(
+                            (baked.rotation - expected_rot).abs() < 1e-4,
+                            "crop={crop:?} turns={turns} ann={:?} baked.rotation={} expected={expected_rot}",
+                            ann.id,
+                            baked.rotation
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn freehand_moved_across_views_and_baked_preserves_rotation_without_panic() {
+        use iced::{Point, Rectangle};
+
+        let points = vec![
+            (NormPoint::new(0.20, 0.25), 0.5),
+            (NormPoint::new(0.28, 0.34), 0.5),
+            (NormPoint::new(0.23, 0.42), 0.5),
+        ];
+        let ann = Annotation {
+            id: AnnotationId(42),
+            shape: Shape::Freehand {
+                points: points.clone(),
+            },
+            style: AnnotationStyle::default_freehand(),
+            rotation: 0.4,
+        };
+
+        // Same-page drag on a +90° page: the visual center follows the screen
+        // delta 1:1 and the hand-drawn self-rotation is kept.
+        let p1_pts = Size::new(792.0, 612.0);
+        let v1 = PageView::new(
+            Rectangle::new(Point::new(40.0, 30.0), p1_pts),
+            p1_pts,
+            1,
+            NormalizedCrop::FULL,
+        );
+        let paper1 = v1.paper_frame();
+        let center_before =
+            v1.paper_vis_to_screen(ann.visual_bounds(paper1, paper1.page_points).center());
+        let moved = ann.moved_across_views(v1, v1, 50.0, -20.0);
+        let center_after =
+            v1.paper_vis_to_screen(moved.visual_bounds(paper1, paper1.page_points).center());
+        assert!((center_after.x - center_before.x - 50.0).abs() < 0.5);
+        assert!((center_after.y - center_before.y + 20.0).abs() < 0.5);
+        assert!((moved.rotation - 0.4).abs() < 1e-4);
+
+        // Cross-page drag 0° -> +90°: visual orientation must not flip.
+        let p0_pts = Size::new(612.0, 792.0);
+        let v0 = PageView::new(
+            Rectangle::new(Point::new(40.0, 30.0), p0_pts),
+            p0_pts,
+            0,
+            NormalizedCrop::FULL,
+        );
+        let crossed = ann.moved_across_views(v0, v1, 120.0, 60.0);
+        assert!((v1.screen_angle(crossed.rotation) - v0.screen_angle(ann.rotation)).abs() < 1e-4);
+
+        // Baked + cropped + rotated page: every rigid-box corner must land
+        // exactly where the live page shows it, with the composed rotation.
+        let crop = NormalizedCrop {
+            x0: 0.1,
+            y0: 0.15,
+            x1: 0.85,
+            y1: 0.9,
+        };
+        let uncropped = Size::new(612.0, 792.0);
+        let baked_pts = Size::new(
+            uncropped.height * (crop.x1 - crop.x0),
+            uncropped.width * (crop.y1 - crop.y0),
+        );
+        let rect = Rectangle::new(Point::ORIGIN, baked_pts);
+        let live_view = PageView::new(rect, baked_pts, 1, crop);
+        let live_paper = live_view.paper_frame();
+        let live_local = ann.visual_bounds(live_paper, live_paper.page_points);
+
+        let baked = ann.baked(1, crop, baked_pts);
+        let baked_paper = PaperFrame::identity(rect, baked_pts);
+        let baked_local = baked.visual_bounds(baked_paper, baked_pts);
+        let expected_rot =
+            crate::annotation::geometry::wrap_radians(ann.rotation + std::f32::consts::FRAC_PI_2);
+        assert!((baked.rotation - expected_rot).abs() < 1e-4);
+
+        let corners = |r: VisRect| {
+            [
+                VisPoint::new(r.x0, r.y0),
+                VisPoint::new(r.x1, r.y0),
+                VisPoint::new(r.x1, r.y1),
+                VisPoint::new(r.x0, r.y1),
+            ]
+        };
+        let live_corners = corners(live_local);
+        let baked_corners = corners(baked_local);
+        for (live_corner, baked_corner) in live_corners.iter().zip(baked_corners.iter()) {
+            let rotated = crate::annotation::geometry::rotate_vis(
+                *live_corner,
+                live_local.center(),
+                ann.rotation,
+            );
+            let live_screen = live_view.paper_screen_to_screen(live_paper.vis_to_screen(rotated));
+
+            let rotated_baked = crate::annotation::geometry::rotate_vis(
+                *baked_corner,
+                baked_local.center(),
+                baked.rotation,
+            );
+            let baked_screen = baked_paper.vis_to_screen(rotated_baked);
+
+            assert!(
+                (live_screen.x - baked_screen.x).abs() < 0.05
+                    && (live_screen.y - baked_screen.y).abs() < 0.05,
+                "live=({:?}) baked=({:?})",
+                live_screen,
+                baked_screen
+            );
         }
     }
 }

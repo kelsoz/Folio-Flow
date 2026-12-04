@@ -8,6 +8,8 @@
 
 use iced::{Point, Rectangle, Size};
 
+use crate::engine::NormalizedCrop;
+
 /// Normalized point on an unrotated page (`[0, 1] x [0, 1]`).
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct NormPoint {
@@ -89,21 +91,50 @@ impl VisRect {
     }
 }
 
-/// Mapping between screen pixels, visual page space, and unrotated normalized page space.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PageTransform {
-    /// Page rectangle in viewport-local logical pixels.
-    pub rect: Rectangle,
-    /// Clockwise quarter-turns applied to this page (`0..4`).
-    pub rotation: u8,
+/// Normalizes an angle in radians into `(-PI, PI]`.
+pub fn wrap_radians(angle: f32) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let mut a = (angle + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI;
+    if a <= -std::f32::consts::PI {
+        a += tau;
+    }
+    if a.abs() < 1e-6 { 0.0 } else { a }
 }
 
-impl PageTransform {
-    pub fn new(rect: Rectangle, rotation: u8) -> Self {
-        Self {
-            rect,
-            rotation: rotation % 4,
-        }
+/// Exact clockwise rotation by `turns * 90°` around `center` in Y-down screen coordinates.
+pub fn rotate_point_cw_quarters(pt: Point, center: Point, turns: u8) -> Point {
+    let dx = pt.x - center.x;
+    let dy = pt.y - center.y;
+    match turns % 4 {
+        0 => pt,
+        1 => Point::new(center.x - dy, center.y + dx),
+        2 => Point::new(center.x - dx, center.y - dy),
+        _ => Point::new(center.x + dy, center.y - dx),
+    }
+}
+
+/// Inverse of `rotate_point_cw_quarters`.
+pub fn rotate_point_ccw_quarters(pt: Point, center: Point, turns: u8) -> Point {
+    rotate_point_cw_quarters(pt, center, (4 - (turns % 4)) % 4)
+}
+
+/// Unrotated, uncropped full-paper coordinate frame (`rotation == 0`, `crop == FULL`).
+///
+/// Only produced via [`PageView::paper_frame`] (or [`PaperFrame::identity`] for
+/// unrotated, uncropped rasterization / unit tests). Internal annotation geometry,
+/// hit testing, and drawing accept ONLY `PaperFrame`, never `PageView`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaperFrame {
+    /// Full unrotated, uncropped paper rectangle in canvas logical pixels.
+    pub rect: Rectangle,
+    /// Full unrotated, uncropped paper dimensions in PDF points.
+    pub page_points: Size,
+}
+
+impl PaperFrame {
+    /// Constructs an identity paper frame for unrotated, uncropped pages (rasterization / tests).
+    pub fn identity(rect: Rectangle, page_points: Size) -> Self {
+        Self { rect, page_points }
     }
 
     /// Visual aspect ratio (`width / height`).
@@ -115,68 +146,202 @@ impl PageTransform {
         }
     }
 
-    /// Logical pixels per 1.0 unit of visual space (equals page height in logical px).
+    /// Logical pixels per 1.0 unit of visual space (equals full paper height in logical px).
     pub fn px_per_unit(self) -> f32 {
         self.rect.height.max(1.0)
     }
 
-    /// Converts a viewport-local logical pixel point to visual page space.
-    pub fn screen_to_vis(self, screen: Point) -> VisPoint {
-        let h = self.px_per_unit();
-        VisPoint::new((screen.x - self.rect.x) / h, (screen.y - self.rect.y) / h)
+    /// Converts a paper-space pixel tolerance to visual-space units.
+    pub fn px_to_vis(self, px: f32) -> f32 {
+        px / self.px_per_unit()
     }
 
-    /// Converts visual page space to viewport-local logical pixels.
+    /// Converts a paper-space logical pixel point to visual paper space.
+    pub fn screen_to_vis(self, pt: Point) -> VisPoint {
+        let h = self.px_per_unit();
+        VisPoint::new((pt.x - self.rect.x) / h, (pt.y - self.rect.y) / h)
+    }
+
+    /// Converts a paper-space logical pixel point to unrotated normalized paper space.
+    pub fn screen_to_norm(self, pt: Point) -> NormPoint {
+        self.vis_to_norm(self.screen_to_vis(pt))
+    }
+
+    /// Converts visual paper space to paper-space logical pixels.
     pub fn vis_to_screen(self, vis: VisPoint) -> Point {
         let h = self.px_per_unit();
         Point::new(self.rect.x + vis.x * h, self.rect.y + vis.y * h)
     }
 
-    /// Converts a screen-space tolerance (in logical px) to visual-space units.
-    pub fn px_to_vis(self, px: f32) -> f32 {
-        px / self.px_per_unit()
-    }
-
-    /// Converts an unrotated normalized point to visual page space.
+    /// Converts an unrotated normalized point to visual paper space.
     pub fn norm_to_vis(self, norm: NormPoint) -> VisPoint {
-        let (rx, ry) = rotate_norm(norm.x, norm.y, self.rotation);
-        VisPoint::new(rx * self.aspect(), ry)
+        VisPoint::new(norm.x * self.aspect(), norm.y)
     }
 
-    /// Converts visual page space back to unrotated normalized page space.
+    /// Converts visual paper space back to unrotated normalized paper space.
     pub fn vis_to_norm(self, vis: VisPoint) -> NormPoint {
         let aspect = self.aspect().max(1e-4);
-        let (nx, ny) = unrotate_norm(vis.x / aspect, vis.y, self.rotation);
-        NormPoint::new(nx, ny)
+        NormPoint::new(vis.x / aspect, vis.y)
     }
 
-    /// Converts unrotated normalized coordinates directly to viewport-local pixels.
+    /// Converts unrotated normalized coordinates directly to paper-space logical pixels.
     pub fn norm_to_screen(self, norm: NormPoint) -> Point {
         self.vis_to_screen(self.norm_to_vis(norm))
     }
 
-    /// Converts a logical stroke width (defined at 100% zoom on a 792pt page) to
-    /// screen pixels scaled proportionally with the rendered page size.
-    pub fn stroke_px(self, logical_width: f32, page_points: Size) -> f32 {
-        let base_height = page_points.height.max(1.0);
+    /// Converts a logical stroke width (defined at 100% zoom) to logical pixels
+    /// scaled proportionally with the full uncropped paper height.
+    pub fn stroke_px(self, logical_width: f32) -> f32 {
+        let base_height = self.page_points.height.max(1.0);
         let zoom_scale = self.rect.height / (base_height * (96.0 / 72.0));
         (logical_width * zoom_scale).max(0.75)
     }
 }
 
-/// Rotates normalized `(x, y)` clockwise by `turns * 90°`.
-pub fn rotate_norm(x: f32, y: f32, turns: u8) -> (f32, f32) {
-    match turns % 4 {
-        0 => (x, y),
-        1 => (1.0 - y, x),
-        2 => (1.0 - x, 1.0 - y),
-        _ => (y, 1.0 - x),
-    }
+/// Viewport-space geometry of a rendered PDF page (after zoom, rotation, and crop).
+///
+/// External callers (`App`, `Viewer`, `Sidebar`, `Organizer`, `EditAnimation`)
+/// construct ONLY `PageView`. All screen <-> paper coordinate conversions,
+/// canvas rotation transforms, cursor angle offsets, and upright angles are
+/// centralized on this struct.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageView {
+    /// Visible (rotated + cropped) page rectangle in viewport-local logical px.
+    pub rect: Rectangle,
+    /// Visible (rotated + cropped) page dimensions in PDF points.
+    pub page_points: Size,
+    /// Clockwise quarter-turns (`0..4`).
+    pub rotation: u8,
+    /// Active crop rectangle in unrotated baseline source-page space.
+    pub crop: NormalizedCrop,
 }
 
-/// Inverse of [`rotate_norm`].
-pub fn unrotate_norm(x: f32, y: f32, turns: u8) -> (f32, f32) {
-    rotate_norm(x, y, (4 - (turns % 4)) % 4)
+impl PageView {
+    pub fn new(rect: Rectangle, page_points: Size, rotation: u8, crop: NormalizedCrop) -> Self {
+        Self {
+            rect,
+            page_points,
+            rotation: rotation % 4,
+            crop: if crop.is_valid() {
+                crop
+            } else {
+                NormalizedCrop::FULL
+            },
+        }
+    }
+
+    pub fn center(self) -> Point {
+        Point::new(self.rect.center_x(), self.rect.center_y())
+    }
+
+    pub fn angle(self) -> f32 {
+        (self.rotation % 4) as f32 * std::f32::consts::FRAC_PI_2
+    }
+
+    /// Unwinds both rotation and crop to recover the full unrotated, uncropped [`PaperFrame`].
+    pub fn paper_frame(self) -> PaperFrame {
+        let center = self.center();
+        let (crop_w_px, crop_h_px, crop_pts_w, crop_pts_h) = if self.rotation % 2 == 1 {
+            (
+                self.rect.height,
+                self.rect.width,
+                self.page_points.height,
+                self.page_points.width,
+            )
+        } else {
+            (
+                self.rect.width,
+                self.rect.height,
+                self.page_points.width,
+                self.page_points.height,
+            )
+        };
+        let crop_rect_x = center.x - crop_w_px * 0.5;
+        let crop_rect_y = center.y - crop_h_px * 0.5;
+
+        let cw = (self.crop.x1 - self.crop.x0).max(NormalizedCrop::MIN_SPAN);
+        let ch = (self.crop.y1 - self.crop.y0).max(NormalizedCrop::MIN_SPAN);
+        let full_w_px = crop_w_px / cw;
+        let full_h_px = crop_h_px / ch;
+        let full_x = crop_rect_x - self.crop.x0 * full_w_px;
+        let full_y = crop_rect_y - self.crop.y0 * full_h_px;
+        let full_pts = Size::new(crop_pts_w / cw, crop_pts_h / ch);
+
+        PaperFrame {
+            rect: Rectangle::new(Point::new(full_x, full_y), Size::new(full_w_px, full_h_px)),
+            page_points: full_pts,
+        }
+    }
+
+    pub fn screen_to_paper_screen(self, pt: Point) -> Point {
+        rotate_point_ccw_quarters(pt, self.center(), self.rotation)
+    }
+
+    pub fn paper_screen_to_screen(self, pt: Point) -> Point {
+        rotate_point_cw_quarters(pt, self.center(), self.rotation)
+    }
+
+    pub fn screen_to_paper_vis(self, pt: Point) -> VisPoint {
+        self.paper_frame()
+            .screen_to_vis(self.screen_to_paper_screen(pt))
+    }
+
+    pub fn paper_vis_to_screen(self, vis: VisPoint) -> Point {
+        self.paper_screen_to_screen(self.paper_frame().vis_to_screen(vis))
+    }
+
+    pub fn screen_to_paper_norm(self, pt: Point) -> NormPoint {
+        self.paper_frame().vis_to_norm(self.screen_to_paper_vis(pt))
+    }
+
+    pub fn paper_norm_to_screen(self, norm: NormPoint) -> Point {
+        self.paper_vis_to_screen(self.paper_frame().norm_to_vis(norm))
+    }
+
+    /// Converts a screen-space pixel delta into a paper-space visual delta.
+    pub fn screen_delta_to_paper_vis(self, dx_px: f32, dy_px: f32) -> (f32, f32) {
+        let paper = self.paper_frame();
+        let (pdx, pdy) = match self.rotation % 4 {
+            0 => (dx_px, dy_px),
+            1 => (dy_px, -dx_px),
+            2 => (-dx_px, -dy_px),
+            _ => (-dy_px, dx_px),
+        };
+        let unit = paper.px_per_unit();
+        (pdx / unit, pdy / unit)
+    }
+
+    /// Maps an annotation's paper-space angle to its visual screen-space angle.
+    pub fn screen_angle(self, paper_angle: f32) -> f32 {
+        paper_angle + self.angle()
+    }
+
+    /// Paper-space rotation angle that appears upright (`0°`) on this rotated page.
+    pub fn upright_paper_angle(self) -> f32 {
+        wrap_radians(-self.angle())
+    }
+
+    /// Applies the page's rigid canvas rotation around `self.center()` and invokes
+    /// `draw` with the corresponding [`PaperFrame`]. Never calls `frame.with_clip`.
+    pub fn with_canvas_transform<R>(
+        self,
+        frame: &mut iced::widget::canvas::Frame,
+        draw: impl FnOnce(&mut iced::widget::canvas::Frame, PaperFrame) -> R,
+    ) -> R {
+        let paper = self.paper_frame();
+        let angle = self.angle();
+        let center = self.center();
+        let mut out = None;
+        frame.with_save(|frame| {
+            if angle != 0.0 {
+                frame.translate(iced::Vector::new(center.x, center.y));
+                frame.rotate(angle);
+                frame.translate(iced::Vector::new(-center.x, -center.y));
+            }
+            out = Some(draw(frame, paper));
+        });
+        out.unwrap()
+    }
 }
 
 /// Rotates `point` clockwise around `center` by `radians` in visual space (y-down).
@@ -281,11 +446,86 @@ mod tests {
         let rect = Rectangle::new(Point::new(100.0, 50.0), Size::new(600.0, 800.0));
         let norm = NormPoint::new(0.25, 0.7);
         for turns in 0..4 {
-            let tf = PageTransform::new(rect, turns);
-            let vis = tf.norm_to_vis(norm);
-            let back = tf.vis_to_norm(vis);
+            let view = PageView::new(rect, rect.size(), turns, NormalizedCrop::FULL);
+            let screen = view.paper_norm_to_screen(norm);
+            let back = view.screen_to_paper_norm(screen);
             assert!((back.x - norm.x).abs() < 1e-5, "turns={turns}");
             assert!((back.y - norm.y).abs() < 1e-5, "turns={turns}");
+        }
+    }
+
+    #[test]
+    fn page_view_paper_frame_roundtrip_with_crop_and_rotation() {
+        let full_pts = Size::new(600.0, 800.0);
+        let zoom = 1.25;
+        let crop = NormalizedCrop::new(0.1, 0.2, 0.7, 0.8);
+        let cw = crop.x1 - crop.x0;
+        let ch = crop.y1 - crop.y0;
+        let uncropped_view = PageView::new(
+            Rectangle::new(
+                Point::new(20.0, 30.0),
+                Size::new(full_pts.width * zoom, full_pts.height * zoom),
+            ),
+            full_pts,
+            0,
+            NormalizedCrop::FULL,
+        );
+        let base_stroke = uncropped_view.paper_frame().stroke_px(4.0);
+
+        for turns in 0..4u8 {
+            let (vis_pts_w, vis_pts_h) = if turns % 2 == 1 {
+                (full_pts.height * ch, full_pts.width * cw)
+            } else {
+                (full_pts.width * cw, full_pts.height * ch)
+            };
+            let rect = Rectangle::new(
+                Point::new(40.0, 60.0),
+                Size::new(vis_pts_w * zoom, vis_pts_h * zoom),
+            );
+            let view = PageView::new(rect, Size::new(vis_pts_w, vis_pts_h), turns, crop);
+
+            // Round-trip arbitrary point.
+            let sample = NormPoint::new(0.35, 0.62);
+            let screen = view.paper_norm_to_screen(sample);
+            let back = view.screen_to_paper_norm(screen);
+            assert!((back.x - sample.x).abs() < 1e-4, "turns={turns}");
+            assert!((back.y - sample.y).abs() < 1e-4, "turns={turns}");
+
+            // Crop corners must map onto the 4 corners of `view.rect`.
+            let corners = [
+                NormPoint::new(crop.x0, crop.y0),
+                NormPoint::new(crop.x1, crop.y0),
+                NormPoint::new(crop.x1, crop.y1),
+                NormPoint::new(crop.x0, crop.y1),
+            ];
+            let mut min_x = f32::INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            for c in corners {
+                let p = view.paper_norm_to_screen(c);
+                min_x = min_x.min(p.x);
+                min_y = min_y.min(p.y);
+                max_x = max_x.max(p.x);
+                max_y = max_y.max(p.y);
+            }
+            assert!((min_x - rect.x).abs() < 1e-3, "turns={turns}");
+            assert!((min_y - rect.y).abs() < 1e-3, "turns={turns}");
+            assert!(
+                (max_x - (rect.x + rect.width)).abs() < 1e-3,
+                "turns={turns}"
+            );
+            assert!(
+                (max_y - (rect.y + rect.height)).abs() < 1e-3,
+                "turns={turns}"
+            );
+
+            // Stroke width must remain invariant across crop and rotation.
+            let stroke = view.paper_frame().stroke_px(4.0);
+            assert!(
+                (stroke - base_stroke).abs() < 1e-3,
+                "turns={turns} stroke={stroke} base={base_stroke}"
+            );
         }
     }
 

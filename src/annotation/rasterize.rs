@@ -22,7 +22,7 @@ use resvg::tiny_skia::{
 };
 
 use super::bubble::{BubbleMetrics, BubblePalette, BubbleTail, LaidOutItem, layout_bubble_cached};
-use super::geometry::{PageTransform, VisPoint};
+use super::geometry::{PaperFrame, VisPoint};
 use super::model::{Annotation, Shape, TextKind, layout_text_paragraphs, rgba_with_opacity};
 use super::paths;
 
@@ -76,9 +76,9 @@ pub fn composite_annotations_onto_rgb(
     let Some(mut pixmap) = Pixmap::new(w, h) else {
         return;
     };
-    let tf = PageTransform::new(
+    let tf = PaperFrame::identity(
         Rectangle::new(Point::ORIGIN, Size::new(w as f32, h as f32)),
-        0,
+        page_points,
     );
     draw_annotations_onto_pixmap(&mut pixmap, annotations, tf, page_points, 0.0, 0.0);
 
@@ -116,7 +116,7 @@ pub fn render_annotations_tight_pixmap(
     }
 
     // Compute tight union bounding box in top-left PDF points (1x = 72 DPI).
-    let pt_tf = PageTransform::new(Rectangle::new(Point::ORIGIN, page_points), 0);
+    let pt_tf = PaperFrame::identity(Rectangle::new(Point::ORIGIN, page_points), page_points);
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
@@ -163,7 +163,7 @@ pub fn render_annotations_tight_pixmap(
     let mut pixmap = Pixmap::new(px_w, px_h)?;
 
     let full_page_px = Size::new(page_points.width * scale, page_points.height * scale);
-    let tf = PageTransform::new(Rectangle::new(Point::ORIGIN, full_page_px), 0);
+    let tf = PaperFrame::identity(Rectangle::new(Point::ORIGIN, full_page_px), page_points);
     draw_annotations_onto_pixmap(
         &mut pixmap,
         annotations,
@@ -182,7 +182,7 @@ pub fn render_annotations_tight_pixmap(
 fn draw_annotations_onto_pixmap(
     pixmap: &mut Pixmap,
     annotations: &[Annotation],
-    tf: PageTransform,
+    tf: PaperFrame,
     page_points: Size,
     origin_x: f32,
     origin_y: f32,
@@ -217,7 +217,7 @@ fn draw_single_annotation(
     pixmap: &mut Pixmap,
     swash_cache: &mut cosmic_text::SwashCache,
     ann: &Annotation,
-    tf: PageTransform,
+    tf: PaperFrame,
     page_points: Size,
     ox: f32,
     oy: f32,
@@ -234,9 +234,7 @@ fn draw_single_annotation(
         let tl = tf.vis_to_screen(VisPoint::new(local.x0, local.y0));
         let br = tf.vis_to_screen(VisPoint::new(local.x1, local.y1));
         let pad = match &ann.shape {
-            Shape::Bubble { .. } => {
-                tf.stroke_px(ann.style.font_size.max(8.0), page_points) * 1.6 + 12.0
-            }
+            Shape::Bubble { .. } => tf.stroke_px(ann.style.font_size.max(8.0)) * 1.6 + 12.0,
             _ => 10.0,
         };
         let tmp_x = (tl.x - pad).floor();
@@ -279,8 +277,8 @@ fn draw_single_annotation(
     let style = ann.style;
     let stroke_color = rgba_with_opacity(style.color, style.opacity);
     let fill_color = rgba_with_opacity(style.fill_color, style.opacity);
-    let stroke_px = tf.stroke_px(style.stroke_width, page_points);
-    let unit_px = tf.stroke_px(1.0, page_points);
+    let stroke_px = tf.stroke_px(style.stroke_width);
+    let unit_px = tf.stroke_px(1.0);
     let xform = if let Some(center) = rot_center {
         Transform::from_translate(-ox, -oy).post_rotate_at(
             ann.rotation.to_degrees(),
@@ -300,7 +298,7 @@ fn draw_single_annotation(
             let dst_h = (p1.y - p0.y).abs();
             if dst_w >= 0.5
                 && dst_h >= 0.5
-                && let Some(cached) = super::image_store::cached_image(png, tf.rotation)
+                && let Some(cached) = super::image_store::cached_image(png, 0)
                 && let Some(mut src_pm) = Pixmap::new(cached.width, cached.height)
             {
                 // Convert straight RGBA8 -> premultiplied RGBA8 expected by tiny-skia.
@@ -349,7 +347,7 @@ fn draw_single_annotation(
             let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
             let size = Size::new((p1.x - p0.x).abs(), (p1.y - p0.y).abs());
             let radius = if style.corner_radius > 0.05 {
-                tf.stroke_px(style.corner_radius, page_points)
+                tf.stroke_px(style.corner_radius)
             } else {
                 0.0
             };
@@ -506,7 +504,7 @@ fn draw_single_annotation(
             if content.is_empty() {
                 return;
             }
-            let font_px = tf.stroke_px(style.font_size, page_points).max(1.0);
+            let font_px = tf.stroke_px(style.font_size).max(1.0);
             let line_h = style.line_height.max(1.0);
             let font = crate::ui::font();
             match *kind {
@@ -579,7 +577,7 @@ fn draw_single_annotation(
             content,
             ..
         } => {
-            let font_px = tf.stroke_px(style.font_size, page_points).max(1.0);
+            let font_px = tf.stroke_px(style.font_size).max(1.0);
             let bounds = ann.visual_bounds(tf, page_points);
             let tl = tf.vis_to_screen(VisPoint::new(bounds.x0, bounds.y0));
             let br = tf.vis_to_screen(VisPoint::new(bounds.x1, bounds.y1));

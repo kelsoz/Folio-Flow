@@ -465,13 +465,17 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 .map(|(page, rect, page_size)| {
                     let source = overlay.order.source_at(page);
                     let rotation = overlay.edits.rotation_of(source);
-                    crate::annotation::state::make_page_hit(
-                        source,
+                    let crop = overlay
+                        .edits
+                        .crop_of(source)
+                        .unwrap_or(crate::engine::NormalizedCrop::FULL);
+                    let view = crate::annotation::geometry::PageView::new(
                         rect,
-                        rotation,
                         Size::new(page_size.width, page_size.height),
-                        position,
-                    )
+                        rotation,
+                        crop,
+                    );
+                    crate::annotation::state::make_page_hit(source, view, position)
                 });
             let over_text = self.viewer.is_over_text(position);
             if let Some(resolved) = overlay
@@ -779,7 +783,62 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 let viewport_local = Rectangle::with_size(bounds.size());
 
                 renderer.with_translation(origin, |renderer| {
+                    if let Some(animation) = self.animation {
+                        for page in &animation.pages {
+                            if !page.has_image()
+                                || !crate::annotation::render::page_has_content(
+                                    overlay.state,
+                                    page.source,
+                                )
+                            {
+                                continue;
+                            }
+                            let target = match animation.kind {
+                                EditKind::Rotate => {
+                                    let Some(slot) =
+                                        page.to_slot.filter(|slot| pages.contains(slot))
+                                    else {
+                                        continue;
+                                    };
+                                    viewer.page_rect(slot)
+                                }
+                                EditKind::Delete => page.snapshot.rect,
+                            };
+                            let transform = animation.transform(page, target);
+                            let old = page.snapshot.rect;
+                            let mut frame = canvas::Frame::new(renderer, bounds.size());
+                            frame.with_save(|frame| {
+                                frame
+                                    .translate(Vector::new(transform.center.x, transform.center.y));
+                                frame.rotate(iced::Radians(transform.angle));
+                                frame.scale(transform.scale);
+                                frame.translate(Vector::new(-old.center_x(), -old.center_y()));
+                                let old_view = crate::annotation::geometry::PageView::new(
+                                    old,
+                                    page.old_page_points,
+                                    page.old_rotation,
+                                    page.old_crop,
+                                );
+                                crate::annotation::render::draw_page_annotations_unclipped(
+                                    frame,
+                                    overlay.state,
+                                    page.source,
+                                    old_view,
+                                    false,
+                                );
+                            });
+                            renderer.draw_geometry(frame.into_geometry());
+                        }
+                    }
+
                     for page in pages.clone() {
+                        if self
+                            .animation
+                            .and_then(|animation| animation.rotation(page))
+                            .is_some_and(crate::app::PageEditAnimation::has_image)
+                        {
+                            continue;
+                        }
                         let target = viewer.page_rect(page);
                         let rect = self
                             .animation
@@ -798,30 +857,37 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                             continue;
                         }
                         let rotation = overlay.edits.rotation_of(source);
+                        let crop = overlay
+                            .edits
+                            .crop_of(source)
+                            .unwrap_or(crate::engine::NormalizedCrop::FULL);
                         let size = viewer.size(page);
                         let page_points = Size::new(size.width, size.height);
-                        let tf = crate::annotation::geometry::PageTransform::new(rect, rotation);
+                        let view = crate::annotation::geometry::PageView::new(
+                            rect,
+                            page_points,
+                            rotation,
+                            crop,
+                        );
                         let mut page_frame = canvas::Frame::new(renderer, bounds.size());
                         if let Some(selected) = crate::annotation::render::draw_page_annotations(
                             &mut page_frame,
                             overlay.state,
                             source,
-                            tf,
-                            page_points,
+                            view,
                             show_selection,
                         ) {
-                            selected_to_draw = Some((selected, tf, page_points));
+                            selected_to_draw = Some((selected, view));
                         }
                         renderer.draw_geometry(page_frame.into_geometry());
                     }
 
-                    if let Some((selected, tf, page_points)) = selected_to_draw {
+                    if let Some((selected, view)) = selected_to_draw {
                         let mut selection_frame = canvas::Frame::new(renderer, bounds.size());
                         crate::annotation::render::draw_selection_overlay(
                             &mut selection_frame,
                             selected,
-                            tf,
-                            page_points,
+                            view,
                             overlay.state.active_tool == crate::annotation::tool::ToolId::Scale,
                         );
                         renderer.draw_geometry(selection_frame.into_geometry());

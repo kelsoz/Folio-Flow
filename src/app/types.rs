@@ -415,6 +415,10 @@ pub(crate) enum EditKind {
 }
 
 pub(crate) struct PageEditAnimation {
+    pub source: u32,
+    pub old_rotation: u8,
+    pub old_crop: crate::engine::NormalizedCrop,
+    pub old_page_points: Size,
     pub from_slot: u32,
     pub to_slot: Option<u32>,
     pub turns: i8,
@@ -642,6 +646,39 @@ impl EditAnimation {
             frame.draw_image(
                 old,
                 iced_image::Image::new(handle.clone()).opacity(transform.opacity),
+            );
+        });
+    }
+
+    pub(crate) fn draw_thumbnail_annotations(
+        &self,
+        frame: &mut canvas::Frame,
+        page: &PageEditAnimation,
+        old: Rectangle,
+        target: Rectangle,
+        annotations: &crate::annotation::AnnotationState,
+    ) {
+        if page.snapshot.thumbnail.is_none() || !annotations.visible {
+            return;
+        }
+        let transform = self.transform_from(page, old, target);
+
+        frame.with_save(|frame| {
+            frame.translate(Vector::new(transform.center.x, transform.center.y));
+            frame.rotate(iced::Radians(transform.angle));
+            frame.scale(transform.scale);
+            frame.translate(Vector::new(-old.center_x(), -old.center_y()));
+            let view = crate::annotation::geometry::PageView::new(
+                old,
+                page.old_page_points,
+                page.old_rotation,
+                page.old_crop,
+            );
+            let _ = crate::annotation::render::draw_thumbnail_annotations_unclipped(
+                frame,
+                annotations,
+                page.source,
+                view,
             );
         });
     }

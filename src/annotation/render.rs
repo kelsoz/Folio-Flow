@@ -9,7 +9,7 @@ use iced::{Color, Point, Rectangle, Size};
 
 use super::bbox::Handle;
 use super::bubble;
-use super::geometry::{PageTransform, VisPoint};
+use super::geometry::{PageView, PaperFrame, VisPoint};
 use super::interaction::{bubble_tail_info, live_bubble_edit_rect, type_widget_info};
 use super::model::{
     Annotation, PageSourceId, Shape, TextKind, layout_text_paragraphs, rgba_with_opacity,
@@ -40,15 +40,14 @@ pub fn page_has_content(state: &AnnotationState, source: PageSourceId) -> bool {
             .is_some_and(|edit| edit.source == source)
 }
 
-/// Draws all visible annotations for a single page inside `frame`, clipped to
-/// `rect`, and returns the selected annotation on this page (if any) so its
-/// selection box & handles can be painted cleanly above the page clip.
-pub fn draw_page_annotations<'a>(
+/// Draws all visible annotations for a single page inside `frame` without
+/// installing an inner `with_clip`, so callers driving a rotation/delete
+/// animation can inherit their outer transform matrix intact.
+pub fn draw_page_annotations_unclipped<'a>(
     frame: &mut Frame,
     state: &'a AnnotationState,
     source: PageSourceId,
-    tf: PageTransform,
-    page_points: Size,
+    view: PageView,
     show_selection: bool,
 ) -> Option<&'a Annotation> {
     if !state.visible {
@@ -59,25 +58,25 @@ pub fn draw_page_annotations<'a>(
     let selected_id = show_selection.then(|| state.selected_on(source)).flatten();
     let mut selected_ann = None;
 
-    frame.with_clip(tf.rect, |frame| {
+    view.with_canvas_transform(frame, |frame, paper| {
         if let Some(list) = state.page_annotations(source) {
             for ann in list {
                 // Skip static text currently shadowed by the live inline IME editor.
                 if editing_text_id == Some(ann.id) {
                     continue;
                 }
-                draw_annotation(frame, ann, tf, page_points);
+                draw_annotation(frame, ann, paper);
                 if selected_id == Some(ann.id) {
                     selected_ann = Some(ann);
                 }
             }
         }
         if let Some(preview) = state.preview_on(source) {
-            draw_annotation(frame, preview, tf, page_points);
+            draw_annotation(frame, preview, paper);
         }
         if let Some(area_rect) = state.area_text_preview_on(source) {
-            let tl = tf.vis_to_screen(VisPoint::new(area_rect.x0, area_rect.y0));
-            let br = tf.vis_to_screen(VisPoint::new(area_rect.x1, area_rect.y1));
+            let tl = paper.vis_to_screen(VisPoint::new(area_rect.x0, area_rect.y0));
+            let br = paper.vis_to_screen(VisPoint::new(area_rect.x1, area_rect.y1));
             let size = Size::new((br.x - tl.x).max(1.0), (br.y - tl.y).max(1.0));
             frame.fill_rectangle(
                 tl,
@@ -94,10 +93,33 @@ pub fn draw_page_annotations<'a>(
                     .with_color(SELECTION_BLUE),
             );
         }
-        // Live breathing bubble card & concave tail drawn beneath the transparent `text_editor`.
+    });
+
+    selected_ann
+}
+
+/// Draws all visible annotations for a single page inside `frame`, clipped to
+/// `view.rect`, and returns the selected annotation on this page (if any) so its
+/// selection box & handles can be painted cleanly above the page clip.
+pub fn draw_page_annotations<'a>(
+    frame: &mut Frame,
+    state: &'a AnnotationState,
+    source: PageSourceId,
+    view: PageView,
+    show_selection: bool,
+) -> Option<&'a Annotation> {
+    if !state.visible {
+        return None;
+    }
+
+    let mut selected_ann = None;
+    frame.with_clip(view.rect, |frame| {
+        selected_ann = draw_page_annotations_unclipped(frame, state, source, view, show_selection);
+        // Live breathing bubble card & concave tail drawn beneath the transparent `text_editor`
+        // in upright screen space so it aligns with the horizontal IME overlay.
         if let Some(edit) = state.active_text_edit()
             && edit.source == source
-            && let Some((body_rect, tail, metrics)) = live_bubble_edit_rect(edit, tf, page_points)
+            && let Some((body_rect, tail, metrics)) = live_bubble_edit_rect(edit, view)
         {
             bubble::draw_bubble_backdrop(frame, body_rect, tail, metrics.font_px, edit.style);
         }
@@ -106,24 +128,20 @@ pub fn draw_page_annotations<'a>(
     selected_ann
 }
 
-/// Draws committed annotations for `source` directly in thumbnail `picture`
-/// coordinates, clipped strictly to `picture` (used by Sidebar & Organizer).
-///
-/// Must be submitted inside a dedicated `renderer.with_layer` above the base
-/// PDF thumbnail images so vector meshes render on top of `draw_image`.
-pub fn draw_thumbnail_annotations(
+/// Draws committed annotations for `source` directly in thumbnail `view`
+/// coordinates without an inner `with_clip` (for animated thumbnails whose
+/// outer `frame` carries a rotation/scale transform).
+pub fn draw_thumbnail_annotations_unclipped(
     frame: &mut Frame,
     state: &AnnotationState,
     source: PageSourceId,
-    picture: Rectangle,
-    rotation: u8,
-    page_points: Size,
+    view: PageView,
 ) -> bool {
     if !state.visible
-        || picture.width < 1.0
-        || picture.height < 1.0
-        || page_points.width <= 0.0
-        || page_points.height <= 0.0
+        || view.rect.width < 1.0
+        || view.rect.height < 1.0
+        || view.page_points.width <= 0.0
+        || view.page_points.height <= 0.0
     {
         return false;
     }
@@ -133,53 +151,75 @@ pub fn draw_thumbnail_annotations(
     if list.is_empty() {
         return false;
     }
-    let tf = PageTransform::new(picture, rotation);
-    frame.with_clip(picture, |frame| {
+    view.with_canvas_transform(frame, |frame, paper| {
         for ann in list {
-            draw_thumbnail_annotation(frame, ann, tf, picture, page_points);
+            draw_thumbnail_annotation(frame, ann, paper);
         }
     });
     true
 }
 
-fn draw_thumbnail_annotation(
+/// Draws committed annotations for `source` directly in thumbnail `view`
+/// coordinates, clipped strictly to `view.rect` (used by Sidebar & Organizer).
+///
+/// Must be submitted inside a dedicated `renderer.with_layer` above the base
+/// PDF thumbnail images so vector meshes render on top of `draw_image`.
+pub fn draw_thumbnail_annotations(
     frame: &mut Frame,
-    ann: &Annotation,
-    tf: PageTransform,
-    picture: Rectangle,
-    page_points: Size,
-) {
+    state: &AnnotationState,
+    source: PageSourceId,
+    view: PageView,
+) -> bool {
+    if !state.visible
+        || view.rect.width < 1.0
+        || view.rect.height < 1.0
+        || view.page_points.width <= 0.0
+        || view.page_points.height <= 0.0
+    {
+        return false;
+    }
+    let Some(list) = state.page_annotations(source) else {
+        return false;
+    };
+    if list.is_empty() {
+        return false;
+    }
+    frame.with_clip(view.rect, |frame| {
+        let _ = draw_thumbnail_annotations_unclipped(frame, state, source, view);
+    });
+    true
+}
+
+fn draw_thumbnail_annotation(frame: &mut Frame, ann: &Annotation, paper: PaperFrame) {
     if ann.rotation.abs() > 1e-5 && ann.supports_rotation() {
         let center = if matches!(ann.shape, Shape::Bubble { .. }) {
-            let page_tf =
-                PageTransform::new(Rectangle::new(Point::ORIGIN, page_points), tf.rotation);
-            let b = ann.visual_bounds(page_tf, page_points);
-            let sx = picture.width / page_points.width;
-            let sy = picture.height / page_points.height;
+            let page_tf = PaperFrame::identity(
+                Rectangle::new(Point::ORIGIN, paper.page_points),
+                paper.page_points,
+            );
+            let b = ann.visual_bounds(page_tf, paper.page_points);
+            let sx = paper.rect.width / paper.page_points.width;
+            let sy = paper.rect.height / paper.page_points.height;
             let c = page_tf.vis_to_screen(b.center());
-            Point::new(picture.x + c.x * sx, picture.y + c.y * sy)
+            Point::new(paper.rect.x + c.x * sx, paper.rect.y + c.y * sy)
         } else {
-            tf.vis_to_screen(ann.visual_bounds(tf, page_points).center())
+            paper.vis_to_screen(ann.visual_bounds(paper, paper.page_points).center())
         };
         frame.with_save(|frame| {
             frame.translate(iced::Vector::new(center.x, center.y));
             frame.rotate(ann.rotation);
             frame.translate(iced::Vector::new(-center.x, -center.y));
-            draw_thumbnail_annotation_local(frame, ann, tf, picture, page_points);
+            draw_thumbnail_annotation_local(frame, ann, paper);
         });
     } else {
-        draw_thumbnail_annotation_local(frame, ann, tf, picture, page_points);
+        draw_thumbnail_annotation_local(frame, ann, paper);
     }
 }
 
-fn draw_thumbnail_annotation_local(
-    frame: &mut Frame,
-    ann: &Annotation,
-    tf: PageTransform,
-    picture: Rectangle,
-    page_points: Size,
-) {
+fn draw_thumbnail_annotation_local(frame: &mut Frame, ann: &Annotation, paper: PaperFrame) {
     let style = ann.style;
+    let picture = paper.rect;
+    let page_points = paper.page_points;
     match &ann.shape {
         Shape::Text {
             anchor,
@@ -190,11 +230,11 @@ fn draw_thumbnail_annotation_local(
                 return;
             }
             let stroke_color = rgba_with_opacity(style.color, style.opacity);
-            let font_px = tf.stroke_px(style.font_size, page_points).max(2.0);
+            let font_px = paper.stroke_px(style.font_size).max(2.0);
             let line_h = style.line_height.max(1.0);
             match *kind {
                 TextKind::Point => {
-                    let pos = tf.norm_to_screen(*anchor);
+                    let pos = paper.norm_to_screen(*anchor);
                     let max_w = (picture.x + picture.width - pos.x).max(font_px);
                     frame.fill_text(CanvasText {
                         content: content.clone(),
@@ -209,35 +249,33 @@ fn draw_thumbnail_annotation_local(
                     });
                 }
                 TextKind::Area { end } => {
-                    let p0 = tf.norm_to_screen(*anchor);
-                    let p1 = tf.norm_to_screen(end);
+                    let p0 = paper.norm_to_screen(*anchor);
+                    let p1 = paper.norm_to_screen(end);
                     let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
                     let size = Size::new(
                         (p1.x - p0.x).abs().max(font_px),
                         (p1.y - p0.y).abs().max(font_px * line_h),
                     );
-                    let Some(clip) = Rectangle::new(tl, size).intersection(&picture) else {
+                    if Rectangle::new(tl, size).intersection(&picture).is_none() {
                         return;
-                    };
-                    frame.with_clip(clip, |frame| {
-                        frame.fill_text(CanvasText {
-                            content: content.clone(),
-                            position: tl,
-                            max_width: size.width,
-                            color: stroke_color,
-                            size: font_px.into(),
-                            line_height: iced::widget::text::LineHeight::Relative(line_h),
-                            font: crate::ui::font(),
-                            shaping: iced::widget::text::Shaping::Advanced,
-                            ..CanvasText::default()
-                        });
+                    }
+                    frame.fill_text(CanvasText {
+                        content: content.clone(),
+                        position: tl,
+                        max_width: size.width,
+                        color: stroke_color,
+                        size: font_px.into(),
+                        line_height: iced::widget::text::LineHeight::Relative(line_h),
+                        font: crate::ui::font(),
+                        shaping: iced::widget::text::Shaping::Advanced,
+                        ..CanvasText::default()
                     });
                 }
             }
         }
         Shape::Bubble { tail, content, .. } => {
             let page_tf =
-                PageTransform::new(Rectangle::new(Point::ORIGIN, page_points), tf.rotation);
+                PaperFrame::identity(Rectangle::new(Point::ORIGIN, page_points), page_points);
             let b = ann.visual_bounds(page_tf, page_points);
             let p0 = page_tf.vis_to_screen(VisPoint::new(b.x0, b.y0));
             let p1 = page_tf.vis_to_screen(VisPoint::new(b.x1, b.y1));
@@ -247,7 +285,7 @@ fn draw_thumbnail_annotation_local(
                 Point::new(picture.x + p0.x * sx, picture.y + p0.y * sy),
                 Size::new(((p1.x - p0.x) * sx).max(4.0), ((p1.y - p0.y) * sy).max(4.0)),
             );
-            let font_px = tf.stroke_px(style.font_size, page_points);
+            let font_px = paper.stroke_px(style.font_size);
             let metrics = bubble::BubbleMetrics::for_font(font_px.max(1.0));
             let bp = bubble::BubblePalette::from_style(style);
             let path = bubble::build_bubble_path(body, *tail, metrics, 0.0);
@@ -266,25 +304,23 @@ fn draw_thumbnail_annotation_local(
                         (body.height - pad_y * 2.0).max(1.0),
                     ),
                 );
-                if let Some(clip) = text_rect.intersection(&picture) {
-                    frame.with_clip(clip, |frame| {
-                        frame.fill_text(CanvasText {
-                            content: content.clone(),
-                            position: text_rect.position(),
-                            max_width: text_rect.width,
-                            color: bp.text,
-                            size: font_px.into(),
-                            line_height: iced::widget::text::LineHeight::Relative(1.35),
-                            font: crate::ui::font(),
-                            shaping: iced::widget::text::Shaping::Advanced,
-                            ..CanvasText::default()
-                        });
+                if text_rect.intersection(&picture).is_some() {
+                    frame.fill_text(CanvasText {
+                        content: content.clone(),
+                        position: text_rect.position(),
+                        max_width: text_rect.width,
+                        color: bp.text,
+                        size: font_px.into(),
+                        line_height: iced::widget::text::LineHeight::Relative(1.35),
+                        font: crate::ui::font(),
+                        shaping: iced::widget::text::Shaping::Advanced,
+                        ..CanvasText::default()
                     });
                 }
             }
         }
         _ => {
-            draw_annotation_local(frame, ann, tf, page_points);
+            draw_annotation_local(frame, ann, paper);
         }
     }
 }
@@ -296,30 +332,31 @@ fn draw_thumbnail_annotation_local(
 pub fn draw_selection_overlay(
     frame: &mut Frame,
     ann: &Annotation,
-    tf: PageTransform,
-    page_points: Size,
+    view: PageView,
     allow_point_text_box: bool,
 ) {
-    if ann.rotation.abs() > 1e-5 && ann.supports_rotation() {
-        let center = tf.vis_to_screen(ann.visual_bounds(tf, page_points).center());
-        frame.with_save(|frame| {
-            frame.translate(iced::Vector::new(center.x, center.y));
-            frame.rotate(ann.rotation);
-            frame.translate(iced::Vector::new(-center.x, -center.y));
-            draw_selection_overlay_local(frame, ann, tf, page_points, allow_point_text_box);
-        });
-    } else {
-        draw_selection_overlay_local(frame, ann, tf, page_points, allow_point_text_box);
-    }
+    view.with_canvas_transform(frame, |frame, paper| {
+        if ann.rotation.abs() > 1e-5 && ann.supports_rotation() {
+            let center = paper.vis_to_screen(ann.visual_bounds(paper, paper.page_points).center());
+            frame.with_save(|frame| {
+                frame.translate(iced::Vector::new(center.x, center.y));
+                frame.rotate(ann.rotation);
+                frame.translate(iced::Vector::new(-center.x, -center.y));
+                draw_selection_overlay_local(frame, ann, paper, allow_point_text_box);
+            });
+        } else {
+            draw_selection_overlay_local(frame, ann, paper, allow_point_text_box);
+        }
+    });
 }
 
 fn draw_selection_overlay_local(
     frame: &mut Frame,
     ann: &Annotation,
-    tf: PageTransform,
-    page_points: Size,
+    tf: PaperFrame,
     allow_point_text_box: bool,
 ) {
+    let page_points = tf.page_points;
     let outline_stroke = Stroke::default().with_width(1.0).with_color(SELECTION_BLUE);
 
     match &ann.shape {
@@ -338,7 +375,7 @@ fn draw_selection_overlay_local(
             draw_eight_handle_box(frame, bounds, tf, outline_stroke);
         }
         Shape::Highlight { quads } => {
-            let unit_px = tf.stroke_px(1.0, page_points);
+            let unit_px = tf.stroke_px(1.0);
             for (a, b) in quads {
                 let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
                 frame.stroke(&rounded_rect_path(rect, radius), outline_stroke);
@@ -417,7 +454,7 @@ fn draw_tail_diamond(frame: &mut Frame, center: Point) {
 fn draw_eight_handle_box(
     frame: &mut Frame,
     bounds: super::geometry::VisRect,
-    tf: PageTransform,
+    tf: PaperFrame,
     outline_stroke: Stroke<'_>,
 ) {
     let tl = tf.vis_to_screen(VisPoint::new(bounds.x0, bounds.y0));
@@ -446,31 +483,27 @@ fn draw_handle_square(frame: &mut Frame, center: Point) {
     );
 }
 
-fn draw_annotation(frame: &mut Frame, ann: &Annotation, tf: PageTransform, page_points: Size) {
+fn draw_annotation(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
     if ann.rotation.abs() > 1e-5 && ann.supports_rotation() {
-        let center = tf.vis_to_screen(ann.visual_bounds(tf, page_points).center());
+        let center = tf.vis_to_screen(ann.visual_bounds(tf, tf.page_points).center());
         frame.with_save(|frame| {
             frame.translate(iced::Vector::new(center.x, center.y));
             frame.rotate(ann.rotation);
             frame.translate(iced::Vector::new(-center.x, -center.y));
-            draw_annotation_local(frame, ann, tf, page_points);
+            draw_annotation_local(frame, ann, tf);
         });
     } else {
-        draw_annotation_local(frame, ann, tf, page_points);
+        draw_annotation_local(frame, ann, tf);
     }
 }
 
-fn draw_annotation_local(
-    frame: &mut Frame,
-    ann: &Annotation,
-    tf: PageTransform,
-    page_points: Size,
-) {
+fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
+    let page_points = tf.page_points;
     let style = ann.style;
     let stroke_color = rgba_with_opacity(style.color, style.opacity);
     let fill_color = rgba_with_opacity(style.fill_color, style.opacity);
-    let stroke_px = tf.stroke_px(style.stroke_width, page_points);
-    let unit_px = tf.stroke_px(1.0, page_points);
+    let stroke_px = tf.stroke_px(style.stroke_width);
+    let unit_px = tf.stroke_px(1.0);
 
     match &ann.shape {
         Shape::Rect { a, b } => {
@@ -479,7 +512,7 @@ fn draw_annotation_local(
             let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
             let size = Size::new((p1.x - p0.x).abs(), (p1.y - p0.y).abs());
             let radius = if style.corner_radius > 0.05 {
-                tf.stroke_px(style.corner_radius, page_points)
+                tf.stroke_px(style.corner_radius)
             } else {
                 0.0
             };
@@ -519,7 +552,7 @@ fn draw_annotation_local(
             let size = Size::new((p1.x - p0.x).abs(), (p1.y - p0.y).abs());
             if size.width >= 0.5
                 && size.height >= 0.5
-                && let Some(cached) = super::image_store::cached_image(png, tf.rotation)
+                && let Some(cached) = super::image_store::cached_image(png, 0)
             {
                 frame.draw_image(
                     Rectangle::new(tl, size),
@@ -622,7 +655,7 @@ fn draw_annotation_local(
             if content.is_empty() {
                 return;
             }
-            let font_px = tf.stroke_px(style.font_size, page_points).max(1.0);
+            let font_px = tf.stroke_px(style.font_size).max(1.0);
             let line_h = style.line_height.max(1.0);
             match *kind {
                 TextKind::Point => {
@@ -666,25 +699,25 @@ fn draw_annotation_local(
                         line_h,
                         style.paragraph_spacing,
                     );
-                    let clip = Rectangle::new(tl, size);
-                    frame.with_clip(clip, |frame| {
-                        for para in paragraphs {
-                            if para.text.is_empty() {
-                                continue;
-                            }
-                            frame.fill_text(CanvasText {
-                                content: para.text.to_string(),
-                                position: Point::new(tl.x, tl.y + para.y_offset),
-                                max_width: size.width,
-                                color: stroke_color,
-                                size: font_px.into(),
-                                line_height: iced::widget::text::LineHeight::Relative(line_h),
-                                font: crate::ui::font(),
-                                shaping: iced::widget::text::Shaping::Advanced,
-                                ..CanvasText::default()
-                            });
+                    for para in paragraphs {
+                        if para.y_offset >= size.height {
+                            break;
                         }
-                    });
+                        if para.text.is_empty() {
+                            continue;
+                        }
+                        frame.fill_text(CanvasText {
+                            content: para.text.to_string(),
+                            position: Point::new(tl.x, tl.y + para.y_offset),
+                            max_width: size.width,
+                            color: stroke_color,
+                            size: font_px.into(),
+                            line_height: iced::widget::text::LineHeight::Relative(line_h),
+                            font: crate::ui::font(),
+                            shaping: iced::widget::text::Shaping::Advanced,
+                            ..CanvasText::default()
+                        });
+                    }
                 }
             }
         }
@@ -694,7 +727,7 @@ fn draw_annotation_local(
             tail,
             content,
         } => {
-            let font_px = tf.stroke_px(style.font_size, page_points).max(1.0);
+            let font_px = tf.stroke_px(style.font_size).max(1.0);
             let bounds = ann.visual_bounds(tf, page_points);
             let tl = tf.vis_to_screen(VisPoint::new(bounds.x0, bounds.y0));
             let br = tf.vis_to_screen(VisPoint::new(bounds.x1, bounds.y1));

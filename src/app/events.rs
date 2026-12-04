@@ -628,11 +628,21 @@ impl App {
         self.sync_instance_documents();
         self.sidebar.update_document(&info);
         let saved_sources = self.tab.viewer_order.as_sources().to_vec();
-        self.tab
-            .annotation
-            .remap_after_save(&saved_sources, |source| {
-                self.tab.edits.current().rotation_of(source)
-            });
+        self.tab.annotation.remap_after_save(
+            &saved_sources,
+            |source| self.tab.edits.current().rotation_of(source),
+            |source| {
+                self.tab
+                    .edits
+                    .current()
+                    .crop_of(source)
+                    .unwrap_or(crate::engine::NormalizedCrop::FULL)
+            },
+            |slot| {
+                let sz = self.tab.viewer.size(slot);
+                Size::new(sz.width, sz.height)
+            },
+        );
         self.tab.undo_timeline.clear();
         self.tab.redo_timeline.clear();
         self.tab.navigation.remap_after_save(&self.tab.viewer_order);
@@ -802,8 +812,8 @@ impl App {
             }
             ShortcutAction::AnnotationNudge { dx_px, dy_px } => {
                 if let Some((source, _)) = self.tab.annotation.selected()
-                    && let Some(tf) = self.annotation_page_transform(source)
-                    && self.tab.annotation.nudge_selected(tf, dx_px, dy_px)
+                    && let Some(view) = self.annotation_page_view(source)
+                    && self.tab.annotation.nudge_selected(view, dx_px, dy_px)
                 {
                     self.record_annotation_undo();
                 }

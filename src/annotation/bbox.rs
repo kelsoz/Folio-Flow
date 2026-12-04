@@ -3,7 +3,7 @@
 
 use iced::mouse;
 
-use super::geometry::{VisPoint, VisRect, constrain_angle_45};
+use super::geometry::{VisPoint, VisRect};
 
 /// The 8 handles, clockwise from top-left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,16 +177,6 @@ pub fn scale_for_drag(
         origin,
         sx: clamp(sx),
         sy: clamp(sy),
-    }
-}
-
-/// Move offset constrained to 45° multiples when `shift` is held (VectorCraft `bbox::move_delta`).
-pub fn move_delta(from: VisPoint, to: VisPoint, shift: bool) -> (f32, f32) {
-    let (dx, dy) = (to.x - from.x, to.y - from.y);
-    if shift {
-        constrain_angle_45(dx, dy)
-    } else {
-        (dx, dy)
     }
 }
 

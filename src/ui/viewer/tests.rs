@@ -2016,7 +2016,7 @@ fn presentation_prefetches_previous_and_next_slides_at_exact_fit_scales() {
 
 #[test]
 fn offscreen_previous_page_annotations_do_not_corrupt_next_page_freehand_or_handles() {
-    use crate::annotation::geometry::{NormPoint, PageTransform, VisPoint};
+    use crate::annotation::geometry::{NormPoint, PageView, VisPoint};
     use crate::annotation::model::{Annotation, AnnotationId, AnnotationStyle, Shape};
     use crate::annotation::pdf_sync::LoadedDocumentAnnotations;
     use crate::annotation::state::make_page_hit;
@@ -2111,9 +2111,10 @@ fn offscreen_previous_page_annotations_do_not_corrupt_next_page_freehand_or_hand
         }
         let p1_rect = viewer.page_rect(1);
         let p1_size = Size::new(960.0, 540.0);
-        let tf1 = PageTransform::new(p1_rect, 0);
-        let click_at = tf1.norm_to_screen(NormPoint::new(0.12, 0.65));
-        let hit = make_page_hit(1, p1_rect, 0, p1_size, click_at);
+        let view1 = PageView::new(p1_rect, p1_size, 0, crate::engine::NormalizedCrop::FULL);
+        let tf1 = view1.paper_frame();
+        let click_at = view1.paper_norm_to_screen(NormPoint::new(0.12, 0.65));
+        let hit = make_page_hit(1, view1, click_at);
         let _ = ann.pointer_down(hit, false);
         let _ = ann.pointer_up();
         assert_eq!(ann.selected(), Some((1, AnnotationId(2))));

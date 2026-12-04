@@ -12,7 +12,8 @@ use super::bubble;
 use super::geometry::{PageView, PaperFrame, VisPoint};
 use super::interaction::{bubble_tail_info, live_bubble_edit_rect, type_widget_info};
 use super::model::{
-    Annotation, PageSourceId, Shape, TextKind, layout_text_paragraphs, rgba_with_opacity,
+    Annotation, PageSourceId, Shape, TextKind, area_text_lines, layout_text_paragraphs,
+    rgba_with_opacity,
 };
 use super::paths;
 use super::state::AnnotationState;
@@ -259,17 +260,18 @@ fn draw_thumbnail_annotation_local(frame: &mut Frame, ann: &Annotation, paper: P
                     if Rectangle::new(tl, size).intersection(&picture).is_none() {
                         return;
                     }
-                    frame.fill_text(CanvasText {
-                        content: content.clone(),
-                        position: tl,
-                        max_width: size.width,
-                        color: stroke_color,
-                        size: font_px.into(),
-                        line_height: iced::widget::text::LineHeight::Relative(line_h),
-                        font: crate::ui::font(),
-                        shaping: iced::widget::text::Shaping::Advanced,
-                        ..CanvasText::default()
-                    });
+                    draw_area_text(
+                        frame,
+                        content,
+                        AreaTextPaint {
+                            origin: tl,
+                            size,
+                            font_px,
+                            line_height: line_h,
+                            paragraph_spacing: style.paragraph_spacing,
+                            color: stroke_color,
+                        },
+                    );
                 }
             }
         }
@@ -692,32 +694,18 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                         (p1.x - p0.x).abs().max(font_px),
                         (p1.y - p0.y).abs().max(font_px * line_h),
                     );
-                    let (paragraphs, _) = layout_text_paragraphs(
+                    draw_area_text(
+                        frame,
                         content,
-                        font_px,
-                        size.width,
-                        line_h,
-                        style.paragraph_spacing,
-                    );
-                    for para in paragraphs {
-                        if para.y_offset >= size.height {
-                            break;
-                        }
-                        if para.text.is_empty() {
-                            continue;
-                        }
-                        frame.fill_text(CanvasText {
-                            content: para.text.to_string(),
-                            position: Point::new(tl.x, tl.y + para.y_offset),
-                            max_width: size.width,
+                        AreaTextPaint {
+                            origin: tl,
+                            size,
+                            font_px,
+                            line_height: line_h,
+                            paragraph_spacing: style.paragraph_spacing,
                             color: stroke_color,
-                            size: font_px.into(),
-                            line_height: iced::widget::text::LineHeight::Relative(line_h),
-                            font: crate::ui::font(),
-                            shaping: iced::widget::text::Shaping::Advanced,
-                            ..CanvasText::default()
-                        });
-                    }
+                        },
+                    );
                 }
             }
         }
@@ -739,6 +727,40 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
             let fixed_width = matches!(kind, TextKind::Area { .. });
             bubble::draw_bubble(frame, body, *tail, content, font_px, fixed_width, style);
         }
+    }
+}
+
+struct AreaTextPaint {
+    origin: Point,
+    size: Size,
+    font_px: f32,
+    line_height: f32,
+    paragraph_spacing: f32,
+    color: Color,
+}
+
+/// Draws Area Type text that fits in `paint.size`. Lines past the frame are not
+/// emitted, so a page rotation can transform the same ink without a clip.
+fn draw_area_text(frame: &mut Frame, content: &str, paint: AreaTextPaint) {
+    for line in area_text_lines(
+        content,
+        paint.font_px,
+        paint.size.width,
+        paint.size.height,
+        paint.line_height,
+        paint.paragraph_spacing,
+    ) {
+        frame.fill_text(CanvasText {
+            content: line.text,
+            position: Point::new(paint.origin.x, paint.origin.y + line.y),
+            max_width: f32::INFINITY,
+            color: paint.color,
+            size: paint.font_px.into(),
+            line_height: iced::widget::text::LineHeight::Relative(paint.line_height),
+            font: crate::ui::font(),
+            shaping: iced::widget::text::Shaping::Advanced,
+            ..CanvasText::default()
+        });
     }
 }
 

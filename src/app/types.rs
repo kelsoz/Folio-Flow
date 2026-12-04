@@ -576,10 +576,6 @@ impl EditAnimation {
         }
     }
 
-    pub(crate) fn transform(&self, page: &PageEditAnimation, target: Rectangle) -> EditTransform {
-        self.transform_from(page, page.snapshot.rect, target)
-    }
-
     pub(super) fn transform_from(
         &self,
         page: &PageEditAnimation,
@@ -626,6 +622,26 @@ impl EditAnimation {
         }
     }
 
+    /// Applies the same rigid motion the page bitmap uses, then runs `draw`
+    /// in that picture's local coordinates (`old`).
+    pub(crate) fn with_motion(
+        &self,
+        frame: &mut canvas::Frame,
+        page: &PageEditAnimation,
+        old: Rectangle,
+        target: Rectangle,
+        draw: impl FnOnce(&mut canvas::Frame, EditTransform),
+    ) {
+        let transform = self.transform_from(page, old, target);
+        frame.with_save(|frame| {
+            frame.translate(Vector::new(transform.center.x, transform.center.y));
+            frame.rotate(iced::Radians(transform.angle));
+            frame.scale(transform.scale);
+            frame.translate(Vector::new(-old.center_x(), -old.center_y()));
+            draw(frame, transform);
+        });
+    }
+
     pub(crate) fn draw_thumbnail(
         &self,
         frame: &mut canvas::Frame,
@@ -633,52 +649,13 @@ impl EditAnimation {
         old: Rectangle,
         target: Rectangle,
     ) {
-        let Some(handle) = &page.snapshot.thumbnail else {
+        let Some(handle) = page.snapshot.thumbnail.clone() else {
             return;
         };
-        let transform = self.transform_from(page, old, target);
-
-        frame.with_save(|frame| {
-            frame.translate(Vector::new(transform.center.x, transform.center.y));
-            frame.rotate(iced::Radians(transform.angle));
-            frame.scale(transform.scale);
-            frame.translate(Vector::new(-old.center_x(), -old.center_y()));
+        self.with_motion(frame, page, old, target, |frame, transform| {
             frame.draw_image(
                 old,
-                iced_image::Image::new(handle.clone()).opacity(transform.opacity),
-            );
-        });
-    }
-
-    pub(crate) fn draw_thumbnail_annotations(
-        &self,
-        frame: &mut canvas::Frame,
-        page: &PageEditAnimation,
-        old: Rectangle,
-        target: Rectangle,
-        annotations: &crate::annotation::AnnotationState,
-    ) {
-        if page.snapshot.thumbnail.is_none() || !annotations.visible {
-            return;
-        }
-        let transform = self.transform_from(page, old, target);
-
-        frame.with_save(|frame| {
-            frame.translate(Vector::new(transform.center.x, transform.center.y));
-            frame.rotate(iced::Radians(transform.angle));
-            frame.scale(transform.scale);
-            frame.translate(Vector::new(-old.center_x(), -old.center_y()));
-            let view = crate::annotation::geometry::PageView::new(
-                old,
-                page.old_page_points,
-                page.old_rotation,
-                page.old_crop,
-            );
-            let _ = crate::annotation::render::draw_thumbnail_annotations_unclipped(
-                frame,
-                annotations,
-                page.source,
-                view,
+                iced_image::Image::new(handle).opacity(transform.opacity),
             );
         });
     }

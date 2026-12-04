@@ -238,6 +238,25 @@ impl PageView {
         (self.rotation % 4) as f32 * std::f32::consts::FRAC_PI_2
     }
 
+    /// Visible page bounds in paper-pixel space, before [`Self::angle`] is applied.
+    ///
+    /// This is the rectangle `with_canvas_transform` rotates onto [`Self::rect`].
+    /// Ink clipped to it stays on the page after that rotation.
+    pub fn visible_paper_rect(self) -> Rectangle {
+        let center = self.center();
+        let (width, height) = if self.rotation % 2 == 1 {
+            (self.rect.height, self.rect.width)
+        } else {
+            (self.rect.width, self.rect.height)
+        };
+        Rectangle {
+            x: center.x - width * 0.5,
+            y: center.y - height * 0.5,
+            width,
+            height,
+        }
+    }
+
     /// Unwinds both rotation and crop to recover the full unrotated, uncropped [`PaperFrame`].
     pub fn paper_frame(self) -> PaperFrame {
         let center = self.center();
@@ -527,6 +546,24 @@ mod tests {
                 "turns={turns} stroke={stroke} base={base_stroke}"
             );
         }
+    }
+
+    #[test]
+    fn visible_paper_rect_is_the_preimage_of_the_view() {
+        let view = PageView::new(
+            Rectangle::new(Point::new(10.0, 20.0), Size::new(80.0, 40.0)),
+            Size::new(200.0, 100.0),
+            1,
+            crate::engine::NormalizedCrop::FULL,
+        );
+        let paper = view.visible_paper_rect();
+        assert!((paper.width - 40.0).abs() < 1e-3);
+        assert!((paper.height - 80.0).abs() < 1e-3);
+        assert!((paper.center_x() - view.center().x).abs() < 1e-3);
+        assert!((paper.center_y() - view.center().y).abs() < 1e-3);
+        let screen = view.paper_screen_to_screen(Point::new(paper.x, paper.center_y()));
+        assert!((screen.x - view.rect.center_x()).abs() < 1e-3);
+        assert!((screen.y - view.rect.y).abs() < 1e-3);
     }
 
     #[test]

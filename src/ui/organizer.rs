@@ -1,5 +1,6 @@
 //! A virtualized page grid backed by the viewer's real PDF thumbnails.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 #[cfg(test)]
@@ -41,6 +42,9 @@ pub struct State {
     pub track: f32,
     pub selected: HashSet<u32>,
     pub anchor: Option<u32>,
+    /// Vector ink for the page thumbnails. Filled while the canvas draws, then
+    /// painted in a later layer so it sits above the page bitmaps.
+    ink_layer: RefCell<Vec<canvas::Geometry<iced::Renderer>>>,
 }
 
 impl Default for State {
@@ -54,6 +58,7 @@ impl Default for State {
             track: DEFAULT_TRACK,
             selected: HashSet::new(),
             anchor: None,
+            ink_layer: RefCell::new(Vec::new()),
         }
     }
 }
@@ -485,138 +490,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .viewer
                 .document()
                 .is_some_and(|doc| app.external_drop.settling_doc == Some(doc.id)),
+            annotations: Some(&app.tab.annotation),
+            edits: Some(app.tab.edits.current()),
         })
         .width(Fill)
         .height(Fill),
     );
 
-    crate::ui::with_overlay_layer(base, move |renderer, bounds| {
-        if !app.tab.annotation.visible || !app.tab.annotation.has_any_annotations() {
-            return;
-        }
-        let Some(doc) = app.tab.viewer.document() else {
-            return;
-        };
-        let page_count = app.tab.viewer.page_count();
-        if page_count == 0 {
-            return;
-        }
-        let geometry = app.tab.organizer.geometry();
-        let viewport_local = Rectangle::with_size(bounds.size());
-        let edits = app.tab.edits.current();
-
-        for visible_slot in geometry.visible_range(page_count + u32::from(external_slot.is_some()))
-        {
-            let visible_slot = visible_slot as u32;
-            if external_slot == Some(visible_slot) {
-                continue;
-            }
-            let slot =
-                visible_slot - u32::from(external_slot.is_some_and(|target| visible_slot > target));
-            let source = app.tab.order.source_at(slot);
-            let rotating = app
-                .edit_animation
-                .as_ref()
-                .and_then(|animation| animation.rotation(slot))
-                .filter(|page| page.snapshot.thumbnail.is_some());
-            if rotating.is_some() {
-                continue;
-            }
-            if app
-                .tab
-                .annotation
-                .page_annotations(source)
-                .is_none_or(|list| list.is_empty())
-            {
-                continue;
-            }
-            let max_picture = geometry.thumbnail_rect(visible_slot);
-            let document_slot = app.tab.viewer_order.slot_of(source).unwrap_or(slot);
-            let page_size = doc.pages[document_slot as usize];
-            let fitted = fit_page(page_size, max_picture.width, max_picture.height);
-            let picture = Rectangle {
-                x: (max_picture.x + (max_picture.width - fitted.0) / 2.0).round(),
-                y: (max_picture.y - app.tab.organizer.offset
-                    + (max_picture.height - fitted.1) / 2.0)
-                    .round(),
-                width: fitted.0.round(),
-                height: fitted.1.round(),
-            };
-            if picture.intersection(&viewport_local).is_none() {
-                continue;
-            }
-            let mut ann_frame = canvas::Frame::new(renderer, bounds.size());
-            let view = crate::annotation::geometry::PageView::new(
-                picture,
-                Size::new(page_size.width, page_size.height),
-                edits.rotation_of(source),
-                edits
-                    .crop_of(source)
-                    .unwrap_or(crate::engine::NormalizedCrop::FULL),
-            );
-            if crate::annotation::render::draw_thumbnail_annotations(
-                &mut ann_frame,
-                &app.tab.annotation,
-                source,
-                view,
-            ) {
-                use iced::advanced::graphics::geometry::Renderer as _;
-                renderer.draw_geometry(ann_frame.into_geometry());
-            }
-        }
-
-        if let Some(animation) = app.edit_animation.as_ref() {
-            use iced::advanced::graphics::geometry::Renderer as _;
-            for page in &animation.pages {
-                if page.snapshot.thumbnail.is_none()
-                    || app
-                        .tab
-                        .annotation
-                        .page_annotations(page.source)
-                        .is_none_or(|list| list.is_empty())
-                {
-                    continue;
-                }
-                let mut old_max = geometry.thumbnail_rect(page.from_slot);
-                old_max.y -= app.tab.organizer.offset;
-                let (old_width, old_height) =
-                    fit_page(page.snapshot.size, old_max.width, old_max.height);
-                let old = Rectangle {
-                    x: old_max.x + (old_max.width - old_width) / 2.0,
-                    y: old_max.y + (old_max.height - old_height) / 2.0,
-                    width: old_width,
-                    height: old_height,
-                };
-                let target = match animation.kind {
-                    crate::app::EditKind::Delete => old,
-                    crate::app::EditKind::Rotate => {
-                        let Some(slot) = page.to_slot else {
-                            continue;
-                        };
-                        let Some(size) = doc.pages.get(slot as usize) else {
-                            continue;
-                        };
-                        let mut max = geometry.thumbnail_rect(slot);
-                        max.y -= app.tab.organizer.offset;
-                        let (width, height) = fit_page(*size, max.width, max.height);
-                        Rectangle {
-                            x: max.x + (max.width - width) / 2.0,
-                            y: max.y + (max.height - height) / 2.0,
-                            width,
-                            height,
-                        }
-                    }
-                };
-                let mut ann_frame = canvas::Frame::new(renderer, bounds.size());
-                animation.draw_thumbnail_annotations(
-                    &mut ann_frame,
-                    page,
-                    old,
-                    target,
-                    &app.tab.annotation,
-                );
-                renderer.draw_geometry(ann_frame.into_geometry());
-            }
+    crate::ui::with_overlay_layer(base, move |renderer| {
+        use iced::advanced::graphics::geometry::Renderer as _;
+        let geometries: Vec<_> = app.tab.organizer.ink_layer.borrow_mut().drain(..).collect();
+        for geometry in geometries {
+            renderer.draw_geometry(geometry);
         }
     })
 }
@@ -633,6 +518,8 @@ struct Canvas<'a> {
     external_label: &'a str,
     clone_dragging: bool,
     preserve_reorder: bool,
+    annotations: Option<&'a crate::annotation::AnnotationState>,
+    edits: Option<&'a crate::ui::order::EditState>,
 }
 
 #[derive(Default)]
@@ -1004,6 +891,7 @@ impl canvas::Program<Message> for Canvas<'_> {
         cursor: mouse::Cursor,
     ) -> Vec<Geometry<iced::Renderer>> {
         let mut frame = Frame::new(renderer, bounds.size());
+        self.state.ink_layer.borrow_mut().clear();
         let geometry = GridGeometry::new(bounds.size(), self.state.track, self.state.offset);
         let page_count = self.viewer.page_count();
         let dragging = state.pressed.as_ref().is_some_and(|pressed| {
@@ -1057,11 +945,8 @@ impl canvas::Program<Message> for Canvas<'_> {
                     .unwrap_or((0.0, 0.0));
                 let max_picture = geometry.thumbnail_rect(visible_slot);
                 let document_slot = self.document_order.slot_of(source).unwrap_or(slot);
-                let fitted = fit_page(
-                    doc.pages[document_slot as usize],
-                    max_picture.width,
-                    max_picture.height,
-                );
+                let page_size = doc.pages[document_slot as usize];
+                let fitted = fit_page(page_size, max_picture.width, max_picture.height);
                 let picture = Rectangle {
                     x: (max_picture.x + (max_picture.width - fitted.0) / 2.0 + dx).round(),
                     y: (max_picture.y - self.state.offset
@@ -1112,6 +997,16 @@ impl canvas::Program<Message> for Canvas<'_> {
                     } else {
                         frame.fill_rectangle(picture.position(), picture.size(), theme::PAPER);
                     }
+                    paint_still_ink(
+                        renderer,
+                        bounds.size(),
+                        &self.state.ink_layer,
+                        self.annotations,
+                        self.edits,
+                        source,
+                        picture,
+                        page_size,
+                    );
                 }
 
                 frame.fill_text(canvas::Text {
@@ -1167,6 +1062,24 @@ impl canvas::Program<Message> for Canvas<'_> {
                         }
                     };
                     animation.draw_thumbnail(&mut frame, page, old, target);
+                    let source = page.source;
+                    let view = crate::annotation::geometry::PageView::new(
+                        old,
+                        page.old_page_points,
+                        page.old_rotation,
+                        page.old_crop,
+                    );
+                    if let Some(annotations) = self.annotations {
+                        animation.with_motion(&mut frame, page, old, target, |frame, transform| {
+                            crate::annotation::plate::paint_rigid_ink(
+                                frame,
+                                annotations,
+                                source,
+                                view,
+                                transform.opacity,
+                            );
+                        });
+                    }
                 }
             }
 
@@ -1227,6 +1140,16 @@ impl canvas::Program<Message> for Canvas<'_> {
                 } else {
                     frame.fill_rectangle(picture.position(), picture.size(), theme::PAPER);
                 }
+                paint_still_ink(
+                    renderer,
+                    bounds.size(),
+                    &self.state.ink_layer,
+                    self.annotations,
+                    self.edits,
+                    pressed.source,
+                    picture,
+                    size,
+                );
             }
 
             if let Some(scrollbar) = geometry.scrollbar_rect(page_count) {
@@ -1280,6 +1203,35 @@ impl canvas::Program<Message> for Canvas<'_> {
         } else {
             mouse::Interaction::Idle
         }
+    }
+}
+
+fn paint_still_ink(
+    renderer: &iced::Renderer,
+    canvas: Size,
+    layers: &RefCell<Vec<canvas::Geometry<iced::Renderer>>>,
+    annotations: Option<&crate::annotation::AnnotationState>,
+    edits: Option<&crate::ui::order::EditState>,
+    source: u32,
+    picture: Rectangle,
+    size: crate::engine::PageSize,
+) {
+    let (Some(annotations), Some(edits)) = (annotations, edits) else {
+        return;
+    };
+    // One geometry per thumbnail. See the sidebar copy: a shared mesh group
+    // scrambles later shapes when an off-screen clip is skipped.
+    let mut frame = Frame::new(renderer, canvas);
+    let view = crate::annotation::geometry::PageView::new(
+        picture,
+        Size::new(size.width, size.height),
+        edits.rotation_of(source),
+        edits
+            .crop_of(source)
+            .unwrap_or(crate::engine::NormalizedCrop::FULL),
+    );
+    if crate::annotation::plate::paint_still_thumbnail(&mut frame, annotations, source, view) {
+        layers.borrow_mut().push(frame.into_geometry());
     }
 }
 
@@ -1498,6 +1450,8 @@ mod tests {
                 external_label: "",
                 clone_dragging: false,
                 preserve_reorder: false,
+                annotations: None,
+                edits: None,
             };
             let action = canvas
                 .update(
@@ -1567,6 +1521,8 @@ mod tests {
                 external_label: "",
                 clone_dragging: false,
                 preserve_reorder: false,
+                annotations: None,
+                edits: None,
             }
             .update(state, &event, bounds, cursor)
         };
@@ -1742,6 +1698,8 @@ fn mid_drag_alt_toggle_switches_between_move_and_clone_immediately() {
             external_label: "",
             clone_dragging: clone_slot.is_some(),
             preserve_reorder: false,
+            annotations: None,
+            edits: None,
         }
         .update(state, &event, bounds, cursor)
     };

@@ -12,6 +12,7 @@ pub mod interaction;
 pub mod model;
 pub mod paths;
 pub mod pdf_sync;
+pub mod plate;
 pub mod rasterize;
 pub mod render;
 pub mod state;

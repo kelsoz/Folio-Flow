@@ -693,27 +693,43 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                         }
                         EditKind::Delete => page.snapshot.rect,
                     };
-                    let transform = animation.transform(page, target);
                     let old = page.snapshot.rect;
-
-                    frame.with_save(|frame| {
-                        frame.translate(Vector::new(transform.center.x, transform.center.y));
-                        frame.rotate(iced::Radians(transform.angle));
-                        frame.scale(transform.scale);
-                        frame.translate(Vector::new(-old.center_x(), -old.center_y()));
-
-                        if let Some(thumbnail) = &page.snapshot.thumbnail {
+                    let source = page.source;
+                    let thumbnail = page.snapshot.thumbnail.clone();
+                    let tiles = page.snapshot.tiles.clone();
+                    let ink_view = self.annotations.map(|overlay| {
+                        (
+                            overlay,
+                            crate::annotation::geometry::PageView::new(
+                                old,
+                                page.old_page_points,
+                                page.old_rotation,
+                                page.old_crop,
+                            ),
+                        )
+                    });
+                    animation.with_motion(&mut frame, page, old, target, |frame, transform| {
+                        if let Some(thumbnail) = thumbnail {
                             frame.draw_image(
                                 old,
-                                image::Image::new(thumbnail.clone()).opacity(transform.opacity),
+                                image::Image::new(thumbnail).opacity(transform.opacity),
                             );
                         }
-                        for (bounds, handle) in &page.snapshot.tiles {
+                        for (tile, handle) in tiles {
                             frame.draw_image(
-                                *bounds,
-                                image::Image::new(handle.clone())
+                                tile,
+                                image::Image::new(handle)
                                     .opacity(transform.opacity)
                                     .snap(true),
+                            );
+                        }
+                        if let Some((overlay, view)) = ink_view {
+                            crate::annotation::plate::paint_rigid_ink(
+                                frame,
+                                overlay.state,
+                                source,
+                                view,
+                                transform.opacity,
                             );
                         }
                     });
@@ -783,54 +799,6 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 let viewport_local = Rectangle::with_size(bounds.size());
 
                 renderer.with_translation(origin, |renderer| {
-                    if let Some(animation) = self.animation {
-                        for page in &animation.pages {
-                            if !page.has_image()
-                                || !crate::annotation::render::page_has_content(
-                                    overlay.state,
-                                    page.source,
-                                )
-                            {
-                                continue;
-                            }
-                            let target = match animation.kind {
-                                EditKind::Rotate => {
-                                    let Some(slot) =
-                                        page.to_slot.filter(|slot| pages.contains(slot))
-                                    else {
-                                        continue;
-                                    };
-                                    viewer.page_rect(slot)
-                                }
-                                EditKind::Delete => page.snapshot.rect,
-                            };
-                            let transform = animation.transform(page, target);
-                            let old = page.snapshot.rect;
-                            let mut frame = canvas::Frame::new(renderer, bounds.size());
-                            frame.with_save(|frame| {
-                                frame
-                                    .translate(Vector::new(transform.center.x, transform.center.y));
-                                frame.rotate(iced::Radians(transform.angle));
-                                frame.scale(transform.scale);
-                                frame.translate(Vector::new(-old.center_x(), -old.center_y()));
-                                let old_view = crate::annotation::geometry::PageView::new(
-                                    old,
-                                    page.old_page_points,
-                                    page.old_rotation,
-                                    page.old_crop,
-                                );
-                                crate::annotation::render::draw_page_annotations_unclipped(
-                                    frame,
-                                    overlay.state,
-                                    page.source,
-                                    old_view,
-                                    false,
-                                );
-                            });
-                            renderer.draw_geometry(frame.into_geometry());
-                        }
-                    }
-
                     for page in pages.clone() {
                         if self
                             .animation

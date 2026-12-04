@@ -22,7 +22,7 @@ use resvg::tiny_skia::{
 };
 
 use super::bubble::{BubbleMetrics, BubblePalette, BubbleTail, LaidOutItem, layout_bubble_cached};
-use super::geometry::{PaperFrame, VisPoint};
+use super::geometry::{PageView, PaperFrame, VisPoint};
 use super::model::{Annotation, Shape, TextKind, layout_text_paragraphs, rgba_with_opacity};
 use super::paths;
 
@@ -30,6 +30,9 @@ use super::paths;
 pub const STAMP_DPI: f32 = 216.0;
 /// Maximum pixel dimension for a single page's tight-bounds Stamp appearance bitmap.
 const MAX_STAMP_SIDE_PX: f32 = 4096.0;
+/// Longest side of a live animation ink snapshot. The PDF is already a bitmap
+/// for that interval, so this only has to stay sharp for the motion.
+const MAX_PLATE_SIDE_PX: f32 = 1600.0;
 
 /// Slot-indexed snapshot of annotations prepared on the UI thread (with user rotations
 /// baked in) for engine-thread export, printing, and PDF saving.
@@ -199,6 +202,119 @@ fn draw_annotations_onto_pixmap(
             origin_y,
         );
     }
+}
+
+/// Rasterizes `annotations` into the page picture `view.rect`.
+///
+/// The pixmap is the visible page after rotation and crop, so drawing it with
+/// the picture's transform cannot reveal ink that sits outside the paper.
+pub fn page_ink_image(
+    annotations: &[Annotation],
+    view: PageView,
+) -> Option<iced::widget::image::Handle> {
+    let (width, height, rgba) = page_ink_rgba(annotations, view)?;
+    Some(iced::widget::image::Handle::from_rgba(width, height, rgba))
+}
+
+pub(crate) fn page_ink_rgba(
+    annotations: &[Annotation],
+    view: PageView,
+) -> Option<(u32, u32, Vec<u8>)> {
+    if annotations.is_empty() || view.rect.width < 1.0 || view.rect.height < 1.0 {
+        return None;
+    }
+    let visible = view.visible_paper_rect();
+    if visible.width < 1.0 || visible.height < 1.0 {
+        return None;
+    }
+
+    let long_side = visible
+        .width
+        .max(visible.height)
+        .max(view.rect.width)
+        .max(view.rect.height);
+    let scale = if long_side > MAX_PLATE_SIDE_PX {
+        MAX_PLATE_SIDE_PX / long_side
+    } else {
+        1.0
+    };
+
+    let src_w = (visible.width * scale).round().max(1.0) as u32;
+    let src_h = (visible.height * scale).round().max(1.0) as u32;
+    let mut src = Pixmap::new(src_w, src_h)?;
+    let paper = view.paper_frame();
+    let scaled_paper = PaperFrame {
+        rect: Rectangle {
+            x: paper.rect.x * scale,
+            y: paper.rect.y * scale,
+            width: paper.rect.width * scale,
+            height: paper.rect.height * scale,
+        },
+        page_points: paper.page_points,
+    };
+    draw_annotations_onto_pixmap(
+        &mut src,
+        annotations,
+        scaled_paper,
+        paper.page_points,
+        visible.x * scale,
+        visible.y * scale,
+    );
+
+    let out_w = (view.rect.width * scale).round().max(1.0) as u32;
+    let out_h = (view.rect.height * scale).round().max(1.0) as u32;
+    let pixmap = if view.rotation % 4 == 0 && src_w == out_w && src_h == out_h {
+        src
+    } else {
+        let mut dest = Pixmap::new(out_w, out_h)?;
+        let center = view.center();
+        let xform = Transform::from_translate(
+            (visible.x - view.rect.x) * scale,
+            (visible.y - view.rect.y) * scale,
+        )
+        .post_rotate_at(
+            (view.rotation % 4) as f32 * 90.0,
+            (center.x - view.rect.x) * scale,
+            (center.y - view.rect.y) * scale,
+        );
+        dest.draw_pixmap(
+            0,
+            0,
+            src.as_ref(),
+            &tiny_skia::PixmapPaint {
+                opacity: 1.0,
+                blend_mode: tiny_skia::BlendMode::SourceOver,
+                quality: tiny_skia::FilterQuality::Bilinear,
+            },
+            xform,
+            None,
+        );
+        dest
+    };
+
+    Some((
+        pixmap.width(),
+        pixmap.height(),
+        straight_rgba(pixmap.data()),
+    ))
+}
+
+fn straight_rgba(premultiplied: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(premultiplied.len());
+    for px in premultiplied.chunks_exact(4) {
+        let alpha = px[3];
+        if alpha == 0 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+        } else if alpha == 255 {
+            out.extend_from_slice(px);
+        } else {
+            out.push(((px[0] as u16 * 255) / alpha as u16) as u8);
+            out.push(((px[1] as u16 * 255) / alpha as u16) as u8);
+            out.push(((px[2] as u16 * 255) / alpha as u16) as u8);
+            out.push(alpha);
+        }
+    }
+    out
 }
 
 fn paint_for(color: Color) -> Paint<'static> {
@@ -899,5 +1015,57 @@ mod tests {
         assert!(crop.width > 50.0 && crop.height > 50.0);
         assert!(pixmap.width() > 100 && pixmap.height() > 100);
         assert!(pixmap.data().as_chunks::<4>().0.iter().any(|p| p[3] > 200));
+    }
+
+    #[test]
+    fn page_ink_snapshot_clips_to_the_page_and_rotates_with_it() {
+        use crate::annotation::geometry::PageView;
+        use crate::engine::NormalizedCrop;
+
+        let line = Annotation {
+            id: AnnotationId(7),
+            shape: Shape::Line {
+                start: NormPoint::new(-0.4, 0.5),
+                end: NormPoint::new(0.2, 0.5),
+            },
+            style: AnnotationStyle {
+                stroke_width: 6.0,
+                ..AnnotationStyle::default_shape()
+            },
+            rotation: 0.0,
+        };
+        let portrait = PageView::new(
+            Rectangle::new(Point::new(10.0, 30.0), Size::new(40.0, 80.0)),
+            Size::new(40.0, 80.0),
+            0,
+            NormalizedCrop::FULL,
+        );
+        let (width, height, rgba) = page_ink_rgba(std::slice::from_ref(&line), portrait).unwrap();
+        assert_eq!((width, height), (40, 80));
+        let alpha_at = |x: u32, y: u32| rgba[((y * width + x) * 4 + 3) as usize];
+        assert!(alpha_at(4, 40) > 200, "inside portion stays");
+        assert_eq!(
+            alpha_at(30, 40),
+            0,
+            "the half outside the page is not in the snapshot"
+        );
+
+        let landscape = PageView::new(
+            Rectangle::new(Point::new(10.0, 30.0), Size::new(80.0, 40.0)),
+            Size::new(80.0, 40.0),
+            1,
+            NormalizedCrop::FULL,
+        );
+        let (width, height, rgba) = page_ink_rgba(std::slice::from_ref(&line), landscape).unwrap();
+        assert_eq!((width, height), (80, 40));
+        let alpha_at = |x: u32, y: u32| rgba[((y * width + x) * 4 + 3) as usize];
+        // 90° clockwise: the left side of the portrait paper lands on the top of the view.
+        assert!(
+            alpha_at(40, 4) > 200,
+            "rotated ink follows the page, alpha={}",
+            alpha_at(40, 4)
+        );
+        assert_eq!(alpha_at(40, 30), 0);
+        assert_eq!(alpha_at(8, 20), 0);
     }
 }

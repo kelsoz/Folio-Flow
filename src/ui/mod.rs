@@ -603,12 +603,13 @@ impl Widget<Message, iced::Theme, iced::Renderer> for CursorScope<'_> {
     }
 }
 
-/// Wraps a widget (such as the Sidebar or Organizer thumbnail canvas) and
-/// paints a custom GPU overlay strictly above it in a dedicated `renderer.with_layer`,
-/// so vector annotation meshes never get buried under `frame.draw_image` calls.
+/// Paints `draw_overlay` in a layer above `content`.
+///
+/// Iced draws every mesh in a layer before any image, then text. Thumbnail
+/// vectors have to live in a later layer or the page bitmap covers them.
 pub(crate) fn with_overlay_layer<'a, Message: 'a>(
     content: Element<'a, Message>,
-    draw_overlay: impl Fn(&mut iced::Renderer, Rectangle) + 'a,
+    draw_overlay: impl Fn(&mut iced::Renderer) + 'a,
 ) -> Element<'a, Message> {
     Element::new(OverlayLayer {
         content,
@@ -616,28 +617,22 @@ pub(crate) fn with_overlay_layer<'a, Message: 'a>(
     })
 }
 
-type OverlayDrawFn<'a> = Box<dyn Fn(&mut iced::Renderer, Rectangle) + 'a>;
-
 struct OverlayLayer<'a, Message> {
     content: Element<'a, Message>,
-    draw_overlay: OverlayDrawFn<'a>,
+    draw_overlay: Box<dyn Fn(&mut iced::Renderer) + 'a>,
 }
 
 impl<Message> Widget<Message, iced::Theme, iced::Renderer> for OverlayLayer<'_, Message> {
-    fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
-    }
-
-    fn size_hint(&self) -> Size<Length> {
-        self.content.as_widget().size_hint()
-    }
-
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.content)]
     }
 
     fn diff(&self, tree: &mut Tree) {
         tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
     }
 
     fn layout(
@@ -649,18 +644,6 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for OverlayLayer<'_, 
         self.content
             .as_widget_mut()
             .layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &iced::Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        self.content
-            .as_widget_mut()
-            .operate(&mut tree.children[0], layout, renderer, operation);
     }
 
     fn update(
@@ -729,7 +712,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for OverlayLayer<'_, 
         use iced::advanced::Renderer as _;
         renderer.with_layer(clip, |renderer| {
             renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
-                (self.draw_overlay)(renderer, bounds);
+                (self.draw_overlay)(renderer);
             });
         });
     }
@@ -749,6 +732,18 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for OverlayLayer<'_, 
             viewport,
             translation,
         )
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
     }
 }
 

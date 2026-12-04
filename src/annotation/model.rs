@@ -327,6 +327,78 @@ pub fn layout_text_paragraphs<'a>(
     (paragraphs, cached.total)
 }
 
+/// One visual line of Area Type text that fits inside the text frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AreaTextLine {
+    pub text: String,
+    /// Top of the line, in the same pixel space as [`PositionedParagraph::y_offset`].
+    pub y: f32,
+}
+
+/// Lines of `content` that fit inside an Area Type frame.
+///
+/// Overflow is omitted here instead of clipped with `frame.with_clip`. Iced 0.14
+/// clears the canvas transform inside `with_clip`, so a clip installed under a
+/// page-rotation animation detaches the text from the rotating page.
+pub fn area_text_lines(
+    content: &str,
+    font_px: f32,
+    max_width: f32,
+    max_height: f32,
+    line_height: f32,
+    paragraph_spacing: f32,
+) -> Vec<AreaTextLine> {
+    if content.is_empty() || max_height <= 0.0 {
+        return Vec::new();
+    }
+    let (paragraphs, _) =
+        layout_text_paragraphs(content, font_px, max_width, line_height, paragraph_spacing);
+    let mut lines = Vec::new();
+    for para in paragraphs {
+        if para.y_offset >= max_height {
+            break;
+        }
+        if para.text.is_empty() {
+            continue;
+        }
+        let remaining = max_height - para.y_offset;
+        let laid = Paragraph::with_text(iced_text::Text {
+            content: para.text,
+            bounds: Size::new(max_width.max(font_px), remaining),
+            size: font_px.into(),
+            line_height: iced_text::LineHeight::Relative(line_height.max(1.0)),
+            font: crate::ui::font(),
+            align_x: iced_text::Alignment::Default,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: iced_text::Shaping::Advanced,
+            wrapping: iced_text::Wrapping::WordOrGlyph,
+        });
+        for run in laid.buffer().layout_runs() {
+            if run.line_top + run.line_height > remaining + 0.5 {
+                break;
+            }
+            let Some(start) = run.glyphs.iter().map(|glyph| glyph.start).min() else {
+                continue;
+            };
+            let Some(end) = run.glyphs.iter().map(|glyph| glyph.end).max() else {
+                continue;
+            };
+            if start >= end || end > run.text.len() {
+                continue;
+            }
+            let text = run.text[start..end].trim_end_matches(['\n', '\r']);
+            if text.is_empty() {
+                continue;
+            }
+            lines.push(AreaTextLine {
+                text: text.to_string(),
+                y: para.y_offset + run.line_top,
+            });
+        }
+    }
+    lines
+}
+
 /// Measures rendered text size in logical pixels using the exact platform font,
 /// wrapping, line spacing, and paragraph spacing rules used by `render.rs`.
 pub fn measure_text_px(
@@ -1097,6 +1169,39 @@ mod tests {
         assert!((paras[1].y_offset - font_px * 2.5).abs() < 0.5);
         // Total height: para 1 (30px) + extra gap (20px) + para 2 (30px) = 80px.
         assert!((total.height - font_px * 4.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn area_text_lines_drop_wrapped_overflow_and_later_paragraphs() {
+        let style = AnnotationStyle::default_text();
+        let content = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸\n这段在框外";
+        let font_px = 16.0;
+        let width = 48.0;
+        let box_h = font_px * style.line_height * 2.0;
+        let visible = area_text_lines(
+            content,
+            font_px,
+            width,
+            box_h,
+            style.line_height,
+            style.paragraph_spacing,
+        );
+        let full = area_text_lines(
+            content,
+            font_px,
+            width,
+            10_000.0,
+            style.line_height,
+            style.paragraph_spacing,
+        );
+        assert!(!visible.is_empty());
+        assert!(visible.len() < full.len());
+        assert!(visible.iter().all(|line| !line.text.contains('段')));
+        assert!(
+            visible
+                .iter()
+                .all(|line| line.y + font_px * style.line_height <= box_h + 0.75)
+        );
     }
 
     #[test]

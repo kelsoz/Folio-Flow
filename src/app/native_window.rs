@@ -72,6 +72,24 @@ pub(super) fn window_border_color(palette: Palette) -> u32 {
     colorref(palette.border)
 }
 
+/// `DWMWA_COLOR_DEFAULT`: let DWM paint the frame. With "accent color on title
+/// bars and window borders" enabled, DWM itself uses the accent only while the
+/// window is active. macOS has no such setting.
+#[cfg(any(windows, test))]
+const SYSTEM_BORDER: u32 = 0xFFFF_FFFF;
+
+/// Windows-only border choice. When the system accent-on-borders setting is on,
+/// return [`SYSTEM_BORDER`] so the window frame keeps the built-in active and
+/// inactive colors. Otherwise keep Folio Flow's own border.
+#[cfg(any(windows, test))]
+fn border_color_with_accent(app_border: u32, prevalence: Option<u32>) -> u32 {
+    if prevalence == Some(1) {
+        SYSTEM_BORDER
+    } else {
+        app_border
+    }
+}
+
 pub(super) fn window_canvas_color(palette: Palette) -> u32 {
     colorref(palette.canvas)
 }
@@ -131,8 +149,8 @@ fn shape_window(window: &dyn window::Window, border_color: u32, canvas_color: u3
 
         use windows::Win32::Foundation::HWND;
         use windows::Win32::Graphics::Dwm::{
-            DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-            DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, DwmSetWindowAttribute,
+            DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
+            DwmSetWindowAttribute,
         };
         use windows::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
 
@@ -141,6 +159,7 @@ fn shape_window(window: &dyn window::Window, border_color: u32, canvas_color: u3
         let dark_mode = u32::from(dark);
 
         CANVAS_COLOR.store(canvas_color, Ordering::Release);
+        APP_BORDER_COLOR.store(border_color, Ordering::Release);
         install_frame_subclass(hwnd);
         crate::instance::set_window_handle(hwnd.0 as isize);
 
@@ -155,12 +174,7 @@ fn shape_window(window: &dyn window::Window, border_color: u32, canvas_color: u3
                 (&dark_mode as *const u32).cast(),
                 std::mem::size_of::<u32>() as u32,
             );
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_BORDER_COLOR,
-                (&border_color as *const u32).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
+            apply_frame_border(hwnd);
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
@@ -172,12 +186,62 @@ fn shape_window(window: &dyn window::Window, border_color: u32, canvas_color: u3
 
     #[cfg(target_os = "macos")]
     {
+        // No accent-on-border setting on macOS. Leave the system title bar alone.
         macos::configure_window(window, dark);
         let _ = (border_color, canvas_color);
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (window, border_color, canvas_color, dark);
+}
+
+#[cfg(windows)]
+fn apply_frame_border(hwnd: windows::Win32::Foundation::HWND) {
+    use std::sync::atomic::Ordering;
+
+    use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
+
+    let color = effective_window_border(APP_BORDER_COLOR.load(Ordering::Acquire));
+    // SAFETY: `hwnd` is the live window, and `color` is a COLORREF dword.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&color as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn effective_window_border(app_border: u32) -> u32 {
+    use windows::core::w;
+
+    border_color_with_accent(app_border, dwm_dword(w!("ColorPrevalence")))
+}
+
+#[cfg(windows)]
+fn dwm_dword(name: windows::core::PCWSTR) -> Option<u32> {
+    use std::ffi::c_void;
+
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::w;
+
+    let mut value = 0_u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: `value` is a stack dword matching `size` and `RRF_RT_REG_DWORD`.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\DWM"),
+            name,
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut value as *mut u32).cast::<c_void>()),
+            Some(&mut size),
+        )
+    };
+    status.is_ok().then_some(value)
 }
 
 #[cfg(target_os = "macos")]
@@ -1420,6 +1484,8 @@ static PENDING_TOOL_CURSOR: std::sync::atomic::AtomicU8 = std::sync::atomic::Ato
 #[cfg(windows)]
 static CANVAS_COLOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 #[cfg(windows)]
+static APP_BORDER_COLOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(windows)]
 static CANVAS_BRUSHES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<u32, isize>>,
 > = std::sync::LazyLock::new(Default::default);
@@ -2026,9 +2092,13 @@ unsafe extern "system" fn frame_subclass(
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongW, GetWindowRect, HTCLIENT, IsZoomed,
         NCCALCSIZE_PARAMS, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetWindowPos, WM_COPYDATA,
-        WM_DPICHANGED, WM_ERASEBKGND, WM_KILLFOCUS, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
-        WM_SETCURSOR, WindowFromPoint,
+        WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_KILLFOCUS, WM_NCCALCSIZE,
+        WM_NCDESTROY, WM_NCHITTEST, WM_SETCURSOR, WM_SETTINGCHANGE, WindowFromPoint,
     };
+
+    if message == WM_SETTINGCHANGE || message == WM_DWMCOLORIZATIONCOLORCHANGED {
+        apply_frame_border(hwnd);
+    }
 
     if message == WM_DPICHANGED {
         let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
@@ -2571,5 +2641,16 @@ mod tests {
         let top_left_flipped =
             macos::view_point_to_logical(macos::CGPoint { x: 120.0, y: 60.0 }, bounds, true);
         assert_eq!(top_left_flipped, iced::Point::new(120.0, 60.0));
+    }
+
+    #[test]
+    fn accent_border_is_left_to_the_system_frame() {
+        let app = 0x00C8_C4C0;
+        assert_eq!(
+            super::border_color_with_accent(app, Some(1)),
+            super::SYSTEM_BORDER
+        );
+        assert_eq!(super::border_color_with_accent(app, Some(0)), app);
+        assert_eq!(super::border_color_with_accent(app, None), app);
     }
 }

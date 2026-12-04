@@ -73,6 +73,7 @@ impl App {
                 self.tab.order.reset(self.tab.viewer.page_count());
                 self.tab.edits.reset(self.tab.viewer.page_count());
                 self.tab.viewer_order.reset(self.tab.viewer.page_count());
+                self.sync_wheel_zoom();
                 self.tab.navigation.clear();
                 self.jobs.pending_edit = None;
                 self.jobs.pending_job = None;
@@ -552,6 +553,7 @@ impl App {
             &self.tab.edits.current().order,
             &invalidated,
         );
+        self.sync_wheel_zoom();
         self.sidebar.update_document(&info);
         self.tab.order = self.tab.edits.current().order.clone();
         self.tab.viewer_order = self.tab.edits.current().order.clone();
@@ -731,6 +733,7 @@ impl App {
             annotation_mode: self.tab.annotation.mode_open,
             annotation_selected: self.tab.annotation.selected().is_some(),
             annotation_text_editing: self.tab.annotation.is_text_editing(),
+            tab_count: self.live_tab_count(),
         }
     }
 

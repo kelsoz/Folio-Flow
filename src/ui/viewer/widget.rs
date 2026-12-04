@@ -231,13 +231,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 };
 
                 let is_lines = matches!(delta, mouse::ScrollDelta::Lines { .. });
-                let single_page_wheel = self.viewer.page_count() == 1
-                    && state.modifiers.is_empty()
-                    && matches!(delta, mouse::ScrollDelta::Lines { y, .. } if *y != 0.0);
                 let should_zoom = if self.viewer.wheel_zoom_default && is_lines {
                     !state.modifiers.command()
                 } else {
-                    state.modifiers.command() || single_page_wheel
+                    state.modifiers.command()
                 };
                 if should_zoom {
                     let dy = match *delta {

@@ -485,6 +485,7 @@ impl App {
         self.motion.set_find(self.tab.find.open);
         self.sync_reader_viewport();
         self.refresh_page_input();
+        self.sync_wheel_zoom();
         self.touch_active_tab_seq();
         self.sync_active_tab_slot();
         self.trim_dormant_tab_caches();
@@ -612,6 +613,21 @@ impl App {
             (pos + live.len() - 1) % live.len()
         };
         self.select_tab(live[next_pos])
+    }
+
+    /// `1`–`8` select that tab in the visible order. `9` selects the last tab.
+    pub(super) fn select_numbered_tab(&mut self, number: u8) -> Task<Message> {
+        let mut live = self
+            .tab_slots
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, slot)| (!slot.closing).then_some(idx));
+        let slot = match number {
+            1..=8 => live.nth(usize::from(number - 1)),
+            9 => live.next_back(),
+            _ => None,
+        };
+        slot.map_or_else(Task::none, |slot| self.select_tab(slot))
     }
 
     pub(super) fn open_in_tab(&mut self, path: PathBuf) -> Task<Message> {

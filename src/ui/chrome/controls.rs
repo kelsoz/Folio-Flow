@@ -268,7 +268,7 @@ pub(super) fn read_tools_at(
                         app,
                         ToolbarControl::FitWidth,
                         Icon::FitWidth,
-                        lang.pick("适合宽度  Ctrl+1", "Fit width  Ctrl+1"),
+                        lang.pick("适合宽度", "Fit width"),
                         when_open(Message::Fit(Fit::Width)),
                         doc.is_some() && app.tab.viewer.is_fitted_to_current(Fit::Width),
                     ))
@@ -276,7 +276,7 @@ pub(super) fn read_tools_at(
                         app,
                         ToolbarControl::FitPage,
                         Icon::FitPage,
-                        lang.pick("适合页面  Ctrl+2", "Fit page  Ctrl+2"),
+                        lang.pick("适合页面", "Fit page"),
                         when_open(Message::Fit(Fit::Page)),
                         doc.is_some() && app.tab.viewer.is_fitted_to_current(Fit::Page),
                     ));

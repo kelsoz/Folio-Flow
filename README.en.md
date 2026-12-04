@@ -115,7 +115,9 @@ Download `Folio-Flow-…-macOS-Universal.zip` from [GitHub Releases](https://git
 | Action | Shortcut |
 |---|---|
 | Open / Close current tab or document | `Ctrl+O` / `Ctrl+W` |
-| Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Next / previous tab | `Ctrl+PageDown` / `Ctrl+PageUp` or `Ctrl+Tab` / `Ctrl+Shift+Tab` (Control on both platforms) |
+| Select tab by position | `Ctrl+1` through `Ctrl+8` select in order. `Ctrl+9` selects the last tab. |
+| Copy current file path | `Ctrl+Shift+C` on Windows, `Cmd+Option+C` on macOS |
 | Save / Save As | `Ctrl+S` / `Ctrl+Shift+S` |
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Y` or `Ctrl+Shift+Z` |
 | Rotate left / right | `Ctrl+Shift+R` / `Ctrl+R` |
@@ -123,15 +125,14 @@ Download `Folio-Flow-…-macOS-Universal.zip` from [GitHub Releases](https://git
 | Find / next / previous match | `Ctrl+F` / `Enter` / `Shift+Enter` (or `F3` / `Shift+F3`) |
 | Print / Export | `Ctrl+P` / `Ctrl+E` |
 | Copy / Select all / Cancel or dismiss | `Ctrl+C` / `Ctrl+A` / `Esc` |
-| Zoom in / out / actual size | `Ctrl++` / `Ctrl+−` / `Ctrl+0`; `Ctrl+wheel` to zoom |
-| Reader: fit width / page | `Ctrl+1` / `Ctrl+2` |
+| Zoom in / out / actual size | `Ctrl++` / `Ctrl+−` / `Ctrl+0`. Hold Ctrl to swap wheel scrolling and zooming. |
 | Toggle sidebar | `Ctrl+B` |
 | Fullscreen presentation from first / current page | `F5` / `Shift+F5` (`Esc` to exit) |
 | Immersive mode / restore chrome | `Tab` (ignored during presentation) |
 | Grab pan | Hold middle mouse button (`Space` + drag in annotation mode) |
 | Windows top background | Hold to drag; double-click to maximize / restore |
 
-> On macOS, use `Cmd` in place of `Ctrl`.
+> On macOS, use `Cmd` in place of `Ctrl` unless indicated otherwise. The **Single-page wheel** setting applies to images and one-page PDFs and defaults to scrolling.
 
 ## Build locally
 

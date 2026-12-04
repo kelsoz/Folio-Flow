@@ -1145,22 +1145,9 @@ mod platform {
                 MOD_COMMAND,
                 MenuCommand::ZoomReset,
             );
-            add_command_item(
-                view_menu,
-                target,
-                l.fit_width,
-                "1",
-                MOD_COMMAND,
-                MenuCommand::FitWidth,
-            );
-            add_command_item(
-                view_menu,
-                target,
-                l.fit_page,
-                "2",
-                MOD_COMMAND,
-                MenuCommand::FitPage,
-            );
+            // Leave Cmd+digits available for tab selection.
+            add_command_item(view_menu, target, l.fit_width, "", 0, MenuCommand::FitWidth);
+            add_command_item(view_menu, target, l.fit_page, "", 0, MenuCommand::FitPage);
             add_separator(view_menu);
             add_command_item(
                 view_menu,

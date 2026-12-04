@@ -1473,11 +1473,12 @@ fn context_specific_digit_shortcuts_keep_their_distinct_actions() {
     let _ = app.key_pressed(Key::Character("0".into()), keyboard::Modifiers::COMMAND);
     assert_eq!(app.tab.viewer.zoom(), 1.0);
 
-    app.tab.viewer.set_fit(Fit::Page);
-    let _ = app.key_pressed(Key::Character("1".into()), keyboard::Modifiers::COMMAND);
-    assert_eq!(app.tab.viewer.fit(), Fit::Width);
-    let _ = app.key_pressed(Key::Character("2".into()), keyboard::Modifiers::COMMAND);
-    assert_eq!(app.tab.viewer.fit(), Fit::Page);
+    app.tab.viewer.zoom_to(2.0, None);
+    for digit in ["1", "2"] {
+        let _ = app.key_pressed(Key::Character(digit.into()), keyboard::Modifiers::COMMAND);
+        assert_eq!(app.tab.viewer.fit(), Fit::Manual);
+        assert_eq!(app.tab.viewer.zoom(), 2.0);
+    }
 
     let _ = app.update(Message::SetView(ViewMode::Organizer));
     app.tab.organizer.track = organizer::DEFAULT_TRACK + 40.0;
@@ -3742,6 +3743,35 @@ fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edi
     let _ = app.update(Message::Undo);
     assert!(!app.tab.annotation.has_any_annotations());
     assert!(!app.is_dirty());
+}
+
+#[test]
+fn wheel_preference_follows_page_edits_and_numbered_tab_switches() {
+    let image = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/icon/folio.png");
+    let (mut app, _) = App::boot(Options {
+        file: Some(image),
+        ..Options::default()
+    });
+    let _ = app.update(Message::SetSinglePageWheel(WheelBehavior::Zoom));
+    settle(&mut app, |a| a.tab.viewer.page_count() == 1);
+    assert!(app.tab.viewer.wheel_zoom_default());
+
+    let _ = app.update(Message::InsertBlankPage);
+    settle(&mut app, |a| a.tab.viewer.page_count() == 2);
+    assert!(!app.tab.viewer.wheel_zoom_default());
+    let _ = app.update(Message::Undo);
+    settle(&mut app, |a| a.tab.viewer.page_count() == 1);
+    assert!(app.tab.viewer.wheel_zoom_default());
+
+    let _ = app.update(Message::Open(Some(fixture_path())));
+    settle(&mut app, |a| a.tab.viewer.page_count() > 1);
+    assert!(!app.tab.viewer.wheel_zoom_default());
+    let _ = app.update(Message::SetSinglePageWheel(WheelBehavior::Scroll));
+    let _ = app.key_pressed(Key::Character("1".into()), keyboard::Modifiers::COMMAND);
+    assert_eq!(app.tab.viewer.page_count(), 1);
+    assert!(!app.tab.viewer.wheel_zoom_default());
+    let _ = app.key_pressed(Key::Character("9".into()), keyboard::Modifiers::COMMAND);
+    assert_eq!(app.tab.document_path(), Some(fixture_path().as_path()));
 }
 
 #[test]

@@ -37,6 +37,23 @@ pub enum WheelBehavior {
     Zoom,
 }
 
+/// Whether a plain mouse wheel should zoom.
+///
+/// Single-page documents follow `single_page`. Every other document, including
+/// multi-page PDFs, follows `document` and ignores the single-page habit.
+pub fn wheel_zooms_by_default(
+    page_count: u32,
+    single_page: WheelBehavior,
+    document: WheelBehavior,
+) -> bool {
+    let behavior = if page_count == 1 {
+        single_page
+    } else {
+        document
+    };
+    behavior == WheelBehavior::Zoom
+}
+
 /// UI highlight / accent color preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -305,6 +322,30 @@ pub fn load_open_in_tabs() -> bool {
 
 pub fn save_open_in_tabs(open_in_tabs: bool) -> io::Result<()> {
     write_bool_flag("open-in-tabs.txt", open_in_tabs)
+}
+
+/// Wheel habit for a one-page document. Multi-page documents ignore this.
+pub fn load_single_page_wheel() -> WheelBehavior {
+    let Some(raw) =
+        directory().and_then(|dir| std::fs::read_to_string(dir.join("single-page-wheel.txt")).ok())
+    else {
+        return WheelBehavior::Scroll;
+    };
+    match raw.trim() {
+        "zoom" => WheelBehavior::Zoom,
+        _ => WheelBehavior::Scroll,
+    }
+}
+
+pub fn save_single_page_wheel(behavior: WheelBehavior) -> io::Result<()> {
+    let code = match behavior {
+        WheelBehavior::Scroll => "scroll",
+        WheelBehavior::Zoom => "zoom",
+    };
+    write_bytes_atomic(
+        &config_path("single-page-wheel.txt")?,
+        format!("{code}\n").as_bytes(),
+    )
 }
 
 pub fn load_window_preferences() -> WindowPreferences {
@@ -833,5 +874,35 @@ mod tests {
             .unwrap();
         assert_eq!(loaded, saved);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn single_page_wheel_does_not_change_multi_page_documents() {
+        use super::WheelBehavior;
+        assert!(!super::wheel_zooms_by_default(
+            3,
+            WheelBehavior::Zoom,
+            WheelBehavior::Scroll
+        ));
+        assert!(super::wheel_zooms_by_default(
+            3,
+            WheelBehavior::Scroll,
+            WheelBehavior::Zoom
+        ));
+        assert!(super::wheel_zooms_by_default(
+            1,
+            WheelBehavior::Zoom,
+            WheelBehavior::Scroll
+        ));
+        assert!(!super::wheel_zooms_by_default(
+            1,
+            WheelBehavior::Scroll,
+            WheelBehavior::Zoom
+        ));
+        assert!(!super::wheel_zooms_by_default(
+            0,
+            WheelBehavior::Zoom,
+            WheelBehavior::Scroll
+        ));
     }
 }

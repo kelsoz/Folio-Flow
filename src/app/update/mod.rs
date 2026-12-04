@@ -489,6 +489,10 @@ impl App {
                 self.handle_set_wheel_behavior(behavior);
                 Task::none()
             }
+            Message::SetSinglePageWheel(behavior) => {
+                self.handle_set_single_page_wheel(behavior);
+                Task::none()
+            }
             Message::SetAccentStyle(accent) => {
                 self.handle_set_accent_style(accent);
                 Task::none()
@@ -599,6 +603,8 @@ impl App {
             Message::SelectTab(index) => self.select_tab(index),
             Message::CloseTab(index) => self.request_close_tab(index),
             Message::StepTab(delta) => self.step_tab(delta),
+            Message::SelectNumberedTab(number) => self.select_numbered_tab(number),
+            Message::CopyDocumentPath => self.copy_document_path(),
             Message::TabHover { index, hovered } => {
                 self.handle_tab_hover(index, hovered);
                 Task::none()

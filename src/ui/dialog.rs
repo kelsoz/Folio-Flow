@@ -281,6 +281,38 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
     shell(app, size, content.into())
 }
 
+fn wheel_options(
+    app: &App,
+    selected: crate::preferences::WheelBehavior,
+    change: fn(crate::preferences::WheelBehavior) -> Message,
+) -> Element<'_, Message> {
+    use crate::preferences::WheelBehavior;
+
+    let p = app.palette;
+    let lang = app.language;
+    let choice_for = |label: &'static str, behavior: WheelBehavior| {
+        let active = selected == behavior;
+        choice(
+            label,
+            active,
+            true,
+            if active {
+                Message::DialogIgnore
+            } else {
+                change(behavior)
+            },
+            p,
+        )
+    };
+    segment(
+        vec![
+            choice_for(lang.pick("滚动", "Scroll"), WheelBehavior::Scroll),
+            choice_for(lang.pick("缩放", "Zoom"), WheelBehavior::Zoom),
+        ],
+        p,
+    )
+}
+
 fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'a, Message> {
     use crate::preferences::ThemeMode;
     let p = app.palette;
@@ -393,6 +425,31 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
                     Message::ToggleOpenInTabs
                 },)
             ]
+            .align_y(Center),
+        )
+        .push(rule(p))
+        .push(
+            row![
+                column![
+                    text(lang.pick("单页滚轮行为", "Single-page wheel")).size(13),
+                    note(
+                        lang.pick(
+                            "在单张图片或单页 PDF 上滚动鼠标滚轮时",
+                            "Mouse wheel action for an image or a one-page PDF",
+                        ),
+                        p,
+                    )
+                ]
+                .spacing(4)
+                .width(Fill),
+                container(wheel_options(
+                    app,
+                    app.single_page_wheel,
+                    Message::SetSinglePageWheel
+                ))
+                .width(140)
+            ]
+            .spacing(12)
             .align_y(Center),
         );
     if cfg!(windows) && app.chrome_style == theme::ChromeStyle::Windows {
@@ -535,7 +592,7 @@ fn view_about<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Mess
 }
 
 fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Message> {
-    use crate::preferences::{AccentStyle, FontRendering, WheelBehavior};
+    use crate::preferences::{AccentStyle, FontRendering};
     let p = app.palette;
     let lang = app.language;
 
@@ -579,28 +636,6 @@ fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column
         vec![
             font_choice(lang.pick("饱满", "Rich"), FontRendering::Full),
             font_choice(lang.pick("锐利", "Sharp"), FontRendering::Sharp),
-        ],
-        p,
-    );
-
-    let wheel_choice = |label: &'static str, behavior: WheelBehavior| {
-        let active = app.hidden.wheel_behavior == behavior;
-        choice(
-            label,
-            active,
-            true,
-            if active {
-                Message::DialogIgnore
-            } else {
-                Message::SetWheelBehavior(behavior)
-            },
-            p,
-        )
-    };
-    let wheel_options = segment(
-        vec![
-            wheel_choice(lang.pick("滚动", "Scroll"), WheelBehavior::Scroll),
-            wheel_choice(lang.pick("缩放", "Zoom"), WheelBehavior::Zoom),
         ],
         p,
     );
@@ -679,18 +714,23 @@ fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column
         .push(
             row![
                 column![
-                    text(lang.pick("默认滚轮行为", "Default wheel")).size(13),
+                    text(lang.pick("多页滚轮行为", "Multi-page wheel")).size(13),
                     note(
                         lang.pick(
-                            "设为缩放时，按住 Ctrl + 滚轮改为滚动",
-                            "When set to Zoom, Ctrl + wheel scrolls instead",
+                            "在多页 PDF 上滚动鼠标滚轮时",
+                            "Mouse wheel action for a multi-page PDF",
                         ),
                         p,
                     )
                 ]
                 .spacing(4)
                 .width(Fill),
-                container(wheel_options).width(140)
+                container(wheel_options(
+                    app,
+                    app.hidden.wheel_behavior,
+                    Message::SetWheelBehavior
+                ))
+                .width(140)
             ]
             .spacing(12)
             .align_y(Center),
@@ -1583,7 +1623,12 @@ mod tests {
             super::super::view_at(&app, size),
         );
         ui.click("English").unwrap();
+        ui.click("缩放").unwrap();
         let messages: Vec<_> = ui.into_messages().collect();
+        assert!(messages.iter().any(|message| matches!(
+            message,
+            Message::SetSinglePageWheel(crate::preferences::WheelBehavior::Zoom)
+        )));
         assert!(
             messages
                 .iter()

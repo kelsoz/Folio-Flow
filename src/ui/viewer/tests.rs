@@ -1469,13 +1469,27 @@ fn widget_tells_a_click_from_a_drag() {
 
 #[test]
 fn single_page_wheel_zooms_at_cursor_but_pixel_scrolling_still_pans() {
-    let viewer = viewer(1);
+    let mut viewer = viewer(1);
+    let point = Point::new(420.0, 250.0);
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         Size::new(800.0, 600.0),
         view(&viewer, Palette::DARK, None, |interaction| interaction),
     );
-    let point = Point::new(420.0, 250.0);
+    ui.point_at(point);
+    ui.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+        delta: ScrollDelta::Lines { x: 0.0, y: -1.0 },
+    })]);
+    assert!(
+        matches!(ui.into_messages().next(), Some(Interaction::Scrolled { dy, .. }) if dy > 0.0)
+    );
+
+    viewer.set_wheel_zoom_default(true);
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(800.0, 600.0),
+        view(&viewer, Palette::DARK, None, |interaction| interaction),
+    );
     ui.point_at(point);
     for delta in [
         ScrollDelta::Lines { x: 0.0, y: 1.0 },

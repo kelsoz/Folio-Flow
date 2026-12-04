@@ -84,6 +84,7 @@ pub struct App {
     pub recent_files: Vec<PathBuf>,
     pub remember_reading: bool,
     pub open_in_tabs: bool,
+    pub single_page_wheel: crate::preferences::WheelBehavior,
     reading_store: crate::reading::Store,
     reading_path: Option<PathBuf>,
     export_prefs: Option<crate::preferences::ExportPreferences>,
@@ -264,6 +265,11 @@ impl App {
             },
             remember_reading: !cfg!(test) && crate::preferences::load_remember(),
             open_in_tabs: cfg!(test) || crate::preferences::load_open_in_tabs(),
+            single_page_wheel: if cfg!(test) {
+                crate::preferences::WheelBehavior::Scroll
+            } else {
+                crate::preferences::load_single_page_wheel()
+            },
             reading_store: crate::reading::Store::default(),
             reading_path: if cfg!(test) {
                 None

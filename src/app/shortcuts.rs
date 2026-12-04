@@ -21,7 +21,6 @@ use iced::keyboard::{self, Key, key::Named};
 
 use crate::annotation::tool::{ToolId, tool_by_shortcut};
 use crate::app::ViewMode;
-use crate::ui::viewer::Fit;
 
 /// Immutable snapshot of the active UI/interaction scopes when a key is pressed.
 #[derive(Debug, Clone, Copy, Default)]
@@ -33,6 +32,8 @@ pub(super) struct ShortcutContext {
     pub annotation_mode: bool,
     pub annotation_selected: bool,
     pub annotation_text_editing: bool,
+    /// Number of live tabs, excluding ones that are closing.
+    pub tab_count: usize,
 }
 
 /// Semantic action produced by resolving a keyboard shortcut.
@@ -57,6 +58,8 @@ pub(super) enum ShortcutAction {
     Redo,
     Rotate(i8),
     StepTab(i8),
+    SelectNumberedTab(u8),
+    CopyDocumentPath,
     CloseTab,
     StartPresentation { from_current: bool },
 
@@ -75,7 +78,6 @@ pub(super) enum ShortcutAction {
     ReaderSelectAll,
     ZoomStep(i8),
     ZoomReset,
-    Fit(Fit),
     NavigateBack,
     NavigateForward,
     StepPage(i32),
@@ -113,10 +115,11 @@ impl ShortcutAction {
             Self::Redo => Some(Message::Redo),
             Self::Rotate(turns) => Some(Message::Rotate(turns)),
             Self::StepTab(delta) => Some(Message::StepTab(delta)),
+            Self::SelectNumberedTab(number) => Some(Message::SelectNumberedTab(number)),
+            Self::CopyDocumentPath => Some(Message::CopyDocumentPath),
             Self::CloseTab => Some(Message::CloseDocument),
             Self::ZoomStep(step) => Some(Message::ZoomStep(step)),
             Self::ZoomReset => Some(Message::ZoomReset),
-            Self::Fit(fit) => Some(Message::Fit(fit)),
             Self::NavigateBack => Some(Message::NavigateBack),
             Self::NavigateForward => Some(Message::NavigateForward),
             Self::SetView(mode) => Some(Message::SetView(mode)),
@@ -234,7 +237,7 @@ fn text_edit_scope(
 
 /// Scope 3: Shared document commands (`Cmd/Ctrl` shortcuts and `F5` presentation launch).
 fn global_document_scope(
-    _ctx: ShortcutContext,
+    ctx: ShortcutContext,
     key: &Key,
     modifiers: keyboard::Modifiers,
 ) -> KeyOutcome {
@@ -251,6 +254,36 @@ fn global_document_scope(
         } else {
             1
         }));
+    }
+
+    let copy_path = keyboard::Modifiers::COMMAND
+        | if cfg!(target_os = "macos") {
+            keyboard::Modifiers::ALT
+        } else {
+            keyboard::Modifiers::SHIFT
+        };
+    if modifiers == copy_path
+        && matches!(key.as_ref(), Key::Character(ch) if ch.eq_ignore_ascii_case("c"))
+    {
+        return KeyOutcome::Action(ShortcutAction::CopyDocumentPath);
+    }
+
+    if ctx.tab_count > 1 {
+        match key.as_ref() {
+            Key::Named(Named::PageDown) if modifiers == keyboard::Modifiers::CTRL => {
+                return KeyOutcome::Action(ShortcutAction::StepTab(1));
+            }
+            Key::Named(Named::PageUp) if modifiers == keyboard::Modifiers::CTRL => {
+                return KeyOutcome::Action(ShortcutAction::StepTab(-1));
+            }
+            Key::Character(ch)
+                if modifiers == keyboard::Modifiers::COMMAND
+                    && let [digit @ b'1'..=b'9'] = ch.as_bytes() =>
+            {
+                return KeyOutcome::Action(ShortcutAction::SelectNumberedTab(digit - b'0'));
+            }
+            _ => {}
+        }
     }
 
     if !modifiers.command() {
@@ -410,8 +443,6 @@ fn reader_scope(_ctx: ShortcutContext, key: &Key, modifiers: keyboard::Modifiers
         Key::Character("=" | "+") if command => ShortcutAction::ZoomStep(1),
         Key::Character("-") if command => ShortcutAction::ZoomStep(-1),
         Key::Character("0") if command => ShortcutAction::ZoomReset,
-        Key::Character("1") if command => ShortcutAction::Fit(Fit::Width),
-        Key::Character("2") if command => ShortcutAction::Fit(Fit::Page),
         Key::Named(Named::ArrowLeft) if modifiers.alt() && !command && !modifiers.shift() => {
             ShortcutAction::NavigateBack
         }
@@ -596,6 +627,60 @@ mod tests {
                 dx_px: 0.0,
                 dy_px: 10.0
             })
+        );
+    }
+
+    #[test]
+    fn copy_path_uses_the_platform_chord_without_stealing_copy() {
+        let key = Key::Character("c".into());
+        #[cfg(target_os = "macos")]
+        let chord = keyboard::Modifiers::COMMAND | keyboard::Modifiers::ALT;
+        #[cfg(not(target_os = "macos"))]
+        let chord = keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT;
+        assert_eq!(
+            resolve(ShortcutContext::default(), &key, chord),
+            Some(ShortcutAction::CopyDocumentPath)
+        );
+        assert_eq!(
+            resolve(reader_ctx(), &key, keyboard::Modifiers::COMMAND),
+            Some(ShortcutAction::CopySelection)
+        );
+    }
+
+    #[test]
+    fn numbered_tabs_and_page_keys_switch_only_when_several_tabs_are_open() {
+        let one = ShortcutContext {
+            tab_count: 1,
+            ..reader_ctx()
+        };
+        let several = ShortcutContext {
+            tab_count: 4,
+            ..reader_ctx()
+        };
+        let command = keyboard::Modifiers::COMMAND;
+        let ctrl = keyboard::Modifiers::CTRL;
+        for digit in ["1", "2"] {
+            assert_eq!(resolve(one, &Key::Character(digit.into()), command), None);
+        }
+        assert_eq!(
+            resolve(several, &Key::Character("1".into()), command),
+            Some(ShortcutAction::SelectNumberedTab(1))
+        );
+        assert_eq!(
+            resolve(several, &Key::Character("9".into()), command),
+            Some(ShortcutAction::SelectNumberedTab(9))
+        );
+        assert_eq!(
+            resolve(several, &Key::Named(Named::PageDown), ctrl),
+            Some(ShortcutAction::StepTab(1))
+        );
+        assert_eq!(
+            resolve(several, &Key::Named(Named::PageUp), ctrl),
+            Some(ShortcutAction::StepTab(-1))
+        );
+        assert_eq!(
+            resolve(one, &Key::Named(Named::PageDown), ctrl),
+            Some(ShortcutAction::ScrollViewport(1.0))
         );
     }
 }

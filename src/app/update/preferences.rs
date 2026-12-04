@@ -75,12 +75,43 @@ impl App {
             return;
         }
         self.hidden.wheel_behavior = behavior;
-        self.tab
-            .viewer
-            .set_wheel_zoom_default(behavior == WheelBehavior::Zoom);
+        self.sync_wheel_zoom();
         if !cfg!(test) {
             let _ = crate::preferences::save_hidden_preferences(self.hidden);
         }
+    }
+
+    pub(super) fn handle_set_single_page_wheel(&mut self, behavior: WheelBehavior) {
+        if self.single_page_wheel == behavior {
+            return;
+        }
+        self.single_page_wheel = behavior;
+        self.sync_wheel_zoom();
+        if !cfg!(test) {
+            let _ = crate::preferences::save_single_page_wheel(behavior);
+        }
+    }
+
+    pub(crate) fn sync_wheel_zoom(&mut self) {
+        self.tab
+            .viewer
+            .set_wheel_zoom_default(crate::preferences::wheel_zooms_by_default(
+                self.tab.viewer.page_count(),
+                self.single_page_wheel,
+                self.hidden.wheel_behavior,
+            ));
+    }
+
+    pub(super) fn copy_document_path(&mut self) -> Task<Message> {
+        let Some(path) = self.tab.document_path() else {
+            return Task::none();
+        };
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        self.notify(
+            self.language.pick("已复制文件路径", "Copied file path"),
+            Tone::Info,
+        );
+        iced::clipboard::write(path.display().to_string())
     }
 
     pub(super) fn handle_set_accent_style(&mut self, accent: AccentStyle) {

@@ -334,6 +334,7 @@ pub enum Message {
     SetChromeStyle(theme::ChromeStyle),
     SetFontRendering(FontRendering),
     SetWheelBehavior(WheelBehavior),
+    SetSinglePageWheel(WheelBehavior),
     SetAccentStyle(AccentStyle),
     ToggleRemember,
     ToggleOpenInTabs,
@@ -375,6 +376,8 @@ pub enum Message {
     SelectTab(usize),
     CloseTab(usize),
     StepTab(i8),
+    SelectNumberedTab(u8),
+    CopyDocumentPath,
     TabHover {
         index: usize,
         hovered: bool,

@@ -115,7 +115,9 @@ brew upgrade --cask folio-flow
 | 操作 | 快捷键 |
 |---|---|
 | 打开 / 关闭当前标签或文档 | `Ctrl+O` / `Ctrl+W` |
-| 切换下一个 / 上一个标签页 | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| 切换下一个 / 上一个标签页 | `Ctrl+PageDown` / `Ctrl+PageUp`，也可用 `Ctrl+Tab` / `Ctrl+Shift+Tab`（两个系统均用 Ctrl） |
+| 跳到指定标签页 | `Ctrl+1` 至 `Ctrl+8` 按顺序选择，`Ctrl+9` 选最后一个 |
+| 复制当前文件路径 | Windows 按 `Ctrl+Shift+C`，macOS 按 `Cmd+Option+C` |
 | 保存 / 另存为 | `Ctrl+S` / `Ctrl+Shift+S` |
 | 撤销 / 重做 | `Ctrl+Z` / `Ctrl+Y` 或 `Ctrl+Shift+Z` |
 | 左旋 / 右旋 | `Ctrl+Shift+R` / `Ctrl+R` |
@@ -123,15 +125,14 @@ brew upgrade --cask folio-flow
 | 搜索 / 下一个 / 上一个结果 | `Ctrl+F` / `Enter` / `Shift+Enter`（或 `F3` / `Shift+F3`） |
 | 打印 / 导出 | `Ctrl+P` / `Ctrl+E` |
 | 复制 / 全选 / 取消或关闭浮层 | `Ctrl+C` / `Ctrl+A` / `Esc` |
-| 放大 / 缩小 / 原始大小 | `Ctrl++` / `Ctrl+−` / `Ctrl+0`；`Ctrl+滚轮` 缩放 |
-| 阅读视图：适合宽度 / 整页 | `Ctrl+1` / `Ctrl+2` |
+| 放大 / 缩小 / 原始大小 | `Ctrl++` / `Ctrl+−` / `Ctrl+0`，按住 Ctrl 可互换滚轮的滚动和缩放 |
 | 切换侧栏 | `Ctrl+B` |
 | 从首页 / 当前页全屏放映 | `F5` / `Shift+F5`（`Esc` 退出） |
 | 沉浸模式 / 恢复工具栏 | `Tab`（放映期间忽略） |
 | 抓手平移 | 按住鼠标中键拖动（标注模式下可按住 `Space` 拖动） |
 | Windows 顶部背景 | 按住拖动窗口；双击最大化 / 还原 |
 
-> macOS 上上述 `Ctrl` 快捷键对应 `Cmd`。
+> 除单独标明的组合外，macOS 使用 `Cmd` 对应表中的 `Ctrl`。设置中的“单页滚轮行为”适用于单张图片和单页 PDF，默认滚动。
 
 ## 本地构建
 

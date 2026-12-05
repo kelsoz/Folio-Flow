@@ -2,6 +2,14 @@
 
 use super::*;
 
+pub(super) struct PrintPipe {
+    events: std::sync::mpsc::Receiver<engine::PrintEvent>,
+    events_tx: std::sync::mpsc::Sender<engine::PrintEvent>,
+    pending: Arc<AtomicBool>,
+    job: PendingPrint,
+    toast: Option<Toast>,
+}
+
 impl App {
     pub fn is_dirty(&self) -> bool {
         self.tab.is_dirty()
@@ -200,6 +208,71 @@ impl App {
         }
 
         Task::batch(tasks)
+    }
+
+    /// The print channel, cancel flag, and progress toast for one in-flight job.
+    ///
+    /// The worker already holds the sender, so the pipe has to move with the
+    /// receiver. A fresh channel is left behind for the next print.
+    pub(super) fn detach_print_pipe(&mut self) -> Option<PrintPipe> {
+        let job = self.jobs.pending_print.take()?;
+        let toast = self.toast.take().filter(|toast| toast.progress.is_some());
+        let (events_tx, events) = std::sync::mpsc::channel();
+        let pending = Arc::new(AtomicBool::new(false));
+        Some(PrintPipe {
+            events: std::mem::replace(&mut self.print_events, events),
+            events_tx: std::mem::replace(&mut self.print_events_tx, events_tx),
+            pending: std::mem::replace(&mut self.print_pending, pending),
+            job,
+            toast,
+        })
+    }
+
+    /// Installs a print job that started on another window. Refuses when this
+    /// window is already printing, and returns the pipe unchanged.
+    pub(super) fn adopt_print_pipe(&mut self, pipe: PrintPipe) -> Result<(), Box<PrintPipe>> {
+        if self.jobs.pending_print.is_some() {
+            return Err(Box::new(pipe));
+        }
+        self.print_events = pipe.events;
+        self.print_events_tx = pipe.events_tx;
+        self.print_pending = pipe.pending;
+        self.jobs.pending_print = Some(pipe.job);
+        if pipe.toast.is_some() {
+            self.toast = pipe.toast;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn stage_print_for_test(&mut self, request: u64) {
+        self.jobs.pending_print = Some(PendingPrint {
+            request,
+            cancel: Arc::new(AtomicBool::new(false)),
+            last_progress_at: Instant::now(),
+            slow_warned: false,
+        });
+        self.set_print_toast("正在打印…", 0.25);
+    }
+
+    #[cfg(test)]
+    pub(super) fn print_request(&self) -> Option<u64> {
+        self.jobs.pending_print.as_ref().map(|print| print.request)
+    }
+
+    #[cfg(test)]
+    pub(super) fn print_sender_for_test(&self) -> std::sync::mpsc::Sender<engine::PrintEvent> {
+        self.print_events_tx.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_print_pending_for_test(&self) {
+        self.print_pending.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(super) fn jobs_dialog_serial_for_test(&self) -> u64 {
+        self.jobs.dialog_serial
     }
 
     pub(super) fn set_print_toast(&mut self, text: impl Into<String>, progress: f32) {

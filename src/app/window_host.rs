@@ -335,10 +335,40 @@ impl WindowHost {
         let dest_task = dest.import_tab(slot, session, select);
         self.sync_directory(from);
         self.sync_directory(to);
+        self.rehome_print_if_source_empty(from, to);
         Task::batch([
             source_task.map(move |message| HostMessage::Window(from, message)),
             dest_task.map(move |message| HostMessage::Window(to, message)),
         ])
+    }
+
+    /// Print stays on a window that still has documents. Once the last tab has
+    /// left, the in-flight job follows that tab so a later close of the source
+    /// does not drop the result.
+    fn rehome_print_if_source_empty(&mut self, from: window::Id, to: window::Id) {
+        let empty = self.windows.get(&from).is_some_and(|app| {
+            app.tab_slots.is_empty() || app.tab_slots.iter().all(|slot| slot.closing)
+        });
+        if !empty {
+            return;
+        }
+        let Some(source) = self.windows.get_mut(&from) else {
+            return;
+        };
+        let Some(pipe) = source.detach_print_pipe() else {
+            return;
+        };
+        let Some(dest) = self.windows.get_mut(&to) else {
+            if let Some(source) = self.windows.get_mut(&from) {
+                let _ = source.adopt_print_pipe(pipe);
+            }
+            return;
+        };
+        if let Err(pipe) = dest.adopt_print_pipe(pipe)
+            && let Some(source) = self.windows.get_mut(&from)
+        {
+            let _ = source.adopt_print_pipe(*pipe);
+        }
     }
 
     fn begin_or_drop(
@@ -1358,6 +1388,153 @@ mod tests {
         assert!(host.windows[&dest].tab.annotation.has_any_annotations());
         assert_eq!(crate::engine::document_load_count(), loads);
         assert!(host.windows[&origin].document().is_none());
+    }
+
+    #[test]
+    fn save_and_export_in_flight_stay_put_then_merge_without_reload() {
+        let (mut host, origin, dest) = two_windows();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("folio-transfer-save-{stamp}.pdf"));
+        let markdown = std::env::temp_dir().join(format!("folio-transfer-save-{stamp}.md"));
+        std::fs::copy(crate::engine::tests::fixture_path(), &path).unwrap();
+        host.windows.get_mut(&origin).unwrap().open(path.clone());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while host.windows[&origin].document().is_none() {
+            assert!(Instant::now() < deadline, "the pdf never opened");
+            std::thread::sleep(Duration::from_millis(2));
+            let _ = host.update(HostMessage::SessionsReady);
+        }
+        let mut edited = host.windows[&origin].tab.edits.current().clone();
+        edited.rotate_slots(&[0], 1);
+        assert!(
+            host.windows
+                .get_mut(&origin)
+                .unwrap()
+                .tab
+                .edits
+                .commit(edited)
+        );
+        host.sync_directory(origin);
+        let tab = host.windows[&origin].active_tab_id.expect("opened tab");
+        let engine = host.windows[&origin].tab.active_flag.clone();
+        let loads = crate::engine::document_load_count();
+
+        let _ = host.update(HostMessage::Window(origin, Message::Save));
+        assert_eq!(
+            host.windows[&origin]
+                .tab
+                .pending_job
+                .as_ref()
+                .map(|job| job.kind),
+            Some(crate::engine::JobKind::Save)
+        );
+        let _ = host.update(HostMessage::Window(
+            origin,
+            Message::MoveTab { tab, to: dest },
+        ));
+        let _ = host.update(HostMessage::Window(dest, Message::MergeAllWindows));
+        assert_eq!(host.locate(tab), Some(origin));
+        assert!(host.windows[&origin].document_busy());
+        assert!(host.windows[&dest].document().is_none());
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while host.windows[&origin].document_busy() {
+            assert!(Instant::now() < deadline, "the save never finished");
+            std::thread::sleep(Duration::from_millis(2));
+            let _ = host.update(HostMessage::SessionsReady);
+        }
+        assert!(!host.windows[&origin].is_dirty());
+        assert_eq!(host.locate(tab), Some(origin));
+        assert_eq!(crate::engine::document_load_count(), loads);
+
+        let doc = host.windows[&origin].document().expect("saved pdf").id;
+        let serial = host.windows[&origin].jobs_dialog_serial_for_test();
+        host.windows.get_mut(&origin).unwrap().dialog_destination(
+            doc,
+            serial,
+            crate::ui::dialog::Operation::Markdown,
+            None,
+            Some(markdown.clone()),
+        );
+        assert_eq!(
+            host.windows[&origin]
+                .tab
+                .pending_job
+                .as_ref()
+                .map(|job| job.kind),
+            Some(crate::engine::JobKind::Export)
+        );
+        let _ = host.update(HostMessage::Window(
+            origin,
+            Message::MoveTab { tab, to: dest },
+        ));
+        assert_eq!(host.locate(tab), Some(origin));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while host.windows[&origin].document_busy() {
+            assert!(Instant::now() < deadline, "the export never finished");
+            std::thread::sleep(Duration::from_millis(2));
+            let _ = host.update(HostMessage::SessionsReady);
+        }
+        assert!(
+            std::fs::read(&markdown).is_ok_and(|bytes| !bytes.is_empty()),
+            "markdown export did not land"
+        );
+        assert_eq!(crate::engine::document_load_count(), loads);
+
+        let generation = host.windows[&origin].tab.load_generation;
+        let _ = host.update(HostMessage::Window(dest, Message::MergeAllWindows));
+        assert_eq!(host.locate(tab), Some(dest));
+        assert_eq!(host.windows[&dest].tab.load_generation, generation);
+        assert!(Arc::ptr_eq(&engine, &host.windows[&dest].tab.active_flag));
+        assert_eq!(crate::engine::document_load_count(), loads);
+        assert!(!host.windows.contains_key(&origin));
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&markdown);
+    }
+
+    #[test]
+    fn print_follows_the_window_that_receives_the_last_tab() {
+        let (mut host, origin, dest) = two_windows();
+        let tab = host
+            .windows
+            .get_mut(&origin)
+            .unwrap()
+            .bind_welcome_tab_for_test("printing.pdf");
+        host.sync_directory(origin);
+        host.windows
+            .get_mut(&origin)
+            .unwrap()
+            .stage_print_for_test(77);
+        let sender = host.windows[&origin].print_sender_for_test();
+
+        let _ = host.update(HostMessage::Window(
+            origin,
+            Message::MoveTab { tab, to: dest },
+        ));
+
+        assert_eq!(host.locate(tab), Some(dest));
+        assert_eq!(host.windows[&origin].print_request(), None);
+        assert_eq!(host.windows[&dest].print_request(), Some(77));
+        sender
+            .send(crate::engine::PrintEvent::Finished {
+                request: 77,
+                cancelled: false,
+            })
+            .unwrap();
+        host.windows[&dest].mark_print_pending_for_test();
+        let _ = host.update(HostMessage::SessionsReady);
+        assert_eq!(host.windows[&dest].print_request(), None);
+        assert_eq!(
+            host.windows[&dest]
+                .toast
+                .as_ref()
+                .map(|toast| toast.text.as_str()),
+            Some("已发送至打印机")
+        );
+        assert!(host.windows[&origin].toast.is_none());
     }
 
     fn two_windows() -> (WindowHost, window::Id, window::Id) {

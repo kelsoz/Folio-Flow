@@ -45,9 +45,20 @@ pub const THUMBNAIL_WIDTH: u32 = 640;
 pub const MATCH_LIMIT: usize = 20_000;
 
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
+/// Times the worker parsed a PDF from disk while opening a document.
+static DOCUMENT_LOADS: AtomicU64 = AtomicU64::new(0);
 
 fn next_request_id() -> u64 {
     NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub(crate) fn document_load_count() -> u64 {
+    DOCUMENT_LOADS.load(Ordering::Relaxed)
+}
+
+pub(super) fn note_document_load() {
+    DOCUMENT_LOADS.fetch_add(1, Ordering::Relaxed);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

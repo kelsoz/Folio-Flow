@@ -101,10 +101,12 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
             let opened = if crate::formats::is_image(&path) {
                 open_image(pdfium, &path)
             } else {
-                pdfium
-                    .load_pdf_from_file(&path, None)
-                    .map(|doc| (doc, None))
-                    .map_err(|e| describe_open_error(&e))
+                {
+                    super::note_document_load();
+                    pdfium.load_pdf_from_file(&path, None)
+                }
+                .map(|doc| (doc, None))
+                .map_err(|e| describe_open_error(&e))
             };
             opened.map(|(mut document, baseline)| {
                 let loaded_annotations =

@@ -1262,6 +1262,54 @@ mod tests {
         assert_eq!(host.sessions.locations[&kept].window, origin);
     }
 
+    #[test]
+    fn moved_pdf_keeps_identity_and_does_not_reload() {
+        let (mut host, origin, dest) = two_windows();
+        let path = crate::engine::tests::fixture_path();
+        let loads_before = crate::engine::document_load_count();
+        host.windows.get_mut(&origin).unwrap().open(path);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while host.windows[&origin].document().is_none() {
+            assert!(Instant::now() < deadline, "the pdf never opened");
+            std::thread::sleep(Duration::from_millis(2));
+            let _ = host.update(HostMessage::SessionsReady);
+        }
+        assert!(crate::engine::document_load_count() > loads_before);
+        let mut edited = host.windows[&origin].tab.edits.current().clone();
+        edited.rotate_slots(&[0], 1);
+        assert!(
+            host.windows
+                .get_mut(&origin)
+                .unwrap()
+                .tab
+                .edits
+                .commit(edited)
+        );
+        host.sync_directory(origin);
+        let tab = host.windows[&origin].active_tab_id.expect("opened tab");
+        let generation = host.windows[&origin].tab.load_generation;
+        let engine = host.windows[&origin].tab.active_flag.clone();
+        let doc = host.windows[&origin].document().expect("pdf").clone();
+        let loads = crate::engine::document_load_count();
+
+        let _ = host.update(HostMessage::Window(
+            origin,
+            Message::MoveTab { tab, to: dest },
+        ));
+
+        let arrived = &host.windows[&dest];
+        assert_eq!(arrived.active_tab_id, Some(tab));
+        assert_eq!(arrived.tab.load_generation, generation);
+        assert!(Arc::ptr_eq(&engine, &arrived.tab.active_flag));
+        assert!(Arc::ptr_eq(&doc, arrived.document().expect("same pdf")));
+        assert!(arrived.is_dirty());
+        assert_eq!(arrived.tab.edits.current().rotation_of(0), 1);
+        assert!(host.windows.get_mut(&dest).unwrap().tab.edits.undo());
+        assert_eq!(host.windows[&dest].tab.edits.current().rotation_of(0), 0);
+        assert_eq!(crate::engine::document_load_count(), loads);
+        assert!(host.windows[&origin].document().is_none());
+    }
+
     fn two_windows() -> (WindowHost, window::Id, window::Id) {
         let origin = window::Id::unique();
         let dest = window::Id::unique();

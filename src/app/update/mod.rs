@@ -12,7 +12,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let tab_layout = |app: &Self| {
             (
-                app.active_tab,
+                app.active_tab_index(),
                 app.tab_slots.len(),
                 app.window_size.width,
                 app.chrome_style,
@@ -617,8 +617,12 @@ impl App {
                 self.toast = None;
                 Task::none()
             }
-            Message::SelectTab(index) => self.select_tab(index),
-            Message::CloseTab(index) => self.request_close_tab(index),
+            Message::SelectTab(id) => self
+                .live_tab_index(id)
+                .map_or_else(Task::none, |index| self.select_tab(index)),
+            Message::CloseTab(id) => self
+                .live_tab_index(id)
+                .map_or_else(Task::none, |index| self.request_close_tab(index)),
             Message::ScrollTabStrip(delta) => {
                 let track = ui::tabs::WindowsTabTrack::for_window(self);
                 self.tab_scroll_x = (track.offset + delta).clamp(0.0, track.max_offset());
@@ -627,11 +631,13 @@ impl App {
             Message::StepTab(delta) => self.step_tab(delta),
             Message::SelectNumberedTab(number) => self.select_numbered_tab(number),
             Message::CopyDocumentPath => self.copy_document_path(),
-            Message::TabHover { index, hovered } => {
-                self.handle_tab_hover(index, hovered);
+            Message::TabHover { id, hovered } => {
+                self.handle_tab_hover(id, hovered);
                 Task::none()
             }
-            Message::TabPress(index) => self.tab_press(index),
+            Message::TabPress(id) => self
+                .live_tab_index(id)
+                .map_or_else(Task::none, |index| self.tab_press(index)),
             Message::TabDragMove(position) => {
                 self.tab_drag_move(position);
                 Task::none()

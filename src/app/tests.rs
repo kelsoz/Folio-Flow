@@ -3764,7 +3764,7 @@ fn windows_opening_the_eleventh_document_reveals_its_tab() {
     settle(&mut app, |a| {
         a.document().is_some_and(|doc| doc.path == next)
     });
-    assert_eq!(app.active_tab, 10);
+    assert_eq!(app.active_tab_index(), 10);
     let (idx, x, width) = ui::tabs::drag_slots(&app)[10];
     let track = ui::tabs::WindowsTabTrack::for_window(&app);
     let viewport_x = track.origin + track.offset;
@@ -3837,7 +3837,7 @@ fn multi_tab_open_dedup_switch_preserve_state_and_dirty_close_protection() {
         a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
     });
     assert_eq!(app.tab_entries().len(), 2);
-    assert_eq!(app.active_tab, 1);
+    assert_eq!(app.active_tab_index(), 1);
     assert_eq!(app.secondary_toolbar_height(), theme::TAB_BAR_HEIGHT);
     assert!(!app.is_dirty());
     assert!(app.tab_entries()[0].dirty);
@@ -3847,25 +3847,25 @@ fn multi_tab_open_dedup_switch_preserve_state_and_dirty_close_protection() {
     // preserving page 2 and unsaved edit without reloading!
     let _ = app.update(Message::Open(Some(doc_a.clone())));
     assert_eq!(app.tab_entries().len(), 2);
-    assert_eq!(app.active_tab, 0);
+    assert_eq!(app.active_tab_index(), 0);
     assert_eq!(app.document().unwrap().path, doc_a);
     assert_eq!(app.tab.viewer.current_page(), 2);
     assert!(app.is_dirty());
 
     // StepTab cycles cleanly to tab 1.
     let _ = app.update(Message::StepTab(1));
-    assert_eq!(app.active_tab, 1);
+    assert_eq!(app.active_tab_index(), 1);
     assert_eq!(app.document().unwrap().path, doc_b);
 
     // Closing dormant dirty tab 0 switches to tab 0 and prompts Kind::Leave!
-    let _ = app.update(Message::CloseTab(0));
-    assert_eq!(app.active_tab, 0);
+    let _ = app.update(Message::CloseTab(app.tab_slots[0].id));
+    assert_eq!(app.active_tab_index(), 0);
     assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Leave);
 
     // Choosing Discard closes tab 0 and activates tab 1 (single tab -> bar hides!).
     let _ = app.update(Message::LeaveChoice(LeaveChoice::Discard));
     assert_eq!(app.tab_entries().len(), 1);
-    assert_eq!(app.active_tab, 0);
+    assert_eq!(app.active_tab_index(), 0);
     assert_eq!(app.document().unwrap().path, doc_b);
     assert_eq!(app.secondary_toolbar_height(), 0.0);
 
@@ -3903,7 +3903,7 @@ fn tab_drag_tear_off_and_drag_back_cancel_animate_remaining_tab_width() {
 
     // 1. Press tab 1 and drag outside the tab bar -> enters detached preview and
     //    shrinks tab 1's width weight toward 0.0 so tab 0 expands to full width.
-    let _ = app.update(Message::TabPress(1));
+    let _ = app.update(Message::TabPress(app.tab_slots[1].id));
     let _ = app.update(Message::TabDragMove(inside));
     let _ = app.update(Message::TabDragMove(outside));
     assert!(app.tab_drag.is_some_and(|d| d.detached));
@@ -3937,13 +3937,13 @@ fn tab_drag_tear_off_and_drag_back_cancel_animate_remaining_tab_width() {
 
     // 3. Drag outside again and release -> detaches tab 1 into a new window and
     //    collapses the original window back to a single tab (hiding the tab bar).
-    let _ = app.update(Message::TabPress(1));
+    let _ = app.update(Message::TabPress(app.tab_slots[1].id));
     let _ = app.update(Message::TabDragMove(inside));
     let _ = app.update(Message::TabDragMove(outside));
     let _ = app.update(Message::TabDragRelease);
     assert!(app.tab_drag.is_none());
     assert_eq!(app.tab_slots.len(), 1);
-    assert_eq!(app.active_tab, 0);
+    assert_eq!(app.active_tab_index(), 0);
     assert_eq!(app.document().unwrap().path, doc_a);
     assert_eq!(app.secondary_toolbar_height(), 0.0);
 
@@ -3984,18 +3984,18 @@ fn multi_file_drop_opens_first_active_and_rest_in_background_without_flicker() {
 
     // All three tabs are registered immediately; only the first is active (no rapid flicker).
     assert_eq!(app.tab_entries().len(), 3);
-    assert_eq!(app.active_tab, 0);
+    assert_eq!(app.active_tab_index(), 0);
     settle(&mut app, |a| {
         a.tab.opening.is_none() && a.document().is_some()
     });
     assert_eq!(app.document().unwrap().path, doc_a);
 
     // Switching to background tab 2 immediately displays doc_c once settled.
-    let _ = app.update(Message::TabPress(2));
+    let _ = app.update(Message::TabPress(app.tab_slots[2].id));
     settle(&mut app, |a| {
         a.tab.opening.is_none() && a.document().is_some()
     });
-    assert_eq!(app.active_tab, 2);
+    assert_eq!(app.active_tab_index(), 2);
     assert_eq!(app.document().unwrap().path, doc_c);
 
     let _ = std::fs::remove_dir_all(&root);
@@ -4069,8 +4069,11 @@ fn tab_drag_reorders_tabs_inside_bar_and_preserves_active_tab() {
     let slot0 = Point::new(rect.x + rect.width * 0.16, rect.y + rect.height * 0.5);
     let slot2 = Point::new(rect.x + rect.width * 0.84, rect.y + rect.height * 0.5);
 
+    let original = app.tab_slots[0].id;
+    let queued_close = Message::CloseTab(original);
+
     // Drag tab 0 ("one.pdf") horizontally inside the bar to slot 2.
-    let _ = app.update(Message::TabPress(0));
+    let _ = app.update(Message::TabPress(app.tab_slots[0].id));
     let _ = app.update(Message::TabDragMove(slot0));
     let _ = app.update(Message::TabDragMove(slot2));
     // Displaced tabs get a positive FLIP slide_x offset that animates smoothly to 0.
@@ -4085,8 +4088,15 @@ fn tab_drag_reorders_tabs_inside_bar_and_preserves_active_tab() {
     assert_eq!(app.tab_entries()[0].title, "two.pdf");
     assert_eq!(app.tab_entries()[1].title, "three.pdf");
     assert_eq!(app.tab_entries()[2].title, "one.pdf");
-    assert_eq!(app.active_tab, 2);
+    assert_eq!(app.active_tab_index(), 2);
     assert_eq!(app.document().unwrap().path, doc_a);
+
+    assert_eq!(app.active_tab_id, Some(original));
+    let _ = app.update(queued_close);
+    assert_eq!(app.tab_entries().len(), 2);
+    assert!(app.live_tab_index(original).is_none());
+    let _ = app.update(Message::CloseTab(original));
+    assert_eq!(app.tab_entries().len(), 2);
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -4549,23 +4559,23 @@ fn switching_tabs_preserves_crop_session_per_tab() {
         a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
     });
     assert_eq!(app.tab_slots.len(), 2);
-    assert_eq!(app.active_tab, 1);
+    assert_eq!(app.active_tab_index(), 1);
 
-    let _ = app.update(Message::SelectTab(0));
-    assert_eq!(app.active_tab, 0);
+    let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
+    assert_eq!(app.active_tab_index(), 0);
 
     // Enable crop mode on Tab 0.
     let _ = app.update(Message::CropToggle);
     assert!(app.tab.crop.is_some());
 
     // Switch to Tab 1: crop must be None.
-    let _ = app.update(Message::SelectTab(1));
-    assert_eq!(app.active_tab, 1);
+    let _ = app.update(Message::SelectTab(app.tab_slots[1].id));
+    assert_eq!(app.active_tab_index(), 1);
     assert!(app.tab.crop.is_none());
 
     // Switch back to Tab 0: crop must be preserved.
-    let _ = app.update(Message::SelectTab(0));
-    assert_eq!(app.active_tab, 0);
+    let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
+    assert_eq!(app.active_tab_index(), 0);
     assert!(app.tab.crop.is_some());
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -4598,14 +4608,14 @@ fn closing_tab_with_active_crop_does_not_leak_crop_to_next_tab() {
     settle(&mut app, |a| {
         a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
     });
-    let _ = app.update(Message::SelectTab(0));
-    assert_eq!(app.active_tab, 0);
+    let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
+    assert_eq!(app.active_tab_index(), 0);
 
     // Enable crop mode on Tab 0, then close Tab 0.
     let _ = app.update(Message::CropToggle);
     assert!(app.tab.crop.is_some());
 
-    let _ = app.update(Message::CloseTab(0));
+    let _ = app.update(Message::CloseTab(app.tab_slots[0].id));
     assert!(
         app.tab.crop.is_none(),
         "Closing a tab with active crop must not leak the crop session to the newly activated tab"
@@ -4640,7 +4650,7 @@ fn dormant_tab_events_do_not_wake_active_tab_and_drain_on_return() {
     settle(&mut app, |a| {
         a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
     });
-    assert_eq!(app.active_tab, 1);
+    assert_eq!(app.active_tab_index(), 1);
 
     // Tab 0 is dormant: its active_flag must be false, while active Tab 1 is true.
     let dormant = app.tab_slots[0]
@@ -4655,8 +4665,8 @@ fn dormant_tab_events_do_not_wake_active_tab_and_drain_on_return() {
     assert!(!app.tab.pending.load(Ordering::Acquire));
 
     // Switch back to Tab 0: active_flag must be restored to true.
-    let _ = app.update(Message::SelectTab(0));
-    assert_eq!(app.active_tab, 0);
+    let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
+    assert_eq!(app.active_tab_index(), 0);
     assert!(app.tab.active_flag.load(Ordering::Acquire));
     let dormant_b = app.tab_slots[1]
         .session
@@ -4693,8 +4703,8 @@ fn select_tab_and_tab_press_blocked_while_opening() {
     settle(&mut app, |a| {
         a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
     });
-    let _ = app.update(Message::SelectTab(0));
-    assert_eq!(app.active_tab, 0);
+    let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
+    assert_eq!(app.active_tab_index(), 0);
 
     // Simulate an in-flight document open on Tab 0.
     app.tab.opening = Some(Opening {
@@ -4703,13 +4713,13 @@ fn select_tab_and_tab_press_blocked_while_opening() {
     });
     app.toast = None;
 
-    let _ = app.update(Message::SelectTab(1));
-    assert_eq!(app.active_tab, 0);
+    let _ = app.update(Message::SelectTab(app.tab_slots[1].id));
+    assert_eq!(app.active_tab_index(), 0);
     assert!(app.toast.is_some());
 
     app.toast = None;
-    let _ = app.update(Message::TabPress(1));
-    assert_eq!(app.active_tab, 0);
+    let _ = app.update(Message::TabPress(app.tab_slots[1].id));
+    assert_eq!(app.active_tab_index(), 0);
     assert!(app.tab_drag.is_none());
     assert!(app.toast.is_some());
 
@@ -4742,12 +4752,12 @@ fn switching_tabs_invalidates_inflight_dialog_serial() {
     settle(&mut app, |a| {
         a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
     });
-    let _ = app.update(Message::SelectTab(0));
-    assert_eq!(app.active_tab, 0);
+    let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
+    assert_eq!(app.active_tab_index(), 0);
 
     let serial_before = app.jobs.dialog_serial;
-    let _ = app.update(Message::SelectTab(1));
-    assert_eq!(app.active_tab, 1);
+    let _ = app.update(Message::SelectTab(app.tab_slots[1].id));
+    assert_eq!(app.active_tab_index(), 1);
     assert!(app.jobs.dialog_serial > serial_before);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -4785,7 +4795,7 @@ fn external_open_while_document_busy_queues_background_tab() {
     assert!(app.document_busy());
 
     let _ = app.update(Message::OpenExternal(doc_b.clone()));
-    assert_eq!(app.active_tab, 0);
+    assert_eq!(app.active_tab_index(), 0);
     assert_eq!(app.tab_slots.len(), 2);
     assert_eq!(app.tab_slots[1].path.as_deref(), Some(doc_b.as_path()));
     assert!(app.tab_slots[1].session.is_none());
@@ -4819,8 +4829,8 @@ fn print_events_deliver_across_tab_switch_and_tab_close() {
     settle(&mut app, |a| {
         a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
     });
-    let _ = app.update(Message::SelectTab(0));
-    assert_eq!(app.active_tab, 0);
+    let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
+    assert_eq!(app.active_tab_index(), 0);
 
     // Start a print job on Tab 0.
     let cancel = Arc::new(AtomicBool::new(false));
@@ -4833,9 +4843,9 @@ fn print_events_deliver_across_tab_switch_and_tab_close() {
     app.set_print_toast("正在打印…", 0.0);
 
     // Switch to Tab 1 and close Tab 0 while print is still in flight.
-    let _ = app.update(Message::SelectTab(1));
-    assert_eq!(app.active_tab, 1);
-    let _ = app.update(Message::CloseTab(0));
+    let _ = app.update(Message::SelectTab(app.tab_slots[1].id));
+    assert_eq!(app.active_tab_index(), 1);
+    let _ = app.update(Message::CloseTab(app.tab_slots[0].id));
     assert_eq!(app.tab_slots.len(), 1);
     assert!(app.jobs.pending_print.is_some());
 

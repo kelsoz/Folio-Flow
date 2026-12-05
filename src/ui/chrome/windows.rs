@@ -338,10 +338,10 @@ mod tests {
             let _ = app.update(Message::ScrollTabStrip(dx));
         }
         assert_eq!(app.tab_scroll_x, 176.0);
-        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.active_tab_index(), 0);
 
         let _ = app.update(Message::SelectNumberedTab(9));
-        assert_eq!(app.active_tab, 19);
+        assert_eq!(app.active_tab_index(), 19);
         let slots = crate::ui::tabs::drag_slots(&app);
         let (_, x, width) = slots[19];
         assert!(x >= rect.x && x + width <= rect.x + rect.width);
@@ -355,21 +355,22 @@ mod tests {
         ui.simulate(iced_test::simulator::click());
         assert!(
             ui.into_messages()
-                .any(|m| matches!(m, Message::TabPress(19)))
+                .any(|m| matches!(m, Message::TabPress(id) if id == app.tab_slots[19].id))
         );
 
-        let _ = app.update(Message::TabPress(19));
+        let _ = app.update(Message::TabPress(app.tab_slots[19].id));
         let _ = app.update(Message::TabDragMove(last));
         let _ = app.update(Message::TabDragMove(at(slots[17].1 + width / 2.0)));
         let _ = app.update(Message::TabDragRelease);
-        assert_eq!(app.active_tab, 17);
+        assert_eq!(app.active_tab_index(), 17);
         assert_eq!(app.tab_slots[17].title, "doc-20.pdf");
         let _ = app.update(Message::ScrollTabStrip(-10000.0));
         assert_eq!(app.tab_scroll_x, 0.0);
-        let _ = app.update(Message::SelectTab(17));
+        let _ = app.update(Message::SelectTab(app.tab_slots[17].id));
         assert!(app.tab_scroll_x > 0.0);
-        let _ = app.update(Message::CloseTab(17));
-        let (_, selected_x, selected_width) = crate::ui::tabs::drag_slots(&app)[app.active_tab];
+        let _ = app.update(Message::CloseTab(app.tab_slots[17].id));
+        let (_, selected_x, selected_width) =
+            crate::ui::tabs::drag_slots(&app)[app.active_tab_index()];
         assert!(selected_x >= rect.x && selected_x + selected_width <= rect.x + rect.width);
         let _ = app.update(Message::WindowSize(Size::new(3840.0, 2160.0)));
         assert_eq!(app.tab_scroll_x, 0.0);

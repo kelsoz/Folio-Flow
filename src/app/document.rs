@@ -366,12 +366,14 @@ impl App {
         match action {
             LeaveAction::CloseDocument => {
                 if self.tab_slots.len() > 1 {
-                    self.close_tab_now(self.active_tab)
+                    self.close_tab_now(self.active_tab_index())
                 } else {
                     self.close_current_document()
                 }
             }
-            LeaveAction::CloseTab(index) => self.close_tab_now(index),
+            LeaveAction::CloseTab(id) => self
+                .live_tab_index(id)
+                .map_or_else(Task::none, |index| self.close_tab_now(index)),
             LeaveAction::Close => {
                 if let Some(dirty_idx) = self.first_dirty_dormant_tab() {
                     let switch_task = self.select_tab(dirty_idx);
@@ -457,7 +459,7 @@ impl App {
         self.tab.last_wanted = None;
         if !self.options.demo_tabs {
             self.tab_slots.clear();
-            self.active_tab = 0;
+            self.active_tab_id = None;
             self.hovered_tab = None;
         }
         self.sync_reader_viewport();

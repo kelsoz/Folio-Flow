@@ -32,6 +32,20 @@ use super::{
     App, Find, LeaveAction, Message, Opening, Tone, UndoEntry, ViewMode, file_drop, navigation,
 };
 
+/// Runtime identity of a tab, independent of its position or document path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabId(u64);
+
+impl TabId {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .expect("tab IDs exhausted");
+        Self(id)
+    }
+}
+
 /// Pointer travel in logical pixels before a tab press becomes a drag gesture.
 pub(super) const TAB_DRAG_START_THRESHOLD: f32 = 6.0;
 /// Number of most recently used dormant tabs whose decoded page tiles stay warm
@@ -48,7 +62,7 @@ pub(super) const TAB_REATTACH_DISTANCE: f32 = 22.0;
 /// Active pointer drag gesture on a tab in the tab bar.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TabDrag {
-    pub index: usize,
+    pub id: TabId,
     pub start: Option<iced::Point>,
     pub current: Option<iced::Point>,
     /// Pointer offset from the dragged tab's left edge (in logical pixels) so
@@ -169,6 +183,7 @@ impl TabSession {
 /// When `session` is `None`, this slot is the active tab whose live state
 /// currently resides directly on `App`.
 pub(crate) struct TabSlot {
+    pub id: TabId,
     pub title: String,
     pub path: Option<PathBuf>,
     pub demo_dirty: bool,
@@ -188,6 +203,7 @@ pub(crate) struct TabSlot {
 impl TabSlot {
     pub fn active(title: impl Into<String>, path: Option<PathBuf>) -> Self {
         Self {
+            id: TabId::new(),
             title: title.into(),
             path,
             demo_dirty: false,
@@ -201,6 +217,7 @@ impl TabSlot {
 
     pub(crate) fn demo(title: impl Into<String>, dirty: bool) -> Self {
         Self {
+            id: TabId::new(),
             title: title.into(),
             path: None,
             demo_dirty: dirty,
@@ -250,14 +267,27 @@ pub(super) fn same_document_path(a: &Path, b: &Path) -> bool {
 }
 
 impl App {
+    pub(crate) fn active_tab_index(&self) -> usize {
+        self.active_tab_id
+            .and_then(|id| self.live_tab_index(id))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn live_tab_index(&self, id: TabId) -> Option<usize> {
+        self.tab_slots
+            .iter()
+            .position(|slot| slot.id == id && !slot.closing)
+    }
+
     /// UI-agnostic view model for all open document tabs, consumed by macOS's
     /// floating tab bar and any future Windows tab UI layout.
     pub(crate) fn tab_entries(&self) -> Vec<ui::tabs::TabEntry> {
+        let active = self.active_tab_index();
         self.tab_slots
             .iter()
             .enumerate()
             .map(|(idx, slot)| {
-                let dirty = if idx == self.active_tab {
+                let dirty = if idx == active {
                     self.is_dirty() || slot.demo_dirty
                 } else {
                     slot.is_dormant_dirty()
@@ -284,6 +314,7 @@ impl App {
     }
 
     pub(super) fn sync_active_tab_slot(&mut self) {
+        let active = self.active_tab_index();
         let active_info = self
             .document()
             .map(|doc| {
@@ -303,8 +334,8 @@ impl App {
         };
         if self.tab_slots.is_empty() {
             self.tab_slots.push(TabSlot::active(title, path));
-            self.active_tab = 0;
-        } else if let Some(slot) = self.tab_slots.get_mut(self.active_tab)
+            self.active_tab_id = self.tab_slots.first().map(|slot| slot.id);
+        } else if let Some(slot) = self.tab_slots.get_mut(active)
             && (!self.options.demo_tabs || slot.path.is_some())
         {
             slot.title = title;
@@ -313,11 +344,12 @@ impl App {
     }
 
     pub(super) fn find_tab_by_path(&self, target: &Path) -> Option<usize> {
+        let active = self.active_tab_index();
         for (idx, slot) in self.tab_slots.iter().enumerate() {
             if slot.closing {
                 continue;
             }
-            let path = if idx == self.active_tab {
+            let path = if idx == active {
                 self.document()
                     .map(|doc| doc.path.as_path())
                     .or_else(|| self.opening_path().map(PathBuf::as_path))
@@ -335,10 +367,11 @@ impl App {
     }
 
     pub(super) fn first_dirty_dormant_tab(&self) -> Option<usize> {
+        let active = self.active_tab_index();
         self.tab_slots
             .iter()
             .enumerate()
-            .find(|(idx, slot)| *idx != self.active_tab && !slot.closing && slot.is_dormant_dirty())
+            .find(|(idx, slot)| *idx != active && !slot.closing && slot.is_dormant_dirty())
             .map(|(idx, _)| idx)
     }
 
@@ -359,18 +392,6 @@ impl App {
         while idx < self.tab_slots.len() {
             if self.tab_slots[idx].closing && self.tab_slots[idx].width.value <= 0.02 {
                 self.tab_slots.remove(idx);
-                if idx < self.active_tab {
-                    self.active_tab = self.active_tab.saturating_sub(1);
-                } else if self.active_tab >= self.tab_slots.len() {
-                    self.active_tab = self.tab_slots.len().saturating_sub(1);
-                }
-                if let Some(drag) = &mut self.tab_drag {
-                    if drag.index == idx {
-                        self.tab_drag = None;
-                    } else if idx < drag.index {
-                        drag.index -= 1;
-                    }
-                }
                 removed_any = true;
             } else {
                 idx += 1;
@@ -383,8 +404,9 @@ impl App {
     }
 
     fn touch_active_tab_seq(&mut self) {
+        let active = self.active_tab_index();
         self.tab_activation_seq = self.tab_activation_seq.saturating_add(1);
-        if let Some(slot) = self.tab_slots.get_mut(self.active_tab) {
+        if let Some(slot) = self.tab_slots.get_mut(active) {
             slot.last_active_seq = self.tab_activation_seq;
         }
     }
@@ -393,7 +415,7 @@ impl App {
     /// releases decoded page tile buffers on older dormant tabs so multi-tab
     /// memory stays bounded.
     fn trim_dormant_tab_caches(&mut self) {
-        let active = self.active_tab;
+        let active = self.active_tab_index();
         let mut dormant: Vec<(usize, u64)> = self
             .tab_slots
             .iter()
@@ -507,7 +529,7 @@ impl App {
     /// started closing, handling both already-loaded sessions and lazy unopened
     /// background tabs.
     fn activate_slot_after_removal(&mut self, next: usize) -> Task<Message> {
-        self.active_tab = next;
+        self.active_tab_id = self.tab_slots.get(next).map(|slot| slot.id);
         if let Some(session) = self.tab_slots[next].session.take() {
             self.restore_tab_session(session)
         } else if let Some(path) = self.tab_slots[next].path.clone() {
@@ -535,7 +557,7 @@ impl App {
     }
 
     pub(super) fn select_tab(&mut self, index: usize) -> Task<Message> {
-        if index == self.active_tab {
+        if index == self.active_tab_index() {
             self.reveal_active_tab();
             return Task::none();
         }
@@ -552,7 +574,7 @@ impl App {
             );
             return Task::none();
         }
-        let old = self.active_tab;
+        let old = self.active_tab_index();
         if let Some(mut next_session) = self.tab_slots[index].session.take() {
             self.sync_active_tab_slot();
             self.touch_active_tab_seq();
@@ -560,7 +582,7 @@ impl App {
             if let Some(slot) = self.tab_slots.get_mut(old) {
                 slot.session = Some(next_session);
             }
-            self.active_tab = index;
+            self.active_tab_id = self.tab_slots.get(index).map(|slot| slot.id);
             self.hovered_tab = None;
             return self.finish_tab_activation();
         }
@@ -574,7 +596,7 @@ impl App {
                 slot.session = Some(stashed);
             }
             self.jobs.next_dialog_serial();
-            self.active_tab = index;
+            self.active_tab_id = self.tab_slots.get(index).map(|slot| slot.id);
             self.hovered_tab = None;
             self.tab_drag = None;
             self.gesture.reset_annotation_pointer();
@@ -590,7 +612,7 @@ impl App {
         }
 
         // Preview-only `--demo-tabs` slot without a live backing session.
-        self.active_tab = index;
+        self.active_tab_id = self.tab_slots.get(index).map(|slot| slot.id);
         Task::none()
     }
 
@@ -604,10 +626,8 @@ impl App {
         if live.len() <= 1 {
             return Task::none();
         }
-        let pos = live
-            .iter()
-            .position(|&idx| idx == self.active_tab)
-            .unwrap_or(0);
+        let active = self.active_tab_index();
+        let pos = live.iter().position(|&idx| idx == active).unwrap_or(0);
         let next_pos = if delta >= 0 {
             (pos + 1) % live.len()
         } else {
@@ -665,7 +685,7 @@ impl App {
         // Stash the currently active document into its tab slot and open `path` in a new tab.
         self.sync_active_tab_slot();
         self.touch_active_tab_seq();
-        let old = self.active_tab;
+        let old = self.active_tab_index();
         let stashed = self.stash_active_tab();
         if let Some(slot) = self.tab_slots.get_mut(old) {
             slot.session = Some(stashed);
@@ -676,8 +696,8 @@ impl App {
         if !cfg!(test) && !self.tab_slots.is_empty() {
             slot.width.start(1.0, motion::duration::TAB_OPEN);
         }
+        self.active_tab_id = Some(slot.id);
         self.tab_slots.push(slot);
-        self.active_tab = self.tab_slots.len() - 1;
         self.touch_active_tab_seq();
         self.trim_dormant_tab_caches();
         self.hovered_tab = None;
@@ -711,18 +731,20 @@ impl App {
             return self.close_tab_now(index);
         }
 
-        let dirty = if index == self.active_tab {
+        let dirty = if index == self.active_tab_index() {
             self.is_dirty()
         } else {
             self.tab_slots[index].is_dormant_dirty()
         };
         if dirty {
-            let switch_task = if index != self.active_tab {
+            let switch_task = if index != self.active_tab_index() {
                 self.select_tab(index)
             } else {
                 Task::none()
             };
-            let leave_task = self.request_leave(LeaveAction::CloseTab(self.active_tab));
+            let leave_task = self.request_leave(LeaveAction::CloseTab(
+                self.tab_slots[self.active_tab_index()].id,
+            ));
             return Task::batch([switch_task, leave_task]);
         }
         self.close_tab_now(index)
@@ -735,7 +757,7 @@ impl App {
         if self.live_tab_count() <= 1 {
             if self.options.demo_tabs && self.tab_slots[index].path.is_none() {
                 self.tab_slots.clear();
-                self.active_tab = 0;
+                self.active_tab_id = None;
                 self.hovered_tab = None;
                 self.tab_drag = None;
                 return Task::none();
@@ -747,11 +769,8 @@ impl App {
         self.tab_drag = None;
 
         if cfg!(test) {
-            if index != self.active_tab {
+            if index != self.active_tab_index() {
                 self.tab_slots.remove(index);
-                if index < self.active_tab {
-                    self.active_tab -= 1;
-                }
                 self.sync_instance_documents();
                 return Task::none();
             }
@@ -761,7 +780,7 @@ impl App {
             return self.activate_slot_after_removal(next);
         }
 
-        if index != self.active_tab {
+        if index != self.active_tab_index() {
             self.tab_slots[index].session = None;
             self.tab_slots[index].closing = true;
             self.tab_slots[index]
@@ -811,7 +830,7 @@ impl App {
         let pos = self
             .tab_slots
             .iter()
-            .take(self.active_tab)
+            .take(self.active_tab_index())
             .filter(|slot| !slot.closing)
             .count();
         let start = pos as f32 * ui::tabs::WIN_TAB_MIN_WIDTH;
@@ -826,9 +845,9 @@ impl App {
         if index >= self.tab_slots.len() || self.tab_slots[index].closing {
             return Task::none();
         }
-        let select_task = if index != self.active_tab {
+        let select_task = if index != self.active_tab_index() {
             let task = self.select_tab(index);
-            if self.active_tab != index {
+            if self.active_tab_index() != index {
                 return task;
             }
             task
@@ -839,7 +858,7 @@ impl App {
             Task::none()
         };
         self.tab_drag = Some(TabDrag {
-            index,
+            id: self.tab_slots[index].id,
             start: None,
             current: None,
             grab_offset_x: None,
@@ -857,16 +876,16 @@ impl App {
         let Some(mut drag) = self.tab_drag else {
             return;
         };
-        if drag.index >= self.tab_slots.len() || self.tab_slots[drag.index].closing {
+        let Some(drag_index) = self.live_tab_index(drag.id) else {
             self.tab_drag = None;
             return;
-        }
+        };
         let start = *drag.start.get_or_insert(position);
         drag.current = Some(position);
         if drag.grab_offset_x.is_none()
             && let Some((_, x, width)) = ui::tabs::drag_slots(self)
                 .into_iter()
-                .find(|&(i, _, _)| i == drag.index)
+                .find(|&(i, _, _)| i == drag_index)
         {
             drag.grab_offset_x = Some((position.x - x).clamp(0.0, width));
         }
@@ -882,14 +901,14 @@ impl App {
                 drag.detached = true;
                 drag.detach_morph
                     .retarget(1.0, motion::duration::TAB_DETACH);
-                self.tab_slots[drag.index]
+                self.tab_slots[drag_index]
                     .width
                     .retarget(0.0, motion::duration::TAB_DETACH);
             } else if drag.detached && outside < TAB_REATTACH_DISTANCE {
                 drag.detached = false;
                 drag.detach_morph
                     .retarget(0.0, motion::duration::TAB_DETACH);
-                self.tab_slots[drag.index]
+                self.tab_slots[drag_index]
                     .width
                     .retarget(1.0, motion::duration::TAB_DETACH);
             }
@@ -900,22 +919,22 @@ impl App {
                     .iter()
                     .find(|&&(_, x, width)| position.x < x + width)
                     .or_else(|| slots.last())
-                    && target_slot_idx != drag.index
+                    && target_slot_idx != drag_index
                 {
-                    let moved_slot = self.tab_slots.remove(drag.index);
+                    let moved_slot = self.tab_slots.remove(drag_index);
                     self.tab_slots.insert(target_slot_idx, moved_slot);
 
                     // FLIP slide animation: offset each displaced tab by its
                     // previous position delta and smoothly tween back to 0.0.
-                    if drag.index < target_slot_idx {
-                        for slot in &mut self.tab_slots[drag.index..target_slot_idx] {
+                    if drag_index < target_slot_idx {
+                        for slot in &mut self.tab_slots[drag_index..target_slot_idx] {
                             if !slot.closing {
                                 slot.slide_x.value += slot_w;
                                 slot.slide_x.retarget(0.0, motion::duration::TAB_REORDER);
                             }
                         }
                     } else {
-                        for slot in &mut self.tab_slots[(target_slot_idx + 1)..=drag.index] {
+                        for slot in &mut self.tab_slots[(target_slot_idx + 1)..=drag_index] {
                             if !slot.closing {
                                 slot.slide_x.value -= slot_w;
                                 slot.slide_x.retarget(0.0, motion::duration::TAB_REORDER);
@@ -923,14 +942,6 @@ impl App {
                         }
                     }
 
-                    if self.active_tab == drag.index {
-                        self.active_tab = target_slot_idx;
-                    } else if drag.index < self.active_tab && self.active_tab <= target_slot_idx {
-                        self.active_tab -= 1;
-                    } else if target_slot_idx <= self.active_tab && self.active_tab < drag.index {
-                        self.active_tab += 1;
-                    }
-                    drag.index = target_slot_idx;
                     self.sync_instance_documents();
                 }
             }
@@ -943,8 +954,11 @@ impl App {
         let Some(drag) = self.tab_drag.take() else {
             return restore_movable;
         };
+        let Some(drag_index) = self.live_tab_index(drag.id) else {
+            return restore_movable;
+        };
         if drag.detached {
-            return Task::batch([restore_movable, self.detach_tab_to_window(drag.index)]);
+            return Task::batch([restore_movable, self.detach_tab_to_window(drag_index)]);
         }
         if drag.moved
             && let Some(cursor) = drag.current
@@ -954,19 +968,19 @@ impl App {
             if let (Some(&(_, first, _)), Some(&(_, last, last_width)), Some(&(_, x, width))) = (
                 slots.first(),
                 slots.last(),
-                slots.iter().find(|&&(i, _, _)| i == drag.index),
+                slots.iter().find(|&&(i, _, _)| i == drag_index),
             ) {
                 let left = (cursor.x - grab_x).clamp(first, (last + last_width - width).max(first));
                 let dx = left - x;
                 if dx.abs() > 0.5
-                    && let Some(slot) = self.tab_slots.get_mut(drag.index)
+                    && let Some(slot) = self.tab_slots.get_mut(drag_index)
                 {
                     slot.slide_x = Tween::new(dx);
                     slot.slide_x.retarget(0.0, motion::duration::TAB_REORDER);
                 }
             }
         }
-        if let Some(slot) = self.tab_slots.get_mut(drag.index)
+        if let Some(slot) = self.tab_slots.get_mut(drag_index)
             && !slot.closing
         {
             slot.width.retarget(1.0, motion::duration::TAB_DETACH);
@@ -1001,7 +1015,7 @@ impl App {
             return Task::none();
         }
 
-        let dirty = if index == self.active_tab {
+        let dirty = if index == self.active_tab_index() {
             self.is_dirty()
         } else {
             self.tab_slots[index].is_dormant_dirty()
@@ -1020,7 +1034,7 @@ impl App {
             return Task::none();
         }
 
-        let (path, page) = if index == self.active_tab {
+        let (path, page) = if index == self.active_tab_index() {
             (
                 self.document()
                     .map(|doc| doc.path.clone())
@@ -1073,11 +1087,8 @@ impl App {
         // Remove the detached tab immediately so a 2-tab bar collapses cleanly
         // into a single-document window without an extra fade delay.
         self.hovered_tab = None;
-        if index != self.active_tab {
+        if index != self.active_tab_index() {
             self.tab_slots.remove(index);
-            if index < self.active_tab {
-                self.active_tab -= 1;
-            }
             self.sync_reader_viewport();
             self.sync_instance_documents();
             return Task::none();
@@ -1143,8 +1154,9 @@ impl App {
         if let Some(opening) = self.opening_path() {
             paths.push(opening);
         }
+        let active = self.active_tab_index();
         for (idx, slot) in self.tab_slots.iter().enumerate() {
-            if idx != self.active_tab
+            if idx != active
                 && !slot.closing
                 && let Some(path) = slot.effective_path()
             {
@@ -1166,8 +1178,9 @@ impl App {
         {
             return true;
         }
+        let active = self.active_tab_index();
         if let Some(idx) = self.tab_slots.iter().enumerate().find_map(|(idx, slot)| {
-            (idx != self.active_tab)
+            (idx != active)
                 .then(|| slot.effective_path())
                 .flatten()
                 .filter(|path| crate::instance::normalize_document_key(path) == document_key)

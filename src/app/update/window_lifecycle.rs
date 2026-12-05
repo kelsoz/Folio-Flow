@@ -304,10 +304,10 @@ impl App {
         }
     }
 
-    pub(super) fn handle_tab_hover(&mut self, index: usize, hovered: bool) {
-        if hovered {
-            self.hovered_tab = Some(index);
-        } else if self.hovered_tab == Some(index) {
+    pub(super) fn handle_tab_hover(&mut self, id: tabs::TabId, hovered: bool) {
+        if hovered && self.live_tab_index(id).is_some() {
+            self.hovered_tab = Some(id);
+        } else if self.hovered_tab == Some(id) {
             self.hovered_tab = None;
         }
     }

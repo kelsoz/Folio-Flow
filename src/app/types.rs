@@ -21,7 +21,7 @@ use crate::ui::theme;
 use crate::ui::viewer::{Fit, Interaction, PageSnapshot};
 use crate::ui::{dialog, sidebar};
 
-use super::macos_menu;
+use super::{macos_menu, tabs::TabId};
 
 /// Options taken from the command line.
 #[derive(Debug, Clone, Default)]
@@ -123,7 +123,7 @@ pub enum WindowAction {
 #[derive(Debug, Clone)]
 pub(super) enum LeaveAction {
     CloseDocument,
-    CloseTab(usize),
+    CloseTab(TabId),
     Close,
 }
 
@@ -373,17 +373,17 @@ pub enum Message {
     DismissToast,
     /// UI-agnostic direct tab selection (available for future non-drag tab layouts).
     #[allow(dead_code)]
-    SelectTab(usize),
-    CloseTab(usize),
+    SelectTab(TabId),
+    CloseTab(TabId),
     StepTab(i8),
     ScrollTabStrip(f32),
     SelectNumberedTab(u8),
     CopyDocumentPath,
     TabHover {
-        index: usize,
+        id: TabId,
         hovered: bool,
     },
-    TabPress(usize),
+    TabPress(TabId),
     TabDragMove(Point),
     TabDragRelease,
     MergeAllWindows,

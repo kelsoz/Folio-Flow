@@ -1,0 +1,14 @@
+# Folio Flow 多文档重构
+
+Phase 0 · 2026-12-06。基线 `d29604f1a74940bc8e5c4dbf7201164e46fcaba7`，从当时本地 `master` 创建 `refactor/multi-document-architecture`。本地 `origin/master` 跟踪引用指向同一提交。原有 `docs/TECH_DEBT_0_5.md` 修改和三个未跟踪入口原样保留。源码基线与该提交一致。
+
+- [现状与五项主要问题](current-architecture.md)
+- [状态所有权对照](state-ownership.md)
+- [调用链与事件路由](dependency-map.md)
+- [上游比较与目标架构](target-architecture.md)
+- [跨窗口可行性与 Iced 生命周期](cross-window-feasibility.md)
+- [迁移与回滚边界](migration-plan.md)
+- [验证基线与验收清单](regression-checklist.md)
+- [决策记录](decisions.md)
+
+通用资料沿用 [开发说明](../../DEVELOPMENT.md)、[输入分发](../../INPUT_DISPATCH.md)、[性能方法](../../PERFORMANCE.md) 和 [历史回归基线](../../REGRESSION_BASELINE.md)。本目录按基线提交和符号定位。后续每阶段更新对应所有权、决策和验证状态。实施已获授权。Phase 1 将标签选择、点击、悬停、拖拽及延迟关闭切换为稳定 TabId。

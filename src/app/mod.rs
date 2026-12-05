@@ -103,14 +103,14 @@ pub struct App {
     /// Open document tabs (active slot has `session == None`; dormant slots hold
     /// their isolated [`tabs::TabSession`]). Hidden by UI when `<= 1`.
     pub(crate) tab_slots: Vec<tabs::TabSlot>,
-    /// Index of the currently active tab in [`Self::tab_slots`].
-    pub(crate) active_tab: usize,
+    /// Identity of the currently active tab in [`Self::tab_slots`].
+    pub(crate) active_tab_id: Option<tabs::TabId>,
     pub(crate) tab_scroll_x: f32,
     /// Monotonic counter used to keep the most recently used dormant tabs warm
     /// while trimming decoded tile caches on older dormant tabs.
     pub(crate) tab_activation_seq: u64,
-    /// Index of the tab currently under the pointer (drives the left `×` button & divider hiding).
-    pub(crate) hovered_tab: Option<usize>,
+    /// Identity of the tab currently under the pointer (drives the left `×` button & divider hiding).
+    pub(crate) hovered_tab: Option<tabs::TabId>,
     /// Active drag-to-tear-off gesture on the tab bar.
     pub(crate) tab_drag: Option<tabs::TabDrag>,
 }
@@ -290,8 +290,8 @@ impl App {
             modifiers: keyboard::Modifiers::default(),
             options,
             probe: DevProbe::default(),
+            active_tab_id: demo_tabs.first().map(|slot| slot.id),
             tab_slots: demo_tabs,
-            active_tab: 0,
             tab_scroll_x: 0.0,
             tab_activation_seq: 0,
             hovered_tab: None,

@@ -215,11 +215,11 @@ impl App {
                     self.remove_recent(&path);
                 }
                 let fallback_task = if self.tab_slots.len() > 1 && self.document().is_none() {
-                    self.close_tab_now(self.active_tab)
+                    self.close_tab_now(self.active_tab_index())
                 } else {
                     if self.document().is_none() && !self.options.demo_tabs {
                         self.tab_slots.clear();
-                        self.active_tab = 0;
+                        self.active_tab_id = None;
                     }
                     Task::none()
                 };

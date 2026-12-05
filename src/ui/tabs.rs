@@ -252,10 +252,13 @@ pub fn view<'a>(
 
     let palette = app.palette;
     let count = entries.len();
-    let active_idx = app.active_tab.min(count.saturating_sub(1));
-    let hovered_idx = app.hovered_tab.filter(|&idx| idx < count);
+    let active_idx = app.active_tab_index().min(count.saturating_sub(1));
+    let hovered_idx = app.hovered_tab.and_then(|id| app.live_tab_index(id));
     let dragging_moved = app.tab_drag.as_ref().is_some_and(|drag| drag.moved);
-    let dragged_index = app.tab_drag.as_ref().map(|drag| drag.index);
+    let dragged_index = app
+        .tab_drag
+        .as_ref()
+        .and_then(|drag| app.live_tab_index(drag.id));
 
     let visible: Vec<(usize, &TabEntry)> = entries
         .iter()
@@ -325,7 +328,7 @@ pub fn view<'a>(
             Element::from(tab_surface)
         } else {
             mouse_area(tab_surface)
-                .on_press(Message::TabPress(index))
+                .on_press(Message::TabPress(app.tab_slots[index].id))
                 .interaction(iced::mouse::Interaction::Pointer)
                 .into()
         };
@@ -342,7 +345,7 @@ pub fn view<'a>(
                     .width(CLOSE_BUTTON_SIZE)
                     .height(CLOSE_BUTTON_SIZE)
                     .padding(0)
-                    .on_press(Message::CloseTab(index))
+                    .on_press(Message::CloseTab(app.tab_slots[index].id))
                     .style(move |_, status| {
                         let bg = match status {
                             button::Status::Pressed => Some(palette.pressed),
@@ -383,18 +386,19 @@ pub fn view<'a>(
 
         let hover_tracked = mouse_area(slot_content)
             .on_enter(Message::TabHover {
-                index,
+                id: app.tab_slots[index].id,
                 hovered: true,
             })
             .on_exit(Message::TabHover {
-                index,
+                id: app.tab_slots[index].id,
                 hovered: false,
             });
 
         if use_translated_stack {
-            let is_dragged_here = in_bar_drag.is_some_and(|drag| drag.index == index);
+            let is_dragged_here =
+                in_bar_drag.is_some_and(|drag| drag.id == app.tab_slots[index].id);
             let slot_left = if let Some(drag) = in_bar_drag
-                && drag.index == index
+                && drag.id == app.tab_slots[index].id
                 && let (Some(cursor), Some(grab_x)) = (drag.current, drag.grab_offset_x)
             {
                 let inner_x = left + theme::TAB_BAR_INSET + 1.0;
@@ -537,10 +541,13 @@ pub fn windows_inline_strip<'a>(
 
     let palette = app.palette;
     let count = entries.len();
-    let active_idx = app.active_tab.min(count.saturating_sub(1));
-    let hovered_idx = app.hovered_tab.filter(|&idx| idx < count);
+    let active_idx = app.active_tab_index().min(count.saturating_sub(1));
+    let hovered_idx = app.hovered_tab.and_then(|id| app.live_tab_index(id));
     let dragging_moved = app.tab_drag.as_ref().is_some_and(|drag| drag.moved);
-    let dragged_index = app.tab_drag.as_ref().map(|drag| drag.index);
+    let dragged_index = app
+        .tab_drag
+        .as_ref()
+        .and_then(|drag| app.live_tab_index(drag.id));
 
     let visible_count = visible.len();
     let drag = app.tab_drag.filter(|drag| drag.moved && !drag.detached);
@@ -585,7 +592,7 @@ pub fn windows_inline_strip<'a>(
             tab_surface
         } else {
             mouse_area(tab_surface)
-                .on_press(Message::TabPress(index))
+                .on_press(Message::TabPress(app.tab_slots[index].id))
                 .interaction(iced::mouse::Interaction::Pointer)
                 .into()
         };
@@ -602,7 +609,7 @@ pub fn windows_inline_strip<'a>(
                     .width(CLOSE_BUTTON_SIZE)
                     .height(CLOSE_BUTTON_SIZE)
                     .padding(0)
-                    .on_press(Message::CloseTab(index))
+                    .on_press(Message::CloseTab(app.tab_slots[index].id))
                     .style(move |_, status| {
                         let bg = match status {
                             button::Status::Pressed => Some(palette.pressed),
@@ -643,18 +650,18 @@ pub fn windows_inline_strip<'a>(
 
         let hover_tracked = mouse_area(slot_content)
             .on_enter(Message::TabHover {
-                index,
+                id: app.tab_slots[index].id,
                 hovered: true,
             })
             .on_exit(Message::TabHover {
-                index,
+                id: app.tab_slots[index].id,
                 hovered: false,
             });
 
         if use_translated_stack {
-            let is_dragged_here = drag.is_some_and(|drag| drag.index == index);
+            let is_dragged_here = drag.is_some_and(|drag| drag.id == app.tab_slots[index].id);
             let slot_left = if let Some(drag) = drag
-                && drag.index == index
+                && drag.id == app.tab_slots[index].id
                 && let (Some(cursor), Some(grab_x)) = (drag.current, drag.grab_offset_x)
             {
                 (cursor.x - inner_x - grab_x).clamp(0.0, (stack_width - slot_width).max(0.0))
@@ -784,7 +791,7 @@ fn detach_ghost_layer<'a>(
         return None;
     }
     let cursor = drag.current?;
-    let entry = entries.get(drag.index)?;
+    let entry = entries.get(app.live_tab_index(drag.id)?)?;
     let palette = app.palette;
 
     let t = drag.detach_morph.value.clamp(0.0, 1.0);
@@ -1073,7 +1080,7 @@ mod tests {
             crate::app::tabs::TabSlot::demo("未命名.pdf", false),
             crate::app::tabs::TabSlot::demo("王宠《游包山集》(A4 打印) 2.pdf", false),
         ];
-        app.active_tab = 0;
+        app.active_tab_id = app.tab_slots.first().map(|slot| slot.id);
         assert_eq!(app.secondary_toolbar_height(), theme::TAB_BAR_HEIGHT);
 
         let (left_open, right_open) = bar_insets(&app, 1280.0);
@@ -1092,7 +1099,10 @@ mod tests {
         );
         ui.click("王宠《游包山集》(A4 打印) 2.pdf").unwrap();
         let msgs: Vec<_> = ui.into_messages().collect();
-        assert!(msgs.iter().any(|m| matches!(m, Message::TabPress(1))));
+        assert!(
+            msgs.iter()
+                .any(|m| matches!(m, Message::TabPress(id) if *id == app.tab_slots[1].id))
+        );
     }
 
     #[test]

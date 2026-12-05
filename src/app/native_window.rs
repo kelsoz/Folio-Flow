@@ -51,6 +51,46 @@ pub(super) fn install_trackpad_sink(sink: Box<dyn Fn(TrackpadGesture) + Send + S
 #[allow(dead_code)]
 pub(super) fn install_trackpad_sink(_sink: Box<dyn Fn(TrackpadGesture) + Send + Sync>) {}
 
+/// Whether the screen cursor is over this window. Iced only reports points
+/// inside the window that captured the drag, so a tear-off uses this instead.
+pub(super) fn cursor_over_window_task(id: window::Id) -> Task<bool> {
+    window::run(id, cursor_over_window)
+}
+
+fn cursor_over_window(window: &dyn window::Window) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{HWND, POINT};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetCursorPos, WindowFromPoint,
+        };
+        let handle = window_handle(window);
+        if handle == 0 {
+            return false;
+        }
+        let ours = HWND(handle as *mut _);
+        let mut point = POINT::default();
+        // SAFETY: `ours` is the live iced window, and `point` is a stack POINT.
+        unsafe {
+            if GetCursorPos(&mut point).is_err() {
+                return false;
+            }
+            let under = WindowFromPoint(point);
+            if under.0.is_null() {
+                return false;
+            }
+            let root = GetAncestor(under, GA_ROOT);
+            let top = if root.0.is_null() { under } else { root };
+            top == ours
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        false
+    }
+}
+
 pub(super) fn window_handle(window: &dyn window::Window) -> isize {
     use window::raw_window_handle::RawWindowHandle;
 

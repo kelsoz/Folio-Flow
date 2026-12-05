@@ -16,13 +16,12 @@ enum HostMessage {
     Opened(window::Id, Result<window::Id, window::OpenError>),
     /// A session worker or print task queued events. The owner is resolved now.
     SessionsReady,
-    /// One window reported its screen position while a tear-off is choosing a target.
-    DetachAnchor {
+    /// One window reports whether the screen cursor is over it during a tear-off.
+    DetachHit {
         origin: window::Id,
         tab: tabs::TabId,
-        at: Point,
         window: window::Id,
-        position: Option<Point>,
+        over: bool,
     },
 }
 
@@ -74,8 +73,10 @@ struct PendingTransfer {
 struct PendingHit {
     origin: window::Id,
     tab: tabs::TabId,
-    at: Point,
-    origins: HashMap<window::Id, Point>,
+    /// Another window the cursor is actually over. The iced point stays inside
+    /// the source window, so this comes from the screen cursor.
+    target: Option<window::Id>,
+    on_source: bool,
     waiting: usize,
 }
 
@@ -247,13 +248,12 @@ impl WindowHost {
                 });
                 Task::batch([moved, legacy])
             }
-            HostMessage::DetachAnchor {
+            HostMessage::DetachHit {
                 origin,
                 tab,
-                at,
                 window,
-                position,
-            } => self.collect_detach_anchor(origin, tab, at, window, position),
+                over,
+            } => self.collect_detach_hit(origin, tab, window, over),
             HostMessage::Window(id, Message::CloseHostedWindow) => self.close(id),
             HostMessage::SessionsReady => self.deliver_engine_wake(),
             HostMessage::Window(id, message) => {
@@ -344,99 +344,62 @@ impl WindowHost {
         tab: tabs::TabId,
         at: Option<Point>,
     ) -> Task<HostMessage> {
-        let Some(at) = at else {
-            return self.begin_transfer(origin, tab);
-        };
-        if self.windows.len() < 2 || !self.windows.contains_key(&origin) {
+        if at.is_none() || self.windows.len() < 2 || !self.windows.contains_key(&origin) {
             return self.begin_transfer(origin, tab);
         }
         let ids: Vec<_> = self.windows.keys().copied().collect();
         self.pending_hit = Some(PendingHit {
             origin,
             tab,
-            at,
-            origins: HashMap::new(),
+            target: None,
+            on_source: false,
             waiting: ids.len(),
         });
         Task::batch(ids.into_iter().map(|window| {
-            window::position(window).map(move |position| HostMessage::DetachAnchor {
-                origin,
-                tab,
-                at,
-                window,
-                position,
+            super::native_window::cursor_over_window_task(window).map(move |over| {
+                HostMessage::DetachHit {
+                    origin,
+                    tab,
+                    window,
+                    over,
+                }
             })
         }))
     }
 
-    fn collect_detach_anchor(
+    fn collect_detach_hit(
         &mut self,
         origin: window::Id,
         tab: tabs::TabId,
-        at: Point,
         window: window::Id,
-        position: Option<Point>,
+        over: bool,
     ) -> Task<HostMessage> {
         let matches = self
             .pending_hit
             .as_ref()
-            .is_some_and(|hit| hit.origin == origin && hit.tab == tab && hit.at == at);
+            .is_some_and(|hit| hit.origin == origin && hit.tab == tab);
         if !matches {
             return Task::none();
         }
         let hit = self.pending_hit.as_mut().expect("pending hit");
-        if let Some(position) = position {
-            hit.origins.insert(window, position);
+        if over && window == origin {
+            hit.on_source = true;
+        } else if over {
+            hit.target = Some(window);
         }
         hit.waiting = hit.waiting.saturating_sub(1);
         if hit.waiting > 0 {
             return Task::none();
         }
         let hit = self.pending_hit.take().expect("pending hit");
-        let Some(target) = self.drop_target(&hit) else {
+        // Still over the source: the pointer left the tab bar but not the window.
+        if hit.on_source {
             return self.begin_transfer(hit.origin, hit.tab);
-        };
-        self.move_tab_now(hit.origin, hit.tab, target)
-    }
-
-    /// A release still inside the source window opens a new window. A release
-    /// inside another window moves the tab there. Positions come from the
-    /// query started at release, so a window the user has dragged is current.
-    fn drop_target(&self, hit: &PendingHit) -> Option<window::Id> {
-        let source_origin = *hit.origins.get(&hit.origin)?;
-        let source = self.windows.get(&hit.origin)?;
-        let screen = Point::new(source_origin.x + hit.at.x, source_origin.y + hit.at.y);
-        if Self::rect_contains(source_origin, source.window_size, screen) {
-            return None;
         }
-        let mut hits: Vec<window::Id> = self
-            .windows
-            .keys()
-            .copied()
-            .filter(|id| {
-                *id != hit.origin
-                    && self.windows.get(id).is_some_and(|app| {
-                        hit.origins.get(id).is_some_and(|origin| {
-                            Self::rect_contains(*origin, app.window_size, screen)
-                        })
-                    })
-            })
-            .collect();
-        hits.sort_by_key(|id| {
-            self.windows
-                .get(id)
-                .is_some_and(|app| app.window_rt.focused)
-        });
-        hits.pop()
-    }
-
-    fn rect_contains(origin: Point, size: Size, screen: Point) -> bool {
-        size.width > 0.0
-            && size.height > 0.0
-            && screen.x >= origin.x
-            && screen.y >= origin.y
-            && screen.x < origin.x + size.width
-            && screen.y < origin.y + size.height
+        if let Some(target) = hit.target {
+            return self.move_tab_now(hit.origin, hit.tab, target);
+        }
+        self.begin_transfer(hit.origin, hit.tab)
     }
 
     fn move_tab_now(
@@ -497,6 +460,7 @@ impl WindowHost {
         if !self.windows.contains_key(&dest) {
             return Task::none();
         }
+        self.forget_unloaded_duplicates();
         for id in self.windows.keys().copied().collect::<Vec<_>>() {
             self.sync_directory(id);
         }
@@ -545,11 +509,22 @@ impl WindowHost {
                 if slot.closing {
                     continue;
                 }
-                let location = self.sessions.locations.get(&slot.id)?;
-                if location.window != source {
+                let elsewhere = self.windows.iter().any(|(&id, other)| {
+                    id != source
+                        && other
+                            .tab_slots
+                            .iter()
+                            .any(|other_slot| other_slot.id == slot.id && !other_slot.closing)
+                });
+                if elsewhere {
                     return None;
                 }
-                plan.push((slot.id, source, location.load_generation));
+                let generation = app
+                    .tab
+                    .get(slot.id)
+                    .map(|session| session.load_generation)
+                    .unwrap_or(0);
+                plan.push((slot.id, source, generation));
             }
         }
         Some(plan)
@@ -576,11 +551,11 @@ impl WindowHost {
         }
         let mut tasks = Vec::new();
         let mut moved = Vec::new();
-        for (tab, from, generation) in plan {
-            let current = self.sessions.locations.get(&tab).is_some_and(|location| {
-                location.window == from && location.load_generation == generation
-            });
-            if !current {
+        for (tab, from, _) in plan {
+            // Exporting one tab can activate the next and bump its generation.
+            // That is this merge, not an external change. Only a tab that left
+            // its window aborts the rest.
+            if self.locate(tab) != Some(from) {
                 tasks.extend(self.rollback_merge(&moved));
                 self.notify_window(
                     dest,
@@ -638,6 +613,39 @@ impl WindowHost {
         if let Some(app) = self.windows.get_mut(&window) {
             let text = app.language.pick(zh, en);
             app.notify(text, tone);
+        }
+    }
+
+    /// A zero-width leftover can still list a tab whose session already moved.
+    /// Drop that slot so it does not make the whole merge look inconsistent.
+    fn forget_unloaded_duplicates(&mut self) {
+        let mut loaded_at = HashMap::<tabs::TabId, window::Id>::new();
+        for (&id, app) in &self.windows {
+            for slot in &app.tab_slots {
+                if !slot.closing && app.tab.get(slot.id).is_some() {
+                    loaded_at.insert(slot.id, id);
+                }
+            }
+        }
+        let windows: Vec<_> = self.windows.keys().copied().collect();
+        for id in windows {
+            let Some(app) = self.windows.get_mut(&id) else {
+                continue;
+            };
+            let drop_ids: Vec<_> = app
+                .tab_slots
+                .iter()
+                .filter(|slot| {
+                    !slot.closing
+                        && app.tab.get(slot.id).is_none()
+                        && loaded_at.get(&slot.id).is_some_and(|owner| *owner != id)
+                })
+                .map(|slot| slot.id)
+                .collect();
+            if drop_ids.is_empty() {
+                continue;
+            }
+            app.tab_slots.retain(|slot| !drop_ids.contains(&slot.id));
         }
     }
 
@@ -1276,22 +1284,20 @@ mod tests {
         (host, origin, dest)
     }
 
-    fn report_anchors(
+    fn report_hits(
         host: &mut WindowHost,
         origin: window::Id,
         dest: window::Id,
         tab: tabs::TabId,
-        at: Point,
-        origin_at: Point,
-        dest_at: Point,
+        source_over: bool,
+        dest_over: bool,
     ) {
-        for (window, position) in [(origin, origin_at), (dest, dest_at)] {
-            let _ = host.update(HostMessage::DetachAnchor {
+        for (window, over) in [(origin, source_over), (dest, dest_over)] {
+            let _ = host.update(HostMessage::DetachHit {
                 origin,
                 tab,
-                at,
                 window,
-                position: Some(position),
+                over,
             });
         }
     }
@@ -1388,28 +1394,17 @@ mod tests {
         host.windows.get_mut(&origin).unwrap().tab.load_generation = 3;
         let engine = host.windows[&origin].tab.active_flag.clone();
         host.sync_directory(origin);
-        host.windows.get_mut(&origin).unwrap().window_size = Size::new(800.0, 600.0);
-        host.windows.get_mut(&dest).unwrap().window_size = Size::new(800.0, 600.0);
-        let inside = Point::new(100.0, 200.0);
 
         let _ = host.update(HostMessage::Window(
             origin,
             Message::DetachTab {
                 tab: moving,
-                at: Some(inside),
+                at: Some(Point::new(100.0, 200.0)),
             },
         ));
         assert!(host.pending_hit.is_some());
         assert!(host.opening.is_none());
-        report_anchors(
-            &mut host,
-            origin,
-            dest,
-            moving,
-            inside,
-            Point::ORIGIN,
-            Point::new(1000.0, 0.0),
-        );
+        report_hits(&mut host, origin, dest, moving, true, false);
         assert!(host.opening.is_some());
         assert!(
             host.windows[&origin]
@@ -1420,23 +1415,14 @@ mod tests {
         let opening = host.opening.take().unwrap();
         host.cancelled.insert(opening.id);
 
-        let outside = Point::new(1100.0, 40.0);
         let _ = host.update(HostMessage::Window(
             origin,
             Message::DetachTab {
                 tab: moving,
-                at: Some(outside),
+                at: Some(Point::new(1100.0, 40.0)),
             },
         ));
-        report_anchors(
-            &mut host,
-            origin,
-            dest,
-            moving,
-            outside,
-            Point::ORIGIN,
-            Point::new(1000.0, 0.0),
-        );
+        report_hits(&mut host, origin, dest, moving, false, true);
         assert!(host.opening.is_none());
         assert!(host.pending_transfer.is_none());
         assert!(
@@ -1562,5 +1548,74 @@ mod tests {
         assert!(host.windows[&origin].toast.is_some());
         assert_eq!(host.sessions.locations[&first].window, source);
         assert_eq!(host.sessions.locations[&second_tab].window, source);
+    }
+
+    #[test]
+    fn merge_from_the_drag_target_opens_the_next_tab_without_aborting() {
+        let (mut host, origin, dest) = two_windows();
+        let current = host
+            .windows
+            .get_mut(&origin)
+            .unwrap()
+            .bind_welcome_tab_for_test("current.pdf");
+        let lazy = tabs::TabSlot::active("lazy.pdf", Some(PathBuf::from("lazy.pdf")));
+        let lazy_id = lazy.id;
+        host.windows.get_mut(&origin).unwrap().tab_slots.push(lazy);
+        let arriving = host
+            .windows
+            .get_mut(&dest)
+            .unwrap()
+            .bind_welcome_tab_for_test("arrived.pdf");
+        host.sync_directory(origin);
+        host.sync_directory(dest);
+
+        let _ = host.update(HostMessage::Window(dest, Message::MergeAllWindows));
+        assert!(!host.windows.contains_key(&origin));
+        assert!(host.windows[&dest].toast.is_none());
+        assert_eq!(host.windows[&dest].active_tab_id, Some(arriving));
+        let ids: Vec<_> = host.windows[&dest]
+            .tab_slots
+            .iter()
+            .map(|slot| slot.id)
+            .collect();
+        assert_eq!(ids, vec![arriving, current, lazy_id]);
+        assert_eq!(host.sessions.locations[&current].window, dest);
+        assert_eq!(host.sessions.locations[&lazy_id].window, dest);
+    }
+
+    #[test]
+    fn merge_drops_a_leftover_slot_whose_session_already_moved() {
+        let (mut host, origin, dest) = two_windows();
+        let kept = host
+            .windows
+            .get_mut(&origin)
+            .unwrap()
+            .bind_welcome_tab_for_test("kept.pdf");
+        let moved = host
+            .windows
+            .get_mut(&dest)
+            .unwrap()
+            .bind_welcome_tab_for_test("moved.pdf");
+        let mut leftover = tabs::TabSlot::active("moved.pdf", Some(PathBuf::from("moved.pdf")));
+        leftover.id = moved;
+        leftover.width = Tween::new(0.0);
+        host.windows
+            .get_mut(&origin)
+            .unwrap()
+            .tab_slots
+            .push(leftover);
+        host.sync_directory(origin);
+        host.sync_directory(dest);
+
+        let _ = host.update(HostMessage::Window(dest, Message::MergeAllWindows));
+        assert!(!host.windows.contains_key(&origin));
+        assert!(host.windows[&dest].toast.is_none());
+        assert_eq!(host.windows[&dest].active_tab_id, Some(moved));
+        let ids: Vec<_> = host.windows[&dest]
+            .tab_slots
+            .iter()
+            .map(|slot| slot.id)
+            .collect();
+        assert_eq!(ids, vec![moved, kept]);
     }
 }

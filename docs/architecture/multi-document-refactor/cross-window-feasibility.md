@@ -33,3 +33,28 @@ Folio 的 UI 协调层持有会话和编辑权威。渲染后端只有文档会�
 ## Windows 双窗口探针
 
 使用缓存的 `iced 0.14.0` 与 `iced_winit 0.14.1` 编译独立探针，源码与输出在项目 `TEMP/multi-document-phase3/`。在一个 daemon 进程中依次创建两个隐藏原生窗口，验证窗口 ID 不同、`window::raw_id` 返回两个非空且不同的原生句柄、按 ID 关闭第一窗后还能收到事件并关闭第二窗。两个关闭事件均到达。最后一窗关闭后请求退出的首次运行在 25 秒内未结束，由探针启动脚本回收。指定 tiny-skia 复跑也在两个关闭事件后超时。改为关闭第一窗后、第二窗仍注册时请求退出，进程返回 0。应用最后一窗的退出策略优先在关闭请求阶段完成保存确认，然后直接请求退出，避免依赖最后一窗的 Closed 回执。探针覆盖 Windows 窗口创建及关闭事件路由；未注入创建失败，未包含 Folio Flow 的原生菜单、拖拽、GPU 缓存迁移或 macOS 行为。
+
+## 可恢复创建原型
+
+原型位于项目 `TEMP/multi-document-window-host/`，使用与主项目锁定版本相同的 Iced 系列源码，依赖覆写只在原型清单内。对应用暴露 `try_open → Task<Result<Id, OpenError>>`。winit 将原生创建错误送回应用，在 surface 和 renderer 成功后才注册窗口。窗口宿主通过 fallible compositor 方法接收 wgpu surface 创建错误与能力不匹配、软件 surface 创建和初始 resize 错误。现有 compositor/device 和已注册窗口不参与失败窗口的清理。
+
+| Windows 探针 | 结果 |
+| --- | --- |
+| wgpu / DX12 | 注入 native 与 surface 创建错误，分别收到 `OpenError::Native`、`OpenError::Surface`，原窗口句柄仍可查询、探针草稿保留、失败窗口未注册、再次创建成功，退出 0。 |
+| tiny-skia | 同样的两个注入与重试均通过，退出 0。 |
+
+原生注入位于平台调用的错误分支入口。surface 注入位于已有原生窗、尚未登记窗口映射的位置，通过真实的错误分发分支返回。探针草稿为模拟的应用状态。此次没有诱发真实设备丢失、资源耗尽或 wgpu configure 内部失败；这些路径与 macOS 仍待验证。产品接入前应保留 legacy `open` 的失败语义，去掉按标题注入的测试钩子，并在窗口协调层显式串行化创建请求或改用按 ID 跟踪的待决请求。事务只能在 `try_open` 及产品原生初始化均成功后提交归属变更。
+
+复验使用 PowerShell 7，在源码仓库运行：
+
+```powershell
+$probeRoot = (Resolve-Path '..\TEMP\multi-document-window-host').Path
+cargo build --offline --locked --manifest-path "$probeRoot/Cargo.toml" --target-dir target
+$env:ICED_BACKEND = 'wgpu'
+$env:WGPU_BACKEND = 'dx12'
+& '.\target\debug\folio-window-host-probe.exe'
+$env:ICED_BACKEND = 'tiny-skia'
+& '.\target\debug\folio-window-host-probe.exe'
+```
+
+产品依赖和源码未切换到该原型。会话归属、跨窗口任务投递及真实未保存 PDF 状态仍需在 Folio Flow 的多窗宿主上做集成验证。

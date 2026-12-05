@@ -1358,6 +1358,14 @@ mod tests {
         assert!(host.windows[&origin].toast.is_some());
         host.windows.get_mut(&origin).unwrap().toast = None;
 
+        host.windows
+            .get_mut(&origin)
+            .unwrap()
+            .tab_slots
+            .iter_mut()
+            .find(|slot| slot.id == moving)
+            .unwrap()
+            .width = Tween::new(0.0);
         let _ = host.update(HostMessage::Window(
             origin,
             Message::MoveTab {
@@ -1376,6 +1384,18 @@ mod tests {
         assert_eq!(host.sessions.locations[&kept].window, origin);
         assert_eq!(host.sessions.locations[&kept_on_dest].window, dest);
         assert!(host.windows[&origin].sibling_windows);
+        let arrived = host.windows[&dest]
+            .tab_slots
+            .iter()
+            .find(|slot| slot.id == moving)
+            .expect("moved tab");
+        assert_eq!(arrived.width.value, 1.0);
+        assert!(
+            host.windows[&dest]
+                .tab_entries()
+                .iter()
+                .any(|entry| entry.width_weight > 0.01)
+        );
     }
 
     #[test]

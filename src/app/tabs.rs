@@ -678,6 +678,11 @@ impl App {
         session: TabSession,
         select: bool,
     ) -> Task<Message> {
+        let mut slot = slot;
+        // A tear-off collapses the source chip to width 0. The destination
+        // must show that chip again; a zero weight is filtered out of the bar.
+        slot.width = Tween::new(1.0);
+        slot.slide_x = Tween::new(0.0);
         let id = slot.id;
         if self.tab_slots.iter().any(|existing| existing.id == id) {
             return Task::none();
@@ -724,6 +729,9 @@ impl App {
         match session {
             Some(session) => self.import_loaded_tab(slot, session, select),
             None => {
+                let mut slot = slot;
+                slot.width = Tween::new(1.0);
+                slot.slide_x = Tween::new(0.0);
                 let id = slot.id;
                 let path = slot.path.clone();
                 if self.tab_slots.iter().any(|existing| existing.id == id) {
@@ -1041,13 +1049,13 @@ impl App {
         ])
     }
 
-    pub(super) fn tab_drag_move(&mut self, position: Point) {
+    pub(super) fn tab_drag_move(&mut self, position: Point) -> Task<Message> {
         let Some(mut drag) = self.tab_drag else {
-            return;
+            return self.drag_ghost_task(false);
         };
         let Some(drag_index) = self.live_tab_index(drag.id) else {
             self.tab_drag = None;
-            return;
+            return self.drag_ghost_task(false);
         };
         drag.over = None;
         let start = *drag.start.get_or_insert(position);
@@ -1117,16 +1125,43 @@ impl App {
             }
         }
         self.tab_drag = Some(drag);
+        let show = self.tab_drag.as_ref().is_some_and(|drag| drag.detached);
+        self.drag_ghost_task(show)
+    }
+
+    /// Follows the system cursor with the tear-off schematic once it leaves
+    /// this window. A widget cannot paint outside its own window.
+    pub(super) fn drag_ghost_task(&self, show: bool) -> Task<Message> {
+        let title = if show {
+            self.tab_drag
+                .as_ref()
+                .and_then(|drag| {
+                    self.tab_slots
+                        .iter()
+                        .find(|slot| slot.id == drag.id)
+                        .map(|slot| slot.title.clone())
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        super::native_window::sync_tab_drag_ghost_task(
+            self.window_rt.id,
+            title,
+            self.palette.is_dark,
+            show,
+        )
     }
 
     pub(super) fn tab_drag_release(&mut self) -> Task<Message> {
         let restore_movable =
             super::native_window::set_window_movable_task(self.window_rt.id, true);
+        let hide_ghost = self.drag_ghost_task(false);
         let Some(drag) = self.tab_drag.take() else {
-            return restore_movable;
+            return Task::batch([restore_movable, hide_ghost]);
         };
         let Some(drag_index) = self.live_tab_index(drag.id) else {
-            return restore_movable;
+            return Task::batch([restore_movable, hide_ghost]);
         };
         if drag.detached {
             if let Some(over) = drag.over.filter(|id| *id != self.window_rt.id) {
@@ -1135,6 +1170,7 @@ impl App {
                 }
                 return Task::batch([
                     restore_movable,
+                    hide_ghost,
                     Task::done(Message::MoveTab {
                         tab: drag.id,
                         to: over,
@@ -1143,6 +1179,7 @@ impl App {
             }
             return Task::batch([
                 restore_movable,
+                hide_ghost,
                 self.detach_tab_to_window(drag_index, drag.current),
             ]);
         }
@@ -1172,7 +1209,7 @@ impl App {
             slot.width.retarget(1.0, motion::duration::TAB_DETACH);
         }
         self.reveal_active_tab();
-        restore_movable
+        Task::batch([restore_movable, hide_ghost])
     }
 
     /// The pointer entered another window in this process during a tab drag.

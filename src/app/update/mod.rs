@@ -20,7 +20,8 @@ impl App {
                     match *input {
                         Message::TabDragMove(position) => {
                             self.note_foreign_drag(source, position);
-                            return Task::none();
+                            let outside = self.tab_drag.as_ref().is_some_and(|drag| drag.detached);
+                            return self.drag_ghost_task(outside);
                         }
                         Message::TabDragRelease => {
                             self.note_foreign_drag(source, Point::ORIGIN);
@@ -691,10 +692,7 @@ impl App {
             Message::TabPress(id) => self
                 .live_tab_index(id)
                 .map_or_else(Task::none, |index| self.tab_press(index)),
-            Message::TabDragMove(position) => {
-                self.tab_drag_move(position);
-                Task::none()
-            }
+            Message::TabDragMove(position) => self.tab_drag_move(position),
             Message::TabDragRelease => self.tab_drag_release(),
             Message::MergeAllWindows => self.merge_all_windows(),
             Message::Screenshot(shot) => self.handle_screenshot(shot),

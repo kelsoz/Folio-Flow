@@ -791,6 +791,10 @@ fn detach_ghost_layer<'a>(
         return None;
     }
     let cursor = drag.current?;
+    // The schematic has left this window and is drawn in a click-through popup.
+    if crate::app::native_window::tab_drag_ghost_outside() {
+        return None;
+    }
     let entry = entries.get(app.live_tab_index(drag.id)?)?;
     let palette = app.palette;
 

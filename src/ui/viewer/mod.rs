@@ -129,6 +129,8 @@ pub struct Viewer {
     scroll_x: f64,
     scroll_y: f64,
     wheel: Option<WheelMotion>,
+    /// Outlives `wheel`, which ends whenever the motion settles mid-gesture.
+    wheel_edge: (crate::motion::WheelEdge, crate::motion::WheelEdge),
     trackpad_x: crate::motion::TrackpadElasticAxis,
     trackpad_y: crate::motion::TrackpadElasticAxis,
     page_scroll: Option<PageScroll>,
@@ -180,6 +182,7 @@ impl Default for Viewer {
             scroll_x: 0.0,
             scroll_y: 0.0,
             wheel: None,
+            wheel_edge: Default::default(),
             trackpad_x: crate::motion::TrackpadElasticAxis::default(),
             trackpad_y: crate::motion::TrackpadElasticAxis::default(),
             page_scroll: None,

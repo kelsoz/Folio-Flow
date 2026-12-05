@@ -1267,6 +1267,10 @@ mod tests {
         let (mut host, origin, dest) = two_windows();
         let path = crate::engine::tests::fixture_path();
         let loads_before = crate::engine::document_load_count();
+        let _ = host.update(HostMessage::Window(
+            origin,
+            Message::WindowSize(Size::new(1280.0, 800.0)),
+        ));
         host.windows.get_mut(&origin).unwrap().open(path);
         let deadline = Instant::now() + Duration::from_secs(20);
         while host.windows[&origin].document().is_none() {
@@ -1285,6 +1289,39 @@ mod tests {
                 .edits
                 .commit(edited)
         );
+        let source_page = host.windows[&origin].tab.viewer_order.source_at(0);
+        let page_rect = host.windows[&origin].tab.viewer.page_rect(0);
+        let page_size = host.windows[&origin].tab.viewer.size(0);
+        let page_view = crate::annotation::geometry::PageView::new(
+            page_rect,
+            Size::new(page_size.width, page_size.height),
+            0,
+            crate::engine::NormalizedCrop::FULL,
+        );
+        assert!(
+            host.windows
+                .get_mut(&origin)
+                .unwrap()
+                .tab
+                .annotation
+                .insert_pasted_text_annotation(
+                    source_page,
+                    page_view,
+                    page_rect.center(),
+                    "Keep me".into(),
+                )
+        );
+        host.windows
+            .get_mut(&origin)
+            .unwrap()
+            .tab
+            .viewer
+            .zoom_to(1.5, None);
+        let zoom = host.windows[&origin].tab.viewer.zoom();
+        let reading = host.windows[&origin].tab.viewer.reading_position();
+        host.windows.get_mut(&origin).unwrap().tab.find.query = "paragraph".into();
+        host.windows.get_mut(&origin).unwrap().search();
+        assert!(host.windows[&origin].tab.find.searching);
         host.sync_directory(origin);
         let tab = host.windows[&origin].active_tab_id.expect("opened tab");
         let generation = host.windows[&origin].tab.load_generation;
@@ -1303,9 +1340,22 @@ mod tests {
         assert!(Arc::ptr_eq(&engine, &arrived.tab.active_flag));
         assert!(Arc::ptr_eq(&doc, arrived.document().expect("same pdf")));
         assert!(arrived.is_dirty());
+        assert!(arrived.tab.annotation.is_dirty());
+        assert!(arrived.tab.annotation.has_any_annotations());
         assert_eq!(arrived.tab.edits.current().rotation_of(0), 1);
+        assert!((arrived.tab.viewer.zoom() - zoom).abs() < 0.001);
+        assert_eq!(arrived.tab.viewer.reading_position().page, reading.page);
+        assert!((arrived.tab.viewer.reading_position().top - reading.top).abs() < 0.1);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while host.windows[&dest].tab.find.searching {
+            assert!(Instant::now() < deadline, "the search never finished");
+            std::thread::sleep(Duration::from_millis(2));
+            let _ = host.update(HostMessage::SessionsReady);
+        }
+        assert_eq!(host.windows[&dest].tab.viewer.match_count(), 2);
         assert!(host.windows.get_mut(&dest).unwrap().tab.edits.undo());
         assert_eq!(host.windows[&dest].tab.edits.current().rotation_of(0), 0);
+        assert!(host.windows[&dest].tab.annotation.has_any_annotations());
         assert_eq!(crate::engine::document_load_count(), loads);
         assert!(host.windows[&origin].document().is_none());
     }

@@ -76,3 +76,12 @@ opt-level = 2
 
 [dev-dependencies]
 iced_test = "0.14"
+
+[patch.crates-io]
+# Iced 0.14 window creation with recoverable native and surface errors.
+iced_graphics = { path = "vendor/iced-window-host/iced_graphics" }
+iced_runtime = { path = "vendor/iced-window-host/iced_runtime" }
+iced_renderer = { path = "vendor/iced-window-host/iced_renderer" }
+iced_tiny_skia = { path = "vendor/iced-window-host/iced_tiny_skia" }
+iced_wgpu = { path = "vendor/iced-window-host/iced_wgpu" }
+iced_winit = { path = "vendor/iced-window-host/iced_winit" }

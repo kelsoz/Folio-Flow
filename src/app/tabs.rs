@@ -141,6 +141,7 @@ impl TabSessions {
             self.welcome = self.loaded.remove(&id);
         }
         self.loaded.clear();
+        self.active_flag.store(true, Ordering::Release);
     }
 }
 

@@ -530,9 +530,9 @@ fn shift_f5_uses_the_focused_organizer_page_and_escape_restores_organizer() {
     app.tab.viewer_order.reset(12);
     app.tab.organizer.set_document(12);
     app.tab.view_mode = ViewMode::Organizer;
-    app.tab
-        .organizer
-        .select(5, keyboard::Modifiers::default(), &app.tab.order);
+    let tab = &mut *app.tab;
+    tab.organizer
+        .select(5, keyboard::Modifiers::default(), &tab.order);
 
     let _ = app.key_pressed(Key::Named(Named::F5), keyboard::Modifiers::SHIFT);
 
@@ -946,10 +946,11 @@ fn v037_visual_snapshots_when_requested() {
         } else {
             ui::page_view_size(Size::new(1360.0, 870.0), 0.0, None)
         });
-        app.tab.organizer.set_size(
+        let tab = &mut *app.tab;
+        tab.organizer.set_size(
             Size::new(1360.0, 768.0),
-            app.tab.viewer.page_count(),
-            &app.tab.order,
+            tab.viewer.page_count(),
+            &tab.order,
         );
         app.sync();
         settle(&mut app, |app| {
@@ -4652,10 +4653,15 @@ fn dormant_tab_events_do_not_wake_active_tab_and_drain_on_return() {
     });
     assert_eq!(app.active_tab_index(), 1);
 
+    let original = app.tab_slots[0].id;
+    let other = app.tab_slots[1].id;
+    let worker_events = app.tab.get(original).unwrap().active_flag.clone();
+    assert!(app.tab.get(other).is_some());
+
     // Tab 0 is dormant: its active_flag must be false, while active Tab 1 is true.
-    let dormant = app.tab_slots[0]
-        .session
-        .as_ref()
+    let dormant = app
+        .tab
+        .get(app.tab_slots[0].id)
         .expect("tab 0 should hold a dormant session");
     assert!(!dormant.active_flag.load(Ordering::Acquire));
     assert!(app.tab.active_flag.load(Ordering::Acquire));
@@ -4667,10 +4673,14 @@ fn dormant_tab_events_do_not_wake_active_tab_and_drain_on_return() {
     // Switch back to Tab 0: active_flag must be restored to true.
     let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
     assert_eq!(app.active_tab_index(), 0);
+    assert!(Arc::ptr_eq(
+        &worker_events,
+        &app.tab.get(original).unwrap().active_flag
+    ));
     assert!(app.tab.active_flag.load(Ordering::Acquire));
-    let dormant_b = app.tab_slots[1]
-        .session
-        .as_ref()
+    let dormant_b = app
+        .tab
+        .get(app.tab_slots[1].id)
         .expect("tab 1 should hold a dormant session");
     assert!(!dormant_b.active_flag.load(Ordering::Acquire));
 
@@ -4798,7 +4808,7 @@ fn external_open_while_document_busy_queues_background_tab() {
     assert_eq!(app.active_tab_index(), 0);
     assert_eq!(app.tab_slots.len(), 2);
     assert_eq!(app.tab_slots[1].path.as_deref(), Some(doc_b.as_path()));
-    assert!(app.tab_slots[1].session.is_none());
+    assert!(app.tab.get(app.tab_slots[1].id).is_none());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

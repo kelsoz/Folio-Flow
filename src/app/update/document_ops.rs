@@ -70,21 +70,21 @@ impl App {
     }
 
     pub(super) fn handle_crop_reset(&mut self) {
-        let Some(session) = self.tab.crop.as_mut() else {
+        let tab = &mut *self.tab;
+        let Some(session) = tab.crop.as_mut() else {
             return;
         };
-        let targets = session.target_slots(self.tab.viewer.page_count());
+        let targets = session.target_slots(tab.viewer.page_count());
         let has_existing_crop = targets.iter().any(|&slot| {
-            self.tab
-                .edits
+            tab.edits
                 .current()
-                .crop_of(self.tab.edits.current().order.source_at(slot))
+                .crop_of(tab.edits.current().order.source_at(slot))
                 .is_some()
         });
         if has_existing_crop {
-            let mut next = self.tab.edits.current().clone();
+            let mut next = tab.edits.current().clone();
             next.reset_crop_slots(&targets);
-            self.tab.crop = None;
+            tab.crop = None;
             self.commit_edit(next);
         } else {
             session.rect = engine::NormalizedCrop::FULL;
@@ -599,7 +599,8 @@ impl App {
     }
 
     pub(super) fn handle_file_hover_left(&mut self) {
-        self.tab.organizer.clamp(self.tab.viewer.page_count());
+        let tab = &mut *self.tab;
+        tab.organizer.clamp(tab.viewer.page_count());
         self.sidebar
             .clamp_pages(&self.tab.order, &self.tab.viewer_order);
         if !self.external_drop.importing {

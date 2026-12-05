@@ -31,12 +31,11 @@ impl App {
         self.clone_drag_slot = None;
         if mode == ViewMode::Organizer {
             let source = self.current_source();
-            self.tab
-                .organizer
-                .select(source, keyboard::Modifiers::default(), &self.tab.order);
-            self.tab
-                .organizer
-                .reveal_source(source, self.tab.viewer.page_count(), &self.tab.order);
+            let tab = &mut *self.tab;
+            tab.organizer
+                .select(source, keyboard::Modifiers::default(), &tab.order);
+            tab.organizer
+                .reveal_source(source, tab.viewer.page_count(), &tab.order);
         }
         self.set_view(mode);
     }
@@ -49,9 +48,9 @@ impl App {
     ) {
         self.tab.organizer.drop_bounds = bounds;
         self.organizer_animating = animating;
-        self.tab
-            .organizer
-            .set_size(size, self.tab.viewer.page_count(), &self.tab.order);
+        let tab = &mut *self.tab;
+        tab.organizer
+            .set_size(size, tab.viewer.page_count(), &tab.order);
     }
 
     pub(super) fn handle_organizer_clicked(
@@ -69,12 +68,10 @@ impl App {
                 record: false,
             });
         } else {
-            self.tab
-                .organizer
-                .select(source, modifiers, &self.tab.order);
-            self.tab
-                .organizer
-                .reveal_source(source, self.tab.viewer.page_count(), &self.tab.order);
+            let tab = &mut *self.tab;
+            tab.organizer.select(source, modifiers, &tab.order);
+            tab.organizer
+                .reveal_source(source, tab.viewer.page_count(), &tab.order);
         }
     }
 
@@ -102,9 +99,8 @@ impl App {
             if !self.document_busy() {
                 self.tab.order.move_source(source, slot);
             }
-            self.tab
-                .organizer
-                .scroll_by(scroll, self.tab.viewer.page_count());
+            let tab = &mut *self.tab;
+            tab.organizer.scroll_by(scroll, tab.viewer.page_count());
             if commit {
                 let mut next = self.tab.edits.current().clone();
                 next.order.move_source(source, slot);
@@ -214,12 +210,13 @@ impl App {
 
     pub(super) fn handle_grid_size(&mut self, track: f32) {
         self.tab.organizer.track = track.clamp(organizer::MIN_TRACK, organizer::MAX_TRACK);
-        self.tab.organizer.clamp(self.tab.viewer.page_count());
+        let tab = &mut *self.tab;
+        tab.organizer.clamp(tab.viewer.page_count());
 
         if let Some(page) = self.tab.organizer.focused() {
-            self.tab
-                .organizer
-                .reveal_source(page, self.tab.viewer.page_count(), &self.tab.order);
+            let tab = &mut *self.tab;
+            tab.organizer
+                .reveal_source(page, tab.viewer.page_count(), &tab.order);
         }
     }
 

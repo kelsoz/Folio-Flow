@@ -200,23 +200,22 @@ impl App {
                 Task::none()
             }
             Message::OrganizerScrolled(delta) => {
-                self.tab
-                    .organizer
-                    .wheel_by(delta, self.tab.viewer.page_count());
+                let tab = &mut *self.tab;
+                tab.organizer.wheel_by(delta, tab.viewer.page_count());
                 Task::none()
             }
             Message::OrganizerTrackpadWheel(delta) => {
-                self.tab.organizer.wheel_by_trackpad(
+                let tab = &mut *self.tab;
+                tab.organizer.wheel_by_trackpad(
                     delta,
-                    self.tab.viewer.page_count(),
+                    tab.viewer.page_count(),
                     native_window::current_scroll_phase(),
                 );
                 Task::none()
             }
             Message::OrganizerScrolledTo(offset) => {
-                self.tab
-                    .organizer
-                    .scroll_to(offset, self.tab.viewer.page_count());
+                let tab = &mut *self.tab;
+                tab.organizer.scroll_to(offset, tab.viewer.page_count());
                 Task::none()
             }
             Message::OrganizerClicked {

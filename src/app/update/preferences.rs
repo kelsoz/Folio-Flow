@@ -93,10 +93,10 @@ impl App {
     }
 
     pub(crate) fn sync_wheel_zoom(&mut self) {
-        self.tab
-            .viewer
+        let tab = &mut *self.tab;
+        tab.viewer
             .set_wheel_zoom_default(crate::preferences::wheel_zooms_by_default(
-                self.tab.viewer.page_count(),
+                tab.viewer.page_count(),
                 self.single_page_wheel,
                 self.hidden.wheel_behavior,
             ));

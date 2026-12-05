@@ -267,7 +267,8 @@ impl App {
         let Some(current) = self.current_spot() else {
             return;
         };
-        let Some((page, top)) = self.tab.navigation.back(current, &self.tab.viewer_order) else {
+        let tab = &mut *self.tab;
+        let Some((page, top)) = tab.navigation.back(current, &tab.viewer_order) else {
             return;
         };
         self.view_transition = None;
@@ -286,7 +287,8 @@ impl App {
         let Some(current) = self.current_spot() else {
             return;
         };
-        let Some((page, top)) = self.tab.navigation.forward(current, &self.tab.viewer_order) else {
+        let tab = &mut *self.tab;
+        let Some((page, top)) = tab.navigation.forward(current, &tab.viewer_order) else {
             return;
         };
         self.view_transition = None;

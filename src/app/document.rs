@@ -309,9 +309,8 @@ impl App {
                 } else {
                     0.0
                 };
-                self.tab
-                    .organizer
-                    .scroll_by(delta, self.tab.viewer.page_count() + 1);
+                let tab = &mut *self.tab;
+                tab.organizer.scroll_by(delta, tab.viewer.page_count() + 1);
             }
             self.external_drop.target = Some(file_drop::Target {
                 zone: file_drop::Zone::Organizer,
@@ -459,6 +458,7 @@ impl App {
         self.tab.last_wanted = None;
         if !self.options.demo_tabs {
             self.tab_slots.clear();
+            self.tab.return_to_welcome();
             self.active_tab_id = None;
             self.hovered_tab = None;
         }
@@ -772,7 +772,8 @@ impl App {
             })
             .flatten();
         self.tab.viewer.stop_scroll();
-        self.tab.organizer.clamp(self.tab.viewer.page_count());
+        let tab = &mut *self.tab;
+        tab.organizer.clamp(tab.viewer.page_count());
 
         if mode != self.tab.view_mode && mode == ViewMode::Organizer {
             self.tab.crop = None;
@@ -802,13 +803,15 @@ impl App {
         }
         let size = self.window_size;
         let top_layout = self.top_chrome_layout_at(size.width);
+        let viewport = if self.immersive {
+            size
+        } else {
+            self.page_view_size_at(size)
+        };
+        let tab = &mut *self.tab;
         match mode {
-            ViewMode::Reader => self.tab.viewer.set_viewport(if self.immersive {
-                size
-            } else {
-                self.page_view_size_at(size)
-            }),
-            ViewMode::Organizer => self.tab.organizer.set_size(
+            ViewMode::Reader => tab.viewer.set_viewport(viewport),
+            ViewMode::Organizer => tab.organizer.set_size(
                 Size::new(
                     size.width,
                     (size.height
@@ -819,8 +822,8 @@ impl App {
                         })
                     .max(0.0),
                 ),
-                self.tab.viewer.page_count(),
-                &self.tab.order,
+                tab.viewer.page_count(),
+                &tab.order,
             ),
         }
         if let Some(page) = focus {
@@ -833,9 +836,9 @@ impl App {
         if mode == ViewMode::Organizer
             && let Some(source) = self.tab.organizer.focused()
         {
-            self.tab
-                .organizer
-                .reveal_source(source, self.tab.viewer.page_count(), &self.tab.order);
+            let tab = &mut *self.tab;
+            tab.organizer
+                .reveal_source(source, tab.viewer.page_count(), &tab.order);
         }
         if transition.is_some() {
             self.motion.view = Tween::new(1.0);

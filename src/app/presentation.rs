@@ -120,20 +120,20 @@ impl App {
         self.immersive = session.restore.immersive;
         self.tab.view_mode = session.restore.view_mode;
         self.tab.viewer.set_double_page(reading.double);
-        self.tab.viewer.set_viewport(if self.immersive {
+        let viewport = if self.immersive {
             self.window_size
         } else {
             self.page_view_size_at(self.window_size)
-        });
+        };
+        self.tab.viewer.set_viewport(viewport);
         self.tab.viewer.restore_reading_position(&reading);
         if session.restore.view_mode == ViewMode::Organizer {
             let source = self.viewer_source(page);
-            self.tab
-                .organizer
-                .select(source, keyboard::Modifiers::default(), &self.tab.order);
-            self.tab
-                .organizer
-                .reveal_source(source, self.tab.viewer.page_count(), &self.tab.order);
+            let tab = &mut *self.tab;
+            tab.organizer
+                .select(source, keyboard::Modifiers::default(), &tab.order);
+            tab.organizer
+                .reveal_source(source, tab.viewer.page_count(), &tab.order);
         }
         self.refresh_page_input();
         self.sync();

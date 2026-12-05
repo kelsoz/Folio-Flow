@@ -1806,14 +1806,9 @@ mod tests {
         // 2. Organizer mode with multi-selection [0, 2]: defaults to All, displays scope hint & selected pages.
         let _ = app.update(Message::SetView(ViewMode::Organizer));
         app.tab.organizer.selected.clear();
-        app.tab
-            .organizer
-            .selected
-            .insert(app.tab.order.source_at(0));
-        app.tab
-            .organizer
-            .selected
-            .insert(app.tab.order.source_at(2));
+        let tab = &mut *app.tab;
+        tab.organizer.selected.insert(tab.order.source_at(0));
+        tab.organizer.selected.insert(tab.order.source_at(2));
         let _ = app.update(Message::Export);
         let state = app.dialog.as_ref().expect("export dialog open");
         assert_eq!(state.scope, ExportScope::All);

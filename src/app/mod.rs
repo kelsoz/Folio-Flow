@@ -57,8 +57,8 @@ pub struct App {
     print_events: std::sync::mpsc::Receiver<engine::PrintEvent>,
     print_events_tx: std::sync::mpsc::Sender<engine::PrintEvent>,
     print_pending: Arc<AtomicBool>,
-    /// Active document tab session (single source of truth for per-tab state).
-    pub(crate) tab: tabs::TabSession,
+    /// Loaded sessions and the welcome view.
+    pub(crate) tab: tabs::TabSessions,
     pub(crate) window_size: Size,
     pub(crate) view_transition: Option<ui::transition::Transition>,
     pub sidebar: sidebar::State,
@@ -100,8 +100,7 @@ pub struct App {
     modifiers: keyboard::Modifiers,
     options: Options,
     probe: DevProbe,
-    /// Open document tabs (active slot has `session == None`; dormant slots hold
-    /// their isolated [`tabs::TabSession`]). Hidden by UI when `<= 1`.
+    /// Tab bar entries in window display order.
     pub(crate) tab_slots: Vec<tabs::TabSlot>,
     /// Identity of the currently active tab in [`Self::tab_slots`].
     pub(crate) active_tab_id: Option<tabs::TabId>,
@@ -219,7 +218,7 @@ impl App {
             print_events,
             print_events_tx,
             print_pending,
-            tab: tabs::TabSession::fresh(
+            tab: tabs::TabSessions::new(tabs::TabSession::fresh(
                 engine,
                 events,
                 pending,
@@ -227,7 +226,7 @@ impl App {
                 viewer,
                 sidebar::Tab::Pages,
                 true,
-            ),
+            )),
             window_size: initial_window_size,
             view_transition: None,
             sidebar: sidebar::State::default(),

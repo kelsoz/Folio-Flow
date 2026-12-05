@@ -70,9 +70,10 @@ impl App {
                         )
                     });
                 }
-                self.tab.order.reset(self.tab.viewer.page_count());
-                self.tab.edits.reset(self.tab.viewer.page_count());
-                self.tab.viewer_order.reset(self.tab.viewer.page_count());
+                let tab = &mut *self.tab;
+                tab.order.reset(tab.viewer.page_count());
+                tab.edits.reset(tab.viewer.page_count());
+                tab.viewer_order.reset(tab.viewer.page_count());
                 self.sync_wheel_zoom();
                 self.tab.navigation.clear();
                 self.jobs.pending_edit = None;
@@ -109,9 +110,8 @@ impl App {
                     // tiles do not evict the first screen under the 8 MiB floor.
                     let _ = self.tab.viewer.wanted(0..0);
                 }
-                self.tab
-                    .organizer
-                    .set_document(self.tab.viewer.page_count());
+                let tab = &mut *self.tab;
+                tab.organizer.set_document(tab.viewer.page_count());
 
                 self.refresh_page_input();
                 self.sync_active_tab_slot();
@@ -219,6 +219,7 @@ impl App {
                 } else {
                     if self.document().is_none() && !self.options.demo_tabs {
                         self.tab_slots.clear();
+                        self.tab.return_to_welcome();
                         self.active_tab_id = None;
                     }
                     Task::none()
@@ -547,10 +548,11 @@ impl App {
             .collect();
 
         let retain_canvas_position = self.tab.viewer.single_page_canvas() && info.pages.len() > 1;
-        self.tab.viewer.set_document_after_edit(
+        let tab = &mut *self.tab;
+        tab.viewer.set_document_after_edit(
             info.clone(),
             &previous.current().order,
-            &self.tab.edits.current().order,
+            &tab.edits.current().order,
             &invalidated,
         );
         self.sync_wheel_zoom();
@@ -559,11 +561,10 @@ impl App {
         self.tab.viewer_order = self.tab.edits.current().order.clone();
         self.sidebar
             .clamp_pages(&self.tab.order, &self.tab.viewer_order);
-        self.tab
-            .organizer
-            .set_document(self.tab.viewer.page_count());
-        self.tab.organizer.offset = offset;
-        self.tab.organizer.clamp(self.tab.viewer.page_count());
+        let tab = &mut *self.tab;
+        tab.organizer.set_document(tab.viewer.page_count());
+        tab.organizer.offset = offset;
+        tab.organizer.clamp(tab.viewer.page_count());
 
         let selected: Vec<_> = selection
             .into_iter()
@@ -591,11 +592,9 @@ impl App {
                     .filter(|source| self.edit_slot(*source).is_some())
                     .or_else(|| selected.first().copied());
                 if let Some(anchor) = self.tab.organizer.anchor {
-                    self.tab.organizer.reveal_source(
-                        anchor,
-                        self.tab.viewer.page_count(),
-                        &self.tab.order,
-                    );
+                    let tab = &mut *self.tab;
+                    tab.organizer
+                        .reveal_source(anchor, tab.viewer.page_count(), &tab.order);
                 }
             }
         }
@@ -629,28 +628,28 @@ impl App {
         self.sync_active_tab_slot();
         self.sync_instance_documents();
         self.sidebar.update_document(&info);
-        let saved_sources = self.tab.viewer_order.as_sources().to_vec();
-        self.tab.annotation.remap_after_save(
+        let tab = &mut *self.tab;
+        let saved_sources = tab.viewer_order.as_sources().to_vec();
+        tab.annotation.remap_after_save(
             &saved_sources,
-            |source| self.tab.edits.current().rotation_of(source),
+            |source| tab.edits.current().rotation_of(source),
             |source| {
-                self.tab
-                    .edits
+                tab.edits
                     .current()
                     .crop_of(source)
                     .unwrap_or(crate::engine::NormalizedCrop::FULL)
             },
             |slot| {
-                let sz = self.tab.viewer.size(slot);
+                let sz = tab.viewer.size(slot);
                 Size::new(sz.width, sz.height)
             },
         );
-        self.tab.undo_timeline.clear();
-        self.tab.redo_timeline.clear();
-        self.tab.navigation.remap_after_save(&self.tab.viewer_order);
-        self.tab.order.reset(self.tab.viewer.page_count());
-        self.tab.edits.reset(self.tab.viewer.page_count());
-        self.tab.viewer_order.reset(self.tab.viewer.page_count());
+        tab.undo_timeline.clear();
+        tab.redo_timeline.clear();
+        tab.navigation.remap_after_save(&tab.viewer_order);
+        tab.order.reset(tab.viewer.page_count());
+        tab.edits.reset(tab.viewer.page_count());
+        tab.viewer_order.reset(tab.viewer.page_count());
         self.sidebar
             .clamp_pages(&self.tab.order, &self.tab.viewer_order);
         if self.tab.view_mode == ViewMode::Organizer {
@@ -838,7 +837,8 @@ impl App {
             }
             ShortcutAction::OrganizerSelectAll => {
                 let count = self.tab.viewer.page_count();
-                self.tab.organizer.select_all(count, &self.tab.order);
+                let tab = &mut *self.tab;
+                tab.organizer.select_all(count, &tab.order);
             }
             ShortcutAction::OrganizerGridDelta(delta) => {
                 let count = self.tab.viewer.page_count();
@@ -854,20 +854,21 @@ impl App {
             ShortcutAction::OrganizerMove { cols, rows } => {
                 let count = self.tab.viewer.page_count();
                 let columns = self.tab.organizer.columns().max(1) as i32;
-                self.tab
-                    .organizer
-                    .move_by(cols + rows * columns, count, &self.tab.order);
+                let tab = &mut *self.tab;
+                tab.organizer
+                    .move_by(cols + rows * columns, count, &tab.order);
             }
             ShortcutAction::OrganizerScrollViewport(ratio) => {
                 let count = self.tab.viewer.page_count();
-                self.tab
-                    .organizer
-                    .scroll_by(self.tab.organizer.size.height * ratio, count);
+                let tab = &mut *self.tab;
+                tab.organizer
+                    .scroll_by(tab.organizer.size.height * ratio, count);
             }
             ShortcutAction::OrganizerEdge { end } => {
                 let count = self.tab.viewer.page_count();
                 let delta = if end { count as i32 } else { -(count as i32) };
-                self.tab.organizer.move_by(delta, count, &self.tab.order);
+                let tab = &mut *self.tab;
+                tab.organizer.move_by(delta, count, &tab.order);
             }
             ShortcutAction::OrganizerOpenFocused => {
                 if let Some(source) = self.tab.organizer.focused()

@@ -363,9 +363,9 @@ mod tests {
             .transition_rect(3, app.tab.viewer.document().unwrap().pages[0])
             + origin(&app);
         assert_eq!(grid, expected);
-        app.tab
-            .organizer
-            .select(12, iced::keyboard::Modifiers::default(), &app.tab.order);
+        let tab = &mut *app.tab;
+        tab.organizer
+            .select(12, iced::keyboard::Modifiers::default(), &tab.order);
         switch(&mut app, 1);
         assert_eq!(app.tab.viewer.current_page(), 12);
     }

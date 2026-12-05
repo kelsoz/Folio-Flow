@@ -32,9 +32,9 @@ impl App {
             self.tab.viewer.end_trackpad_scroll(momentum);
             self.sidebar
                 .end_trackpad_scroll(momentum, &self.tab.order, &self.tab.viewer_order);
-            self.tab
-                .organizer
-                .end_trackpad_scroll(momentum, self.tab.viewer.page_count());
+            let tab = &mut *self.tab;
+            tab.organizer
+                .end_trackpad_scroll(momentum, tab.viewer.page_count());
             return;
         }
 
@@ -186,7 +186,8 @@ impl App {
                     let factor = magnification.clamp(-0.5, 0.5).exp();
                     self.tab.organizer.track = (self.tab.organizer.track * factor)
                         .clamp(organizer::MIN_TRACK, organizer::MAX_TRACK);
-                    self.tab.organizer.clamp(self.tab.viewer.page_count());
+                    let tab = &mut *self.tab;
+                    tab.organizer.clamp(tab.viewer.page_count());
                 }
             }
         }

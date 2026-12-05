@@ -3962,17 +3962,16 @@ fn tab_drag_tear_off_and_drag_back_cancel_animate_remaining_tab_width() {
     assert!(app.tab_drag.is_none());
     assert_eq!(app.tab_slots.len(), 2);
 
-    // 3. Drag outside again and release -> detaches tab 1 into a new window and
-    //    collapses the original window back to a single tab (hiding the tab bar).
+    // 3. Drag outside again and release. The tab stays until the host window is
+    //    ready; releasing only asks for that transfer.
     let _ = app.update(Message::TabPress(app.tab_slots[1].id));
     let _ = app.update(Message::TabDragMove(inside));
     let _ = app.update(Message::TabDragMove(outside));
     let _ = app.update(Message::TabDragRelease);
     assert!(app.tab_drag.is_none());
-    assert_eq!(app.tab_slots.len(), 1);
-    assert_eq!(app.active_tab_index(), 0);
-    assert_eq!(app.document().unwrap().path, doc_a);
-    assert_eq!(app.secondary_toolbar_height(), 0.0);
+    assert_eq!(app.tab_slots.len(), 2);
+    assert_eq!(app.active_tab_index(), 1);
+    assert_eq!(app.tab_slots[1].width.to, 0.0);
 
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -57,4 +57,4 @@ Rust 1.97.1，`x86_64-pc-windows-msvc`。记录存放项目 `TEMP/multi-document
 
 关闭“在标签页中打开文件”后，将两个不同路径的普通 PDF 一起传给同一次 Windows 启动。验收脚本在隔离 APPDATA 中设置此选项，对同一 PID 枚举 HWND，并核对两份 PDF 的窗口标题。随后向入口窗发送 WM_CLOSE，断言另一窗仍在，最后关闭第二窗并要求进程退出 0。脚本与日志位于项目 `TEMP/multi-document-window-host/`。自动测试还向宿主注入错误窗口的迟到回执和匹配窗口的渲染面失败，验证原 App 保留并可重试。
 
-当前入口窗口仍是进程外打开和旧 IPC 登记的所有者。入口窗关闭后，次窗仍可操作。会话目录已能把已加载会话转到另一扇窗，并在源窗关闭后继续把引擎结果送到新归属；拖出、合并和 macOS 同进程次窗尚未改走这条路径。自动化覆盖见 `window_host::tests::transferred_session_keeps_engine_results_after_origin_closes`。Win32 放映缩放限制已移到每个 HWND 的属性，光标、混合主题及跨屏 DPI 行为留人工验收。
+当前入口窗口仍是进程外打开和旧 IPC 登记的所有者。入口窗关闭后，次窗仍可操作。会话目录已能把已加载会话转到另一扇窗，并在源窗关闭后继续把引擎结果送到新归属。拖出会等新窗口的首次尺寸事件后再提交；创建失败、超时、目标提前关闭和迟到成功回执都会把源标签留下。拖入已有窗口、合并和 macOS 实机仍待验收。自动化覆盖见 `transferred_session_keeps_engine_results_after_origin_closes` 与 `detach_waits_for_the_new_window_and_keeps_the_source_tab_on_failure`。Win32 放映缩放限制已移到每个 HWND 的属性，光标、混合主题及跨屏 DPI 行为留人工验收。

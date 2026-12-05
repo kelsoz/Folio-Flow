@@ -615,7 +615,6 @@ impl App {
     /// The caller becomes the owner of the returned session and must place it
     /// on another window or put it back. A replacement welcome worker is
     /// created only when this was the window's last tab.
-    #[allow(dead_code)] // `WindowHost::transfer_tab` is the upcoming drag-out commit.
     pub(crate) fn export_loaded_tab(
         &mut self,
         id: TabId,
@@ -671,7 +670,6 @@ impl App {
 
     /// Selects `session` in this window. Queued engine events are drained as
     /// part of becoming the current tab.
-    #[allow(dead_code)] // paired with `export_loaded_tab`
     pub(crate) fn import_loaded_tab(
         &mut self,
         slot: TabSlot,
@@ -687,6 +685,51 @@ impl App {
             self.deactivate_tab();
         }
         self.activate_loaded_tab(id)
+    }
+
+    /// Removes a tab whether or not its session has been loaded.
+    pub(crate) fn export_tab(
+        &mut self,
+        id: TabId,
+    ) -> Option<(TabSlot, Option<TabSession>, Task<Message>)> {
+        if self.tab.loaded.contains_key(&id) {
+            let (slot, session, task) = self.export_loaded_tab(id)?;
+            return Some((slot, Some(session), task));
+        }
+        let index = self.tab_slots.iter().position(|slot| slot.id == id)?;
+        let slot = self.tab_slots.remove(index);
+        if self.active_tab_id == Some(id) {
+            self.active_tab_id = self
+                .tab_slots
+                .iter()
+                .find(|slot| !slot.closing)
+                .map(|slot| slot.id);
+        }
+        Some((slot, None, Task::none()))
+    }
+
+    pub(crate) fn import_tab(
+        &mut self,
+        slot: TabSlot,
+        session: Option<TabSession>,
+    ) -> Task<Message> {
+        match session {
+            Some(session) => self.import_loaded_tab(slot, session),
+            None => {
+                let id = slot.id;
+                let path = slot.path.clone();
+                if self.tab_slots.iter().any(|existing| existing.id == id) {
+                    return Task::none();
+                }
+                self.tab_slots.push(slot);
+                if self.tab.current.is_none()
+                    && let Some(path) = path
+                {
+                    return self.open_unloaded_tab(id, path);
+                }
+                Task::none()
+            }
+        }
     }
 
     /// Choose a successor while the closing session still exists, then drop it.
@@ -1130,98 +1173,20 @@ impl App {
             return Task::none();
         }
 
-        let dirty = if index == self.active_tab_index() {
-            self.is_dirty()
-        } else {
-            self.tab_slots[index].is_dormant_dirty(&self.tab)
-        };
-        if dirty {
-            self.tab_slots[index]
-                .width
-                .retarget(1.0, motion::duration::TAB_DETACH);
-            self.notify(
-                self.language.pick(
-                    "请先保存当前标签页的修改后再拖出为独立窗口",
-                    "Save changes before detaching this tab into a new window",
-                ),
-                Tone::Info,
-            );
-            return Task::none();
+        // The host creates the window and moves this session only after that
+        // window is ready. Until then the tab, including unsaved edits, stays here.
+        let id = self.tab_slots[index].id;
+        Task::done(Message::DetachTab(id))
+    }
+
+    pub(crate) fn restore_detached_tab(&mut self, id: TabId) {
+        if let Some(slot) = self
+            .tab_slots
+            .iter_mut()
+            .find(|slot| slot.id == id && !slot.closing)
+        {
+            slot.width.retarget(1.0, motion::duration::TAB_DETACH);
         }
-
-        let (path, page) = if index == self.active_tab_index() {
-            (
-                self.document()
-                    .map(|doc| doc.path.clone())
-                    .or_else(|| self.opening_path().cloned())
-                    .or_else(|| self.tab_slots[index].path.clone()),
-                self.tab
-                    .viewer
-                    .document()
-                    .map(|_| self.tab.viewer.navigation_position().page + 1),
-            )
-        } else {
-            (
-                self.tab_slots[index]
-                    .effective_path(&self.tab)
-                    .map(Path::to_path_buf),
-                self.tab.get(self.tab_slots[index].id).and_then(|session| {
-                    session
-                        .viewer
-                        .document()
-                        .map(|_| session.viewer.navigation_position().page + 1)
-                }),
-            )
-        };
-
-        if let Some(path) = path {
-            if !cfg!(test)
-                && let Err(error) =
-                    spawn_detached_window(&path, page, self.options.chrome, self.options.light)
-            {
-                self.tab_slots[index]
-                    .width
-                    .retarget(1.0, motion::duration::TAB_DETACH);
-                self.notify(
-                    format!(
-                        "{}{error}",
-                        self.language
-                            .pick("无法打开独立窗口：", "Could not open a new window: ")
-                    ),
-                    Tone::Error,
-                );
-                return Task::none();
-            }
-        } else if !self.options.demo_tabs {
-            self.tab_slots[index]
-                .width
-                .retarget(1.0, motion::duration::TAB_DETACH);
-            return Task::none();
-        }
-
-        // Remove the detached tab immediately so a 2-tab bar collapses cleanly
-        // into a single-document window without an extra fade delay.
-        self.hovered_tab = None;
-        if index != self.active_tab_index() {
-            let slot = self.tab_slots.remove(index);
-            self.tab.loaded.remove(&slot.id);
-            self.sync_reader_viewport();
-            self.sync_instance_documents();
-            return Task::none();
-        }
-
-        self.save_reading();
-        let next_before_remove = self.nearest_live_tab(index);
-        let removed = self.tab_slots.remove(index).id;
-        let Some(raw_next) = next_before_remove else {
-            return self.close_current_document();
-        };
-        let next = if raw_next > index {
-            raw_next - 1
-        } else {
-            raw_next
-        };
-        self.activate_slot_after_removal(removed, next)
     }
 
     /// Registers `path` as a lazy background tab without switching away from

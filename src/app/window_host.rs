@@ -5,7 +5,10 @@
 //! the session, and a transfer keeps the same `TabId`, engine, and queued
 //! results when the originating window later closes.
 use super::*;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
 enum HostMessage {
@@ -17,9 +20,8 @@ enum HostMessage {
 
 struct SessionLocation {
     window: window::Id,
-    /// Copied from the session at each directory sync. Transfer tests check it;
-    /// drag-out will use it to reject a stale commit.
-    #[allow(dead_code)]
+    /// Copied from the session at each directory sync. A drag-out commits only
+    /// when this still matches the generation captured at the start.
     load_generation: u64,
 }
 
@@ -28,17 +30,48 @@ struct SessionDirectory {
     locations: HashMap<tabs::TabId, SessionLocation>,
 }
 
+enum QueuedOpen {
+    File {
+        origin: window::Id,
+        path: PathBuf,
+    },
+    Transfer {
+        origin: window::Id,
+        tab: tabs::TabId,
+        generation: u64,
+    },
+}
+
+enum OpenKind {
+    File,
+    Transfer { tab: tabs::TabId, generation: u64 },
+}
+
 struct OpeningWindow {
     id: window::Id,
     origin: window::Id,
+    kind: OpenKind,
     options: Options,
+    started: Instant,
+}
+
+struct PendingTransfer {
+    window: window::Id,
+    origin: window::Id,
+    tab: tabs::TabId,
+    generation: u64,
+    started: Instant,
 }
 
 struct WindowHost {
     windows: HashMap<window::Id, App>,
     settings: window::Settings,
     opening: Option<OpeningWindow>,
-    queued: VecDeque<(window::Id, PathBuf)>,
+    queued: VecDeque<QueuedOpen>,
+    /// Window ids whose open was cancelled before the native result arrived.
+    cancelled: HashSet<window::Id>,
+    /// Empty window waiting for its first size event before a tab moves in.
+    pending_transfer: Option<PendingTransfer>,
     sessions: SessionDirectory,
     engine_waker: mpsc::UnboundedSender<()>,
 }
@@ -55,7 +88,12 @@ impl WindowHost {
             && options.scroll_test.is_none()
             && !crate::preferences::load_open_in_tabs()
         {
-            queued.extend(options.extra_files.drain(..).map(|path| (id, path)));
+            queued.extend(
+                options
+                    .extra_files
+                    .drain(..)
+                    .map(|path| QueuedOpen::File { origin: id, path }),
+            );
         }
         let (engine_waker, woken) = mpsc::unbounded();
         let (app, boot) = App::boot_window(options, id, true, engine_waker.clone(), Task::none());
@@ -64,6 +102,8 @@ impl WindowHost {
             settings,
             opening: None,
             queued,
+            cancelled: HashSet::new(),
+            pending_transfer: None,
             sessions: SessionDirectory::default(),
             engine_waker,
         };
@@ -96,29 +136,59 @@ impl WindowHost {
         if self.opening.is_some() {
             return Task::none();
         }
-        while let Some((origin, path)) = self.queued.pop_front() {
-            let Some(app) = self.windows.get(&origin) else {
-                continue;
-            };
-            if self
-                .windows
-                .values()
-                .any(|window| window.find_tab_by_path(&path).is_some())
-            {
-                continue;
-            }
-            let options = Options {
-                file: Some(path),
-                chrome: app.options.chrome,
-                light: app.options.light,
-                new_window: true,
-                ..Options::default()
+        while let Some(request) = self.queued.pop_front() {
+            let (origin, kind, options) = match request {
+                QueuedOpen::File { origin, path } => {
+                    let Some(app) = self.windows.get(&origin) else {
+                        continue;
+                    };
+                    if self
+                        .windows
+                        .values()
+                        .any(|window| window.find_tab_by_path(&path).is_some())
+                    {
+                        continue;
+                    }
+                    let options = Options {
+                        file: Some(path),
+                        chrome: app.options.chrome,
+                        light: app.options.light,
+                        new_window: true,
+                        ..Options::default()
+                    };
+                    (origin, OpenKind::File, options)
+                }
+                QueuedOpen::Transfer {
+                    origin,
+                    tab,
+                    generation,
+                } => {
+                    let Some(app) = self.windows.get(&origin) else {
+                        continue;
+                    };
+                    if !app
+                        .tab_slots
+                        .iter()
+                        .any(|slot| slot.id == tab && !slot.closing)
+                    {
+                        continue;
+                    }
+                    let options = Options {
+                        chrome: app.options.chrome,
+                        light: app.options.light,
+                        new_window: true,
+                        ..Options::default()
+                    };
+                    (origin, OpenKind::Transfer { tab, generation }, options)
+                }
             };
             let (id, open) = window::try_open(self.settings.clone());
             self.opening = Some(OpeningWindow {
                 id,
                 origin,
+                kind,
                 options,
+                started: Instant::now(),
             });
             return open.map(move |result| HostMessage::Opened(id, result));
         }
@@ -132,20 +202,36 @@ impl WindowHost {
             {
                 self.open_next()
             }
-            HostMessage::Opened(id, result) => self.finish_opening(id, result),
+            HostMessage::Opened(id, result) => {
+                if self.cancelled.remove(&id) {
+                    return match result {
+                        Ok(opened) => window::close(opened),
+                        Err(_) => Task::none(),
+                    };
+                }
+                let task = self.finish_opening(id, result);
+                Task::batch([task, self.expire_transfers()])
+            }
             HostMessage::Window(id, Message::OpenHostedWindow(path)) => {
-                self.queued.push_back((id, path));
+                self.queued.push_back(QueuedOpen::File { origin: id, path });
                 self.open_next()
             }
+            HostMessage::Window(id, Message::DetachTab(tab)) => self.begin_transfer(id, tab),
             HostMessage::Window(id, Message::CloseHostedWindow) => self.close(id),
             HostMessage::SessionsReady => self.deliver_engine_wake(),
             HostMessage::Window(id, message) => {
+                let ready = matches!(message, Message::WindowSize(_));
                 let task = self.windows.get_mut(&id).map_or_else(Task::none, |app| {
                     app.update(message)
                         .map(move |message| HostMessage::Window(id, message))
                 });
                 self.sync_directory(id);
-                task
+                let commit = if ready {
+                    self.commit_transfer(id)
+                } else {
+                    Task::none()
+                };
+                Task::batch([task, commit, self.expire_transfers()])
             }
         }
     }
@@ -170,12 +256,11 @@ impl WindowHost {
         Task::batch(tasks)
     }
 
-    /// Moves one loaded session to `to` in a single ownership update.
+    /// Moves one tab to `to` in a single ownership update.
     ///
-    /// The `TabId`, engine, edits, and already queued engine events stay with
-    /// the session. The destination selects it and drains those events. If
-    /// `to` is not an open window, the source session stays where it is.
-    #[allow(dead_code)] // drag-out calls this after the target window is ready
+    /// The `TabId`, engine, edits, and already queued engine events stay with a
+    /// loaded session. The destination selects it and drains those events. If
+    /// `to` is not an open window, the source tab stays where it is.
     fn transfer_tab(&mut self, tab: tabs::TabId, to: window::Id) -> Task<HostMessage> {
         let Some(from) = self.locate(tab) else {
             return Task::none();
@@ -186,17 +271,17 @@ impl WindowHost {
         let Some(source) = self.windows.get_mut(&from) else {
             return Task::none();
         };
-        let Some((slot, session, source_task)) = source.export_loaded_tab(tab) else {
+        let Some((slot, session, source_task)) = source.export_tab(tab) else {
             return Task::none();
         };
         let Some(dest) = self.windows.get_mut(&to) else {
             if let Some(source) = self.windows.get_mut(&from) {
-                let _ = source.import_loaded_tab(slot, session);
+                let _ = source.import_tab(slot, session);
             }
             self.sync_directory(from);
             return source_task.map(move |message| HostMessage::Window(from, message));
         };
-        let dest_task = dest.import_loaded_tab(slot, session);
+        let dest_task = dest.import_tab(slot, session);
         self.sync_directory(from);
         self.sync_directory(to);
         Task::batch([
@@ -205,7 +290,101 @@ impl WindowHost {
         ])
     }
 
-    #[allow(dead_code)] // only used by `transfer_tab`
+    fn begin_transfer(&mut self, origin: window::Id, tab: tabs::TabId) -> Task<HostMessage> {
+        self.sync_directory(origin);
+        let generation = self
+            .sessions
+            .locations
+            .get(&tab)
+            .filter(|location| location.window == origin)
+            .map(|location| location.load_generation);
+        let Some(generation) = generation else {
+            if let Some(app) = self.windows.get_mut(&origin) {
+                app.restore_detached_tab(tab);
+            }
+            return Task::none();
+        };
+        self.queued.push_back(QueuedOpen::Transfer {
+            origin,
+            tab,
+            generation,
+        });
+        self.open_next()
+    }
+
+    /// Moves the reserved tab into a window that has reported its first size.
+    fn commit_transfer(&mut self, window_id: window::Id) -> Task<HostMessage> {
+        let Some(pending) = self.pending_transfer.take() else {
+            return Task::none();
+        };
+        if pending.window != window_id {
+            self.pending_transfer = Some(pending);
+            return Task::none();
+        }
+        let current = self
+            .sessions
+            .locations
+            .get(&pending.tab)
+            .is_some_and(|location| {
+                location.window == pending.origin && location.load_generation == pending.generation
+            });
+        if !current || !self.windows.contains_key(&pending.window) {
+            self.restore_transfer(&pending);
+            return if self.windows.contains_key(&pending.window) {
+                self.close(pending.window)
+            } else {
+                Task::none()
+            };
+        }
+        self.transfer_tab(pending.tab, pending.window)
+    }
+
+    fn restore_transfer(&mut self, pending: &PendingTransfer) {
+        if let Some(app) = self.windows.get_mut(&pending.origin) {
+            app.restore_detached_tab(pending.tab);
+            app.notify(
+                app.language
+                    .pick("无法打开独立窗口。", "Could not open a new window."),
+                Tone::Error,
+            );
+        }
+    }
+
+    fn expire_transfers(&mut self) -> Task<HostMessage> {
+        let mut tasks = Vec::new();
+        if self
+            .opening
+            .as_ref()
+            .is_some_and(|opening| opening.started.elapsed() > TRANSFER_TIMEOUT)
+        {
+            let opening = self.opening.take().expect("timed out opening");
+            if let OpenKind::Transfer { tab, .. } = opening.kind {
+                self.cancelled.insert(opening.id);
+                if let Some(app) = self.windows.get_mut(&opening.origin) {
+                    app.restore_detached_tab(tab);
+                    app.notify(
+                        app.language
+                            .pick("无法打开独立窗口。", "Could not open a new window."),
+                        Tone::Error,
+                    );
+                }
+                tasks.push(self.open_next());
+            } else {
+                self.opening = Some(opening);
+            }
+        }
+        if self
+            .pending_transfer
+            .as_ref()
+            .is_some_and(|pending| pending.started.elapsed() > TRANSFER_TIMEOUT)
+        {
+            let pending = self.pending_transfer.take().expect("timed out transfer");
+            self.restore_transfer(&pending);
+            tasks.push(self.close(pending.window));
+        }
+        Task::batch(tasks)
+    }
+
     fn locate(&self, tab: tabs::TabId) -> Option<window::Id> {
         self.windows.iter().find_map(|(&id, app)| {
             app.tab_slots
@@ -269,6 +448,15 @@ impl WindowHost {
                 );
                 self.windows.insert(opened, app);
                 self.sync_directory(opened);
+                if let OpenKind::Transfer { tab, generation } = pending.kind {
+                    self.pending_transfer = Some(PendingTransfer {
+                        window: opened,
+                        origin: pending.origin,
+                        tab,
+                        generation,
+                        started: pending.started,
+                    });
+                }
                 Task::batch([
                     Self::ready(opened),
                     boot.map(move |message| HostMessage::Window(opened, message)),
@@ -276,6 +464,11 @@ impl WindowHost {
             }
             Ok(opened) => window::close(opened),
             Err(error) => {
+                if let OpenKind::Transfer { tab, .. } = pending.kind
+                    && let Some(app) = self.windows.get_mut(&pending.origin)
+                {
+                    app.restore_detached_tab(tab);
+                }
                 if let Some(app) = self.windows.get_mut(&pending.origin) {
                     app.notify(
                         format!(
@@ -293,8 +486,28 @@ impl WindowHost {
     }
 
     fn close(&mut self, id: window::Id) -> Task<HostMessage> {
+        let mut tasks = Vec::new();
+        if let Some(pending) = self.pending_transfer.as_ref()
+            && (pending.window == id || pending.origin == id)
+        {
+            let pending = self.pending_transfer.take().expect("pending transfer");
+            if pending.window == id {
+                if let Some(app) = self.windows.get_mut(&pending.origin) {
+                    app.restore_detached_tab(pending.tab);
+                }
+            } else {
+                tasks.push(self.close(pending.window));
+            }
+        }
+        if let Some(opening) = self.opening.as_ref()
+            && opening.origin == id
+            && matches!(opening.kind, OpenKind::Transfer { .. })
+        {
+            self.cancelled.insert(opening.id);
+            self.opening = None;
+        }
         let Some(app) = self.windows.remove(&id) else {
-            return Task::none();
+            return Task::batch(tasks);
         };
         if app.window_rt.process_entry {
             crate::instance::unregister_current_window();
@@ -302,13 +515,14 @@ impl WindowHost {
         self.sessions
             .locations
             .retain(|_, location| location.window != id);
-        if self.windows.is_empty() {
+        tasks.push(if self.windows.is_empty() {
             // Exit with the last native window still registered. Closing it
             // first can leave the daemon with no window to wake the loop.
             iced::exit()
         } else {
             window::close(id)
-        }
+        });
+        Task::batch(tasks)
     }
 
     fn subscription(&self) -> Subscription<HostMessage> {
@@ -399,6 +613,8 @@ mod tests {
             settings: window::Settings::default(),
             opening: None,
             queued: VecDeque::new(),
+            cancelled: HashSet::new(),
+            pending_transfer: None,
             sessions: SessionDirectory::default(),
             engine_waker,
         };
@@ -462,6 +678,8 @@ mod tests {
             settings: window::Settings::default(),
             opening: None,
             queued: VecDeque::new(),
+            cancelled: HashSet::new(),
+            pending_transfer: None,
             sessions: SessionDirectory::default(),
             engine_waker,
         };
@@ -514,5 +732,118 @@ mod tests {
                 .as_ref()
                 .is_some_and(|toast| toast.text.contains("剪贴板"))
         );
+    }
+
+    #[test]
+    fn detach_waits_for_the_new_window_and_keeps_the_source_tab_on_failure() {
+        let origin = window::Id::unique();
+        let (engine_waker, _woken) = mpsc::unbounded();
+        let (mut source, _) = App::boot_window(
+            Options::default(),
+            origin,
+            false,
+            engine_waker.clone(),
+            Task::none(),
+        );
+        let (mut other, _) = App::boot_window(
+            Options::default(),
+            window::Id::unique(),
+            false,
+            engine_waker.clone(),
+            Task::none(),
+        );
+        let kept = source.bind_welcome_tab_for_test("kept.pdf");
+        let moving = other.bind_welcome_tab_for_test("moved.pdf");
+        other.tab.reading_suppressed = true;
+        other.tab.load_generation = 9;
+        let moved_engine = other.tab.active_flag.clone();
+        let (slot, session, _) = other.export_loaded_tab(moving).expect("loaded tab");
+        let _ = source.import_loaded_tab(slot, session);
+        let mut host = WindowHost {
+            windows: HashMap::from([(origin, source)]),
+            settings: window::Settings::default(),
+            opening: None,
+            queued: VecDeque::new(),
+            cancelled: HashSet::new(),
+            pending_transfer: None,
+            sessions: SessionDirectory::default(),
+            engine_waker,
+        };
+        host.sync_directory(origin);
+        host.windows
+            .get_mut(&origin)
+            .unwrap()
+            .tab_slots
+            .iter_mut()
+            .find(|slot| slot.id == moving)
+            .unwrap()
+            .width = Tween::new(0.0);
+        let still_there = |host: &WindowHost| {
+            host.windows[&origin]
+                .tab_slots
+                .iter()
+                .any(|slot| slot.id == moving)
+        };
+
+        let _ = host.update(HostMessage::Window(origin, Message::DetachTab(moving)));
+        let opening = host.opening.as_ref().unwrap().id;
+        let _ = host.update(HostMessage::Opened(
+            opening,
+            Err(window::OpenError::Surface("injected".into())),
+        ));
+        assert!(still_there(&host));
+        assert_eq!(
+            host.windows[&origin]
+                .tab_slots
+                .iter()
+                .find(|slot| slot.id == moving)
+                .unwrap()
+                .width
+                .to,
+            1.0
+        );
+        assert!(host.windows[&origin].toast.is_some());
+        host.windows.get_mut(&origin).unwrap().toast = None;
+
+        let _ = host.update(HostMessage::Window(origin, Message::DetachTab(moving)));
+        let opening = host.opening.as_ref().unwrap().id;
+        let _ = host.update(HostMessage::Opened(opening, Ok(opening)));
+        assert!(still_there(&host));
+        assert!(host.pending_transfer.is_some());
+        let _ = host.update(HostMessage::Window(opening, Message::CloseHostedWindow));
+        assert!(still_there(&host));
+        assert!(host.pending_transfer.is_none());
+        assert!(!host.windows.contains_key(&opening));
+
+        let _ = host.update(HostMessage::Window(origin, Message::DetachTab(moving)));
+        let opening = host.opening.as_ref().unwrap().id;
+        host.opening.as_mut().unwrap().started =
+            Instant::now().checked_sub(Duration::from_secs(6)).unwrap();
+        let _ = host.update(HostMessage::Window(origin, Message::Tick(Instant::now())));
+        assert!(host.opening.is_none());
+        assert!(host.cancelled.contains(&opening));
+        let _ = host.update(HostMessage::Opened(opening, Ok(opening)));
+        assert_eq!(host.windows.len(), 1);
+        assert!(still_there(&host));
+        host.windows.get_mut(&origin).unwrap().toast = None;
+
+        let _ = host.update(HostMessage::Window(origin, Message::DetachTab(moving)));
+        let opening = host.opening.as_ref().unwrap().id;
+        let _ = host.update(HostMessage::Opened(opening, Ok(opening)));
+        let _ = host.update(HostMessage::Window(
+            opening,
+            Message::WindowSize(Size::new(900.0, 700.0)),
+        ));
+        assert!(host.pending_transfer.is_none());
+        assert!(!still_there(&host));
+        assert_eq!(host.windows[&origin].active_tab_id, Some(kept));
+        assert!(host.windows[&opening].tab.reading_suppressed);
+        assert_eq!(host.windows[&opening].tab.load_generation, 9);
+        assert!(Arc::ptr_eq(
+            &moved_engine,
+            &host.windows[&opening].tab.active_flag
+        ));
+        assert_eq!(host.sessions.locations[&moving].window, opening);
+        assert_eq!(host.sessions.locations[&kept].window, origin);
     }
 }

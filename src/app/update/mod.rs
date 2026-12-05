@@ -169,6 +169,7 @@ impl App {
             Message::Engine
             | Message::WindowInput { .. }
             | Message::OpenHostedWindow(_)
+            | Message::DetachTab(_)
             | Message::CloseHostedWindow => Task::none(),
             Message::Animate(now) => self.handle_animate(now),
             Message::ToolbarHover { control, hovered } => {

@@ -190,6 +190,8 @@ pub enum Message {
     /// The engine has events waiting.
     Engine,
     OpenHostedWindow(PathBuf),
+    /// Move this tab into a new window once that window is ready.
+    DetachTab(TabId),
     CloseHostedWindow,
     WindowInput {
         source: window::Id,

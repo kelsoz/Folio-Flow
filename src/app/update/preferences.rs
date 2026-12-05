@@ -48,6 +48,7 @@ impl App {
         }
         self.sync();
         native_window::shape_window_task(
+            self.window_rt.id,
             native_window::window_border_color(self.palette),
             native_window::window_canvas_color(self.palette),
             self.palette.is_dark,
@@ -259,6 +260,7 @@ impl App {
             );
         }
         let border = native_window::shape_window_task(
+            self.window_rt.id,
             native_window::window_border_color(self.palette),
             native_window::window_canvas_color(self.palette),
             self.palette.is_dark,
@@ -287,6 +289,7 @@ impl App {
             if next != self.palette {
                 self.palette = next;
                 return native_window::shape_window_task(
+                    self.window_rt.id,
                     native_window::window_border_color(self.palette),
                     native_window::window_canvas_color(self.palette),
                     self.palette.is_dark,

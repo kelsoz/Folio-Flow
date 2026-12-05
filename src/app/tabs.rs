@@ -887,7 +887,7 @@ impl App {
         });
         Task::batch([
             select_task,
-            super::native_window::set_window_movable_task(false),
+            super::native_window::set_window_movable_task(self.window_rt.id, false),
         ])
     }
 
@@ -969,7 +969,8 @@ impl App {
     }
 
     pub(super) fn tab_drag_release(&mut self) -> Task<Message> {
-        let restore_movable = super::native_window::set_window_movable_task(true);
+        let restore_movable =
+            super::native_window::set_window_movable_task(self.window_rt.id, true);
         let Some(drag) = self.tab_drag.take() else {
             return restore_movable;
         };

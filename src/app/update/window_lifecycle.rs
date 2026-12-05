@@ -41,8 +41,8 @@ impl App {
             return Task::none();
         }
         self.window_rt.last_menu_state = Some(state.clone());
-        window::oldest()
-            .and_then(move |id| {
+        Task::done(self.window_rt.id)
+            .then(move |id| {
                 let state = state.clone();
                 window::run(id, move |_| macos_menu::sync(state))
             })
@@ -137,13 +137,13 @@ impl App {
         self.window_size = size;
         let revision = self.next_window_state_revision();
         let focus_task = if std::mem::take(&mut self.window_rt.bring_to_front_on_ready) {
-            native_window::activate_foreground_task()
+            native_window::activate_foreground_task(self.window_rt.id)
         } else {
             Task::none()
         };
         Task::batch([
             self.shape_or_prepare_window_task(),
-            maximized_state_task(revision),
+            maximized_state_task(self.window_rt.id, revision),
             focus_task,
         ])
     }
@@ -195,12 +195,12 @@ impl App {
                 } else {
                     window::Level::Normal
                 };
-                window::oldest().and_then(move |id| window::set_level(id, level))
+                Task::done(self.window_rt.id).then(move |id| window::set_level(id, level))
             }
-            WindowAction::Minimize => window::oldest()
-                .and_then(|id| window::minimize::<Message>(id, true))
+            WindowAction::Minimize => Task::done(self.window_rt.id)
+                .then(|id| window::minimize::<Message>(id, true))
                 .discard(),
-            WindowAction::Maximize => native_window::toggle_maximize_task(),
+            WindowAction::Maximize => native_window::toggle_maximize_task(self.window_rt.id),
             WindowAction::Close => self.request_leave(LeaveAction::Close),
         }
     }
@@ -227,7 +227,7 @@ impl App {
                         self.open_in_background_tab(path);
                     }
                 }
-                tasks.push(native_window::activate_foreground_task());
+                tasks.push(native_window::activate_foreground_task(self.window_rt.id));
                 return Task::batch(tasks);
             }
         }
@@ -291,8 +291,8 @@ impl App {
                 trace::memory("settled");
                 trace::note(|| self.tab.viewer.cache_report());
 
-                window::oldest()
-                    .and_then(window::screenshot)
+                Task::done(self.window_rt.id)
+                    .then(window::screenshot)
                     .map(|shot| Message::Screenshot(Once::new(shot)))
             }
             Some(u8::MAX) => Task::none(),

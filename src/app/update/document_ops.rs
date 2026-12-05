@@ -421,7 +421,7 @@ impl App {
             let focus = if cfg!(test) {
                 Task::none()
             } else {
-                window::oldest().and_then(window::gain_focus)
+                Task::done(self.window_rt.id).then(window::gain_focus)
             };
             return Task::batch([select, focus]);
         }
@@ -465,7 +465,7 @@ impl App {
         let focus = if cfg!(test) {
             Task::none()
         } else {
-            window::oldest().and_then(window::gain_focus)
+            Task::done(self.window_rt.id).then(window::gain_focus)
         };
         Task::batch([open_task, focus])
     }
@@ -495,8 +495,8 @@ impl App {
         };
         let serial = self.jobs.next_dialog_serial();
         let tab = self.active_tab_id;
-        window::oldest()
-            .and_then(|id| window::run(id, |window| native_window::window_handle(window)))
+        Task::done(self.window_rt.id)
+            .then(|id| window::run(id, |window| native_window::window_handle(window)))
             .map(move |owner| Message::PrintOwner {
                 tab,
                 owner,
@@ -603,7 +603,7 @@ impl App {
         self.close_more_menu();
         self.external_drop.path = Some(path);
         self.external_drop.hovering = true;
-        external_position_task(None)
+        external_position_task(self.window_rt.id, None)
     }
 
     pub(super) fn handle_file_hover_left(&mut self) {

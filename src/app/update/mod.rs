@@ -9,7 +9,17 @@ mod window_lifecycle;
 use super::*;
 
 impl App {
-    pub fn update(&mut self, message: Message) -> Task<Message> {
+    pub fn update(&mut self, mut message: Message) -> Task<Message> {
+        while let Message::WindowInput {
+            source,
+            message: input,
+        } = message
+        {
+            if source != self.window_rt.id {
+                return Task::none();
+            }
+            message = *input;
+        }
         let tab_layout = |app: &Self| {
             (
                 app.active_tab_index(),
@@ -156,7 +166,7 @@ impl App {
         }
         match message {
             // Every update takes in what the engine has produced.
-            Message::Engine => Task::none(),
+            Message::Engine | Message::WindowInput { .. } => Task::none(),
             Message::Animate(now) => self.handle_animate(now),
             Message::ToolbarHover { control, hovered } => {
                 self.handle_toolbar_hover(control, hovered);
@@ -286,7 +296,7 @@ impl App {
                 self.handle_grid_size(track);
                 Task::none()
             }
-            Message::DragWindow => native_window::drag_window_task(),
+            Message::DragWindow => native_window::drag_window_task(self.window_rt.id),
             Message::WindowSize(size) => self.handle_window_size(size),
             Message::WindowMaximized {
                 revision,
@@ -618,7 +628,7 @@ impl App {
             }
             Message::ExternalPoll => {
                 if self.external_drop.hovering {
-                    external_position_task(None)
+                    external_position_task(self.window_rt.id, None)
                 } else {
                     Task::none()
                 }
@@ -629,7 +639,7 @@ impl App {
                 }
                 Task::none()
             }
-            Message::FileDropped(path) => external_position_task(Some(path)),
+            Message::FileDropped(path) => external_position_task(self.window_rt.id, Some(path)),
             Message::DropAt { path, point } => self.handle_drop_at(path, point),
             Message::ScaleFactor(scale_factor) => {
                 self.set_scale_factor(scale_factor);

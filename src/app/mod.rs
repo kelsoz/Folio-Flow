@@ -150,7 +150,12 @@ struct DevProbe {
 }
 
 impl App {
+    #[cfg(test)]
     pub fn boot(options: Options) -> (Self, Task<Message>) {
+        Self::boot_window(options, window::Id::unique())
+    }
+
+    fn boot_window(options: Options, target: window::Id) -> (Self, Task<Message>) {
         // Events are queued here and taken in a batch; the stream only
         // carries the news that there are some. A burst of tiles is then one
         // update of the interface rather than one each.
@@ -245,6 +250,7 @@ impl App {
             window_maximized: false,
             always_on_top: false,
             window_rt: WindowRuntime {
+                id: target,
                 state_revision: 0,
                 saved: saved_window,
                 pending_initial_maximize_until,
@@ -384,10 +390,8 @@ impl App {
         } else {
             Task::none()
         };
-        let scale = window::oldest()
-            .and_then(window::scale_factor)
-            .map(Message::ScaleFactor);
-        let maximized = maximized_state_task(app.window_rt.state_revision);
+        let scale = window::scale_factor(target).map(Message::ScaleFactor);
+        let maximized = maximized_state_task(target, app.window_rt.state_revision);
         let system_theme = if !cfg!(test) && app.theme_mode == ThemeMode::System {
             iced::system::theme().map(Message::SystemThemeChanged)
         } else {
@@ -406,12 +410,12 @@ impl App {
             }
         }
         let restore_maximized = if app.window_rt.pending_initial_maximize_until.is_some() {
-            native_window::maximize_on_boot_task()
+            native_window::maximize_on_boot_task(target)
         } else {
             Task::none()
         };
         let bring_to_front = if app.options.new_window {
-            native_window::activate_foreground_task()
+            native_window::activate_foreground_task(target)
         } else {
             Task::none()
         };
@@ -810,9 +814,9 @@ impl App {
         let dark = self.palette.is_dark;
         if !self.window_rt.shown {
             self.window_rt.shown = true;
-            native_window::prepare_window_task(border, canvas, dark)
+            native_window::prepare_window_task(self.window_rt.id, border, canvas, dark)
         } else {
-            native_window::shape_window_task(border, canvas, dark)
+            native_window::shape_window_task(self.window_rt.id, border, canvas, dark)
         }
     }
 
@@ -854,7 +858,12 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
-            keyboard::listen().map(Message::Key),
+            iced::event::listen_with(|event, status, source| match event {
+                iced::Event::Keyboard(event) if status == iced::event::Status::Ignored => {
+                    window_input(source, Message::Key(event))
+                }
+                _ => None,
+            }),
             iced::event::listen_with(escape),
             iced::event::listen_with(window_event),
         ];
@@ -864,22 +873,22 @@ impl App {
         }
 
         if self.presenting() {
-            subscriptions.push(iced::event::listen_with(|event, _, _| match event {
+            subscriptions.push(iced::event::listen_with(|event, _, source| match event {
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => {
-                    Some(Message::PresentationMouseMoved)
+                    window_input(source, Message::PresentationMouseMoved)
                 }
                 _ => None,
             }));
         }
 
         if self.tab_drag.is_some() {
-            subscriptions.push(iced::event::listen_with(|event, _, _| match event {
+            subscriptions.push(iced::event::listen_with(|event, _, source| match event {
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                    Some(Message::TabDragMove(position))
+                    window_input(source, Message::TabDragMove(position))
                 }
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                     iced::mouse::Button::Left,
-                )) => Some(Message::TabDragRelease),
+                )) => window_input(source, Message::TabDragRelease),
                 _ => None,
             }));
         }
@@ -908,19 +917,29 @@ impl App {
             subscriptions
                 .push(iced::time::every(Duration::from_millis(16)).map(|_| Message::ExternalPoll));
             #[cfg(not(windows))]
-            subscriptions.push(iced::event::listen_with(|event, _, _| match event {
+            subscriptions.push(iced::event::listen_with(|event, _, source| match event {
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                    Some(Message::ExternalPosition(Some(position)))
+                    window_input(source, Message::ExternalPosition(Some(position)))
                 }
                 _ => None,
             }));
         }
         if self.needs_animation_frames(Instant::now()) {
-            subscriptions.push(window::frames().map(Message::Animate));
+            subscriptions.push(iced::event::listen_raw(|event, _, source| match event {
+                iced::Event::Window(window::Event::RedrawRequested(now)) => {
+                    window_input(source, Message::Animate(now))
+                }
+                _ => None,
+            }));
         }
 
         if self.probe.scroll_test.is_some() {
-            subscriptions.push(window::frames().map(Message::Frame));
+            subscriptions.push(iced::event::listen_raw(|event, _, source| match event {
+                iced::Event::Window(window::Event::RedrawRequested(now)) => {
+                    window_input(source, Message::Frame(now))
+                }
+                _ => None,
+            }));
         }
 
         Subscription::batch(subscriptions)
@@ -1084,11 +1103,7 @@ fn reader_wanted(viewer: &mut Viewer, sidebar_pages: &[u32]) -> engine::Wanted {
 
 /// Escape, whether or not a widget took it: a focused text field does, to
 /// drop its focus, and the key should still close the find bar.
-fn escape(
-    event: iced::Event,
-    _status: iced::event::Status,
-    _window: window::Id,
-) -> Option<Message> {
+fn escape(event: iced::Event, _status: iced::event::Status, source: window::Id) -> Option<Message> {
     match event {
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(Named::Escape),
@@ -1102,15 +1117,21 @@ fn escape(
         }) if modifiers.is_empty() => Some(Message::ToggleImmersive),
         _ => None,
     }
+    .and_then(|message| window_input(source, message))
 }
 
-fn maximized_state_task(revision: u64) -> Task<Message> {
-    window::oldest()
-        .and_then(window::is_maximized)
-        .map(move |maximized| Message::WindowMaximized {
-            revision,
-            maximized,
-        })
+fn window_input(source: window::Id, message: Message) -> Option<Message> {
+    Some(Message::WindowInput {
+        source,
+        message: Box::new(message),
+    })
+}
+
+fn maximized_state_task(id: window::Id, revision: u64) -> Task<Message> {
+    window::is_maximized(id).map(move |maximized| Message::WindowMaximized {
+        revision,
+        maximized,
+    })
 }
 
 /// The window events the app acts on. The rest are left out on purpose:
@@ -1119,7 +1140,7 @@ fn maximized_state_task(revision: u64) -> Task<Message> {
 fn window_event(
     event: iced::Event,
     status: iced::event::Status,
-    _window: window::Id,
+    source: window::Id,
 ) -> Option<Message> {
     match event {
         iced::Event::Window(window::Event::CloseRequested) => {
@@ -1148,21 +1169,19 @@ fn window_event(
         }
         _ => None,
     }
+    .and_then(|message| window_input(source, message))
 }
 
-fn external_position_task(drop: Option<PathBuf>) -> Task<Message> {
-    window::oldest().and_then(move |id| {
-        let drop = drop.clone();
-        window::run(id, native_drop_position).map(move |point| {
-            if let Some(path) = &drop {
-                Message::DropAt {
-                    path: path.clone(),
-                    point,
-                }
-            } else {
-                Message::ExternalPosition(point)
+fn external_position_task(id: window::Id, drop: Option<PathBuf>) -> Task<Message> {
+    window::run(id, native_drop_position).map(move |point| {
+        if let Some(path) = &drop {
+            Message::DropAt {
+                path: path.clone(),
+                point,
             }
-        })
+        } else {
+            Message::ExternalPosition(point)
+        }
     })
 }
 
@@ -1240,44 +1259,67 @@ fn window_icon() -> Option<window::Icon> {
     window::icon::from_rgba(icon.into_raw(), width, height).ok()
 }
 
+fn view_window(app: &App, _id: window::Id) -> Element<'_, Message> {
+    app.view()
+}
+
 pub fn run(options: Options) -> iced::Result {
     let saved = crate::preferences::load_window_preferences();
     let size = options
         .window_size
         .unwrap_or_else(|| Size::new(saved.width, saved.height));
 
-    iced::application(move || App::boot(options.clone()), App::update, App::view)
-        .executor::<Executor>()
-        .title(App::title)
-        .theme(App::theme)
-        .subscription(App::subscription)
-        .settings(iced::Settings {
-            id: Some("Folio Flow".into()),
-            default_text_size: ui::theme::TEXT.into(),
-            default_font: ui::font(),
-            ..iced::Settings::default()
-        })
-        .window(window::Settings {
-            size,
-            min_size: Some(Size::new(560.0, 380.0)),
-            visible: !cfg!(windows),
-            decorations: cfg!(target_os = "macos"),
-            transparent: false,
-            exit_on_close_request: false,
-            icon: window_icon(),
-            #[cfg(windows)]
-            platform_specific: window::settings::PlatformSpecific {
-                undecorated_shadow: true,
-                corner_preference: window::settings::platform::CornerPreference::Round,
-                ..window::settings::PlatformSpecific::default()
-            },
-            #[cfg(target_os = "macos")]
-            platform_specific: window::settings::PlatformSpecific {
-                title_hidden: true,
-                titlebar_transparent: true,
-                fullsize_content_view: true,
-            },
-            ..window::Settings::default()
-        })
-        .run()
+    let window_settings = window::Settings {
+        size,
+        min_size: Some(Size::new(560.0, 380.0)),
+        visible: !cfg!(windows),
+        decorations: cfg!(target_os = "macos"),
+        transparent: false,
+        exit_on_close_request: false,
+        icon: window_icon(),
+        #[cfg(windows)]
+        platform_specific: window::settings::PlatformSpecific {
+            undecorated_shadow: true,
+            corner_preference: window::settings::platform::CornerPreference::Round,
+            ..window::settings::PlatformSpecific::default()
+        },
+        #[cfg(target_os = "macos")]
+        platform_specific: window::settings::PlatformSpecific {
+            title_hidden: true,
+            titlebar_transparent: true,
+            fullsize_content_view: true,
+        },
+        ..window::Settings::default()
+    };
+
+    iced::daemon(
+        move || {
+            let (id, open) = window::open(window_settings.clone());
+            let (app, boot) = App::boot_window(options.clone(), id);
+            let mut boot = Some(boot);
+            (
+                app,
+                open.then(move |id| {
+                    let ready = window::size(id).map(move |size| Message::WindowInput {
+                        source: id,
+                        message: Box::new(Message::WindowSize(size)),
+                    });
+                    Task::batch([ready, boot.take().unwrap_or_else(Task::none)])
+                }),
+            )
+        },
+        App::update,
+        view_window,
+    )
+    .executor::<Executor>()
+    .title(|app: &App, _id| app.title())
+    .theme(|app: &App, _id| app.theme())
+    .subscription(App::subscription)
+    .settings(iced::Settings {
+        id: Some("Folio Flow".into()),
+        default_text_size: ui::theme::TEXT.into(),
+        default_font: ui::font(),
+        ..iced::Settings::default()
+    })
+    .run()
 }

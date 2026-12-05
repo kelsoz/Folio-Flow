@@ -383,9 +383,7 @@ impl App {
                 self.flush_window_preferences();
                 self.save_reading();
                 crate::instance::unregister_current_window();
-                window::oldest()
-                    .and_then(window::close::<Message>)
-                    .discard()
+                iced::exit()
             }
         }
     }

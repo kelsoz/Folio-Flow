@@ -189,6 +189,10 @@ pub enum ToolbarControl {
 pub enum Message {
     /// The engine has events waiting.
     Engine,
+    WindowInput {
+        source: window::Id,
+        message: Box<Message>,
+    },
     /// Another launch asked this window to focus an already-open document.
     ExternalActivate(crate::instance::ActivationCommand),
     /// Native macOS application menu bar action.
@@ -695,6 +699,7 @@ impl Find {
 
 /// Window lifecycle, saved geometry, and native menu sync state.
 pub(super) struct WindowRuntime {
+    pub(super) id: window::Id,
     pub(super) state_revision: u64,
     pub(super) saved: crate::preferences::WindowPreferences,
     pub(super) pending_initial_maximize_until: Option<Instant>,

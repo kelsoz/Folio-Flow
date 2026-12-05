@@ -650,10 +650,12 @@ fn presentation_ignores_tab_and_queued_layout_changes_then_restores_reading() {
                 let message = escape(
                     iced_test::simulator::press_key(Key::Named(Named::Tab), None),
                     status,
-                    window::Id::unique(),
+                    app.window_rt.id,
                 )
                 .unwrap();
-                assert!(matches!(message, Message::ToggleImmersive));
+                assert!(
+                    matches!(&message, Message::WindowInput { message, .. } if matches!(message.as_ref(), Message::ToggleImmersive))
+                );
                 let _ = app.update(message);
             }
         }
@@ -674,7 +676,7 @@ fn presentation_ignores_tab_and_queued_layout_changes_then_restores_reading() {
         let message = escape(
             iced_test::simulator::press_key(Key::Named(Named::Escape), None),
             iced::event::Status::Captured,
-            window::Id::unique(),
+            app.window_rt.id,
         )
         .unwrap();
         let _ = app.update(message);
@@ -704,7 +706,7 @@ fn dialog_and_find_field_key_boundaries_preserve_baseline_dispatch() {
     let tab = escape(
         iced_test::simulator::press_key(Key::Named(Named::Tab), None),
         iced::event::Status::Captured,
-        window::Id::unique(),
+        app.window_rt.id,
     )
     .unwrap();
     let _ = app.update(tab);
@@ -737,7 +739,7 @@ fn dialog_and_find_field_key_boundaries_preserve_baseline_dispatch() {
     let tab = escape(
         iced_test::simulator::press_key(Key::Named(Named::Tab), None),
         iced::event::Status::Captured,
-        window::Id::unique(),
+        app.window_rt.id,
     )
     .unwrap();
     let _ = app.update(tab);
@@ -747,7 +749,7 @@ fn dialog_and_find_field_key_boundaries_preserve_baseline_dispatch() {
     let escape_message = escape(
         iced_test::simulator::press_key(Key::Named(Named::Escape), None),
         iced::event::Status::Captured,
-        window::Id::unique(),
+        app.window_rt.id,
     )
     .unwrap();
     let _ = app.update(escape_message);
@@ -774,7 +776,7 @@ fn baseline_dialog_escape_has_one_or_two_consumers_by_capture_status() {
         let message = escape(
             iced_test::simulator::press_key(Key::Named(Named::Escape), None),
             status,
-            window::Id::unique(),
+            app.window_rt.id,
         )
         .unwrap();
         let _ = app.update(message);
@@ -3150,7 +3152,9 @@ fn internal_link_jump_supports_back_forward_shortcuts_and_capsule() {
         iced::event::Status::Ignored,
         window::Id::unique(),
     );
-    assert!(matches!(back_mouse, Some(Message::NavigateBack)));
+    assert!(
+        matches!(back_mouse, Some(Message::WindowInput { message, .. }) if matches!(*message, Message::NavigateBack))
+    );
     let fwd_mouse = window_event(
         iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
             iced::mouse::Button::Forward,
@@ -3158,7 +3162,9 @@ fn internal_link_jump_supports_back_forward_shortcuts_and_capsule() {
         iced::event::Status::Ignored,
         window::Id::unique(),
     );
-    assert!(matches!(fwd_mouse, Some(Message::NavigateForward)));
+    assert!(
+        matches!(fwd_mouse, Some(Message::WindowInput { message, .. }) if matches!(*message, Message::NavigateForward))
+    );
 
     // Bottom-right capsule: clicking enabled Back button emits NavigateBack,
     // and clicking disabled Forward button does not leak to Viewer.
@@ -5055,4 +5061,24 @@ fn rotate_page_animation_captures_annotation_source_and_old_rotation() {
     assert_eq!(page.old_rotation, 0);
     assert!((page.old_page_points.width - sz0.width).abs() < 1e-3);
     assert!((page.old_page_points.height - sz0.height).abs() < 1e-3);
+}
+
+#[test]
+fn native_window_events_only_change_the_window_that_owns_them() {
+    let (mut app, _) = App::boot(Options::default());
+    let size = Size::new(900.0, 650.0);
+    let event = |source| {
+        window_event(
+            iced::Event::Window(window::Event::Resized(size)),
+            iced::event::Status::Ignored,
+            source,
+        )
+        .unwrap()
+    };
+
+    let original = app.window_size;
+    let _ = app.update(event(window::Id::unique()));
+    assert_eq!(app.window_size, original);
+    let _ = app.update(event(app.window_rt.id));
+    assert_eq!(app.window_size, size);
 }

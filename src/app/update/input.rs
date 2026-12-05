@@ -212,7 +212,7 @@ impl App {
             Interaction::Panned { dx, dy } => {
                 self.tab.viewer.scroll_by(dx, dy);
                 if dx == 0.0 && dy == 0.0 {
-                    return native_window::apply_grabbing_cursor_task();
+                    return native_window::apply_grabbing_cursor_task(self.window_rt.id);
                 }
             }
             Interaction::Zoomed { factor, at } => self.tab.viewer.zoom_by(factor, Some(at)),

@@ -94,9 +94,14 @@ pub(super) fn window_canvas_color(palette: Palette) -> u32 {
     colorref(palette.canvas)
 }
 
-pub(super) fn shape_window_task(border_color: u32, canvas_color: u32, dark: bool) -> Task<Message> {
-    window::oldest()
-        .and_then(move |id| {
+pub(super) fn shape_window_task(
+    target: window::Id,
+    border_color: u32,
+    canvas_color: u32,
+    dark: bool,
+) -> Task<Message> {
+    Task::done(target)
+        .then(move |id| {
             window::run(id, move |window| {
                 shape_window(window, border_color, canvas_color, dark)
             })
@@ -105,11 +110,12 @@ pub(super) fn shape_window_task(border_color: u32, canvas_color: u32, dark: bool
 }
 
 pub(super) fn prepare_window_task(
+    target: window::Id,
     border_color: u32,
     canvas_color: u32,
     dark: bool,
 ) -> Task<Message> {
-    window::oldest().and_then(move |id| {
+    Task::done(target).then(move |id| {
         window::run(id, move |window| {
             shape_window(window, border_color, canvas_color, dark);
             crate::trace::mark("window shown");
@@ -245,44 +251,44 @@ fn dwm_dword(name: windows::core::PCWSTR) -> Option<u32> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn set_window_movable_task(movable: bool) -> Task<Message> {
+pub(super) fn set_window_movable_task(target: window::Id, movable: bool) -> Task<Message> {
     if cfg!(test) {
         return Task::none();
     }
-    window::oldest()
-        .and_then(move |id| window::run(id, move |w| macos::set_movable(w, movable)))
+    Task::done(target)
+        .then(move |id| window::run(id, move |w| macos::set_movable(w, movable)))
         .discard()
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn set_window_movable_task(_movable: bool) -> Task<Message> {
+pub(super) fn set_window_movable_task(_target: window::Id, _movable: bool) -> Task<Message> {
     Task::none()
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn toggle_maximize_task() -> Task<Message> {
+pub(super) fn toggle_maximize_task(target: window::Id) -> Task<Message> {
     if cfg!(test) {
         return Task::none();
     }
-    window::oldest().and_then(|id| window::run(id, macos::toggle_zoom_programmatic).discard())
+    Task::done(target).then(|id| window::run(id, macos::toggle_zoom_programmatic).discard())
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn toggle_maximize_task() -> Task<Message> {
+pub(super) fn toggle_maximize_task(target: window::Id) -> Task<Message> {
     if cfg!(test) {
         return Task::none();
     }
-    window::oldest()
-        .and_then(window::toggle_maximize::<Message>)
+    Task::done(target)
+        .then(window::toggle_maximize::<Message>)
         .discard()
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn activate_foreground_task() -> Task<Message> {
+pub(super) fn activate_foreground_task(target: window::Id) -> Task<Message> {
     if cfg!(test) {
         return Task::none();
     }
-    window::oldest().and_then(|id| {
+    Task::done(target).then(|id| {
         window::run(id, macos::activate_foreground)
             .discard()
             .chain(window::gain_focus(id))
@@ -290,30 +296,30 @@ pub(super) fn activate_foreground_task() -> Task<Message> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn activate_foreground_task() -> Task<Message> {
+pub(super) fn activate_foreground_task(target: window::Id) -> Task<Message> {
     if cfg!(test) {
         return Task::none();
     }
-    window::oldest().and_then(window::gain_focus)
+    Task::done(target).then(window::gain_focus)
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn enter_macos_presentation_task() -> Task<Message> {
+pub(super) fn enter_macos_presentation_task(target: window::Id) -> Task<Message> {
     if cfg!(test) {
         return Task::none();
     }
-    window::oldest()
-        .and_then(|id| window::run(id, macos::enter_presentation))
+    Task::done(target)
+        .then(|id| window::run(id, macos::enter_presentation))
         .discard()
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn exit_macos_presentation_task() -> Task<Message> {
+pub(super) fn exit_macos_presentation_task(target: window::Id) -> Task<Message> {
     if cfg!(test) {
         return Task::none();
     }
-    window::oldest()
-        .and_then(|id| window::run(id, macos::exit_presentation))
+    Task::done(target)
+        .then(|id| window::run(id, macos::exit_presentation))
         .discard()
 }
 
@@ -1865,11 +1871,11 @@ fn active_custom_cursor() -> CustomCursor {
     }
 }
 
-pub(super) fn maximize_on_boot_task() -> Task<Message> {
+pub(super) fn maximize_on_boot_task(target: window::Id) -> Task<Message> {
     #[cfg(all(target_os = "macos", not(test)))]
     {
-        window::oldest()
-            .and_then(|id| window::run(id, macos::maximize_if_needed))
+        Task::done(target)
+            .then(|id| window::run(id, macos::maximize_if_needed))
             .discard()
     }
     #[cfg(not(all(target_os = "macos", not(test))))]
@@ -1877,30 +1883,30 @@ pub(super) fn maximize_on_boot_task() -> Task<Message> {
         if cfg!(test) {
             return Task::none();
         }
-        window::oldest()
-            .and_then(|id| window::maximize::<Message>(id, true))
+        Task::done(target)
+            .then(|id| window::maximize::<Message>(id, true))
             .discard()
     }
 }
 
-pub(super) fn drag_window_task() -> Task<Message> {
+pub(super) fn drag_window_task(target: window::Id) -> Task<Message> {
     #[cfg(all(target_os = "macos", not(test)))]
     {
-        window::oldest()
-            .and_then(|id| window::run(id, macos::drag_window))
+        Task::done(target)
+            .then(|id| window::run(id, macos::drag_window))
             .discard()
     }
     #[cfg(not(all(target_os = "macos", not(test))))]
     {
-        window::oldest().and_then(window::drag::<Message>).discard()
+        Task::done(target).then(window::drag::<Message>).discard()
     }
 }
 
-pub(super) fn apply_grabbing_cursor_task() -> Task<Message> {
+pub(super) fn apply_grabbing_cursor_task(_target: window::Id) -> Task<Message> {
     #[cfg(all(windows, not(test)))]
     {
-        window::oldest()
-            .and_then(|id| window::run(id, apply_grabbing_cursor))
+        Task::done(_target)
+            .then(|id| window::run(id, apply_grabbing_cursor))
             .discard()
     }
     #[cfg(not(all(windows, not(test))))]

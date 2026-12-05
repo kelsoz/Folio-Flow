@@ -95,12 +95,12 @@ impl App {
             self.presentation_fade = crate::motion::Tween::new(1.0);
             self.presentation_fade
                 .retarget(0.0, crate::motion::duration::PRESENTATION_ENTER);
-            super::native_window::enter_macos_presentation_task()
+            super::native_window::enter_macos_presentation_task(self.window_rt.id)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            window::oldest()
-                .and_then(|id| window::set_mode::<Message>(id, window::Mode::Fullscreen))
+            Task::done(self.window_rt.id)
+                .then(|id| window::set_mode::<Message>(id, window::Mode::Fullscreen))
                 .discard()
         }
     }
@@ -141,19 +141,20 @@ impl App {
         super::native_window::set_frame_resize_enabled(true);
 
         let revision = self.next_window_state_revision();
+        let target = self.window_rt.id;
         #[cfg(target_os = "macos")]
         {
             self.presentation_fade = crate::motion::Tween::new(0.65);
             self.presentation_fade
                 .retarget(0.0, crate::motion::duration::PRESENTATION_EXIT);
-            super::native_window::exit_macos_presentation_task()
-                .chain(super::maximized_state_task(revision))
+            super::native_window::exit_macos_presentation_task(self.window_rt.id)
+                .chain(super::maximized_state_task(target, revision))
         }
         #[cfg(not(target_os = "macos"))]
         {
-            window::oldest()
-                .and_then(|id| window::set_mode::<Message>(id, window::Mode::Windowed))
-                .then(move |_| super::maximized_state_task(revision))
+            Task::done(self.window_rt.id)
+                .then(|id| window::set_mode::<Message>(id, window::Mode::Windowed))
+                .then(move |_| super::maximized_state_task(target, revision))
         }
     }
 

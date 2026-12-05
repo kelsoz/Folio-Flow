@@ -408,19 +408,29 @@ impl App {
             }
             Message::Extract => self.handle_extract(),
             Message::ExtractTo {
+                tab,
                 doc,
                 serial,
                 path,
                 pages,
             } => {
-                self.handle_extract_to(doc, serial, path, pages);
+                if tab == self.active_tab_id {
+                    self.handle_extract_to(doc, serial, path, pages);
+                }
                 Task::none()
             }
             Message::Save => self.handle_save(),
             Message::CloseDocument => self.handle_close_document(),
             Message::SaveAs => self.handle_save_as(),
-            Message::SaveTo { doc, serial, path } => {
-                self.handle_save_to(doc, serial, path);
+            Message::SaveTo {
+                tab,
+                doc,
+                serial,
+                path,
+            } => {
+                if tab == self.active_tab_id {
+                    self.handle_save_to(doc, serial, path);
+                }
                 Task::none()
             }
             Message::Compact => {
@@ -459,13 +469,16 @@ impl App {
             }
             Message::DialogConfirm => self.dialog_confirm(),
             Message::DialogDestination {
+                tab,
                 doc,
                 serial,
                 operation,
                 pages,
                 path,
             } => {
-                self.dialog_destination(doc, serial, operation, pages, path);
+                if tab == self.active_tab_id {
+                    self.dialog_destination(doc, serial, operation, pages, path);
+                }
                 Task::none()
             }
             Message::ToggleMore => {
@@ -552,15 +565,27 @@ impl App {
                 self.handle_cancel_print();
                 Task::none()
             }
-            Message::PrintOwner { owner, doc, serial } => {
-                self.handle_print_owner(owner, doc, serial)
+            Message::PrintOwner {
+                tab,
+                owner,
+                doc,
+                serial,
+            } => {
+                if tab == self.active_tab_id {
+                    self.handle_print_owner(owner, doc, serial)
+                } else {
+                    Task::none()
+                }
             }
             Message::PrintTarget {
+                tab,
                 doc,
                 serial,
                 target,
             } => {
-                self.handle_print_target(doc, serial, target);
+                if tab == self.active_tab_id {
+                    self.handle_print_target(doc, serial, target);
+                }
                 Task::none()
             }
             Message::SetTheme(mode) => self.handle_set_theme(mode),

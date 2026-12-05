@@ -177,6 +177,7 @@ impl App {
         };
         let directory = doc.path.parent().map(PathBuf::from);
         let serial = self.jobs.next_dialog_serial();
+        let tab = self.active_tab_id;
         let lang = self.language;
 
         Task::perform(
@@ -194,6 +195,7 @@ impl App {
                     .map(|file| file.path().to_path_buf())
             },
             move |path| Message::ExtractTo {
+                tab,
                 doc: doc.id,
                 serial,
                 path,
@@ -320,6 +322,7 @@ impl App {
             .unwrap_or_else(|| "document.pdf".into());
         let directory = doc.path.parent().map(PathBuf::from);
         let serial = self.jobs.next_dialog_serial();
+        let tab = self.active_tab_id;
         let lang = self.language;
 
         Task::perform(
@@ -337,6 +340,7 @@ impl App {
                     .map(|file| file.path().to_path_buf())
             },
             move |path| Message::SaveTo {
+                tab,
                 doc: doc.id,
                 serial,
                 path,
@@ -490,9 +494,11 @@ impl App {
             return Task::none();
         };
         let serial = self.jobs.next_dialog_serial();
+        let tab = self.active_tab_id;
         window::oldest()
             .and_then(|id| window::run(id, |window| native_window::window_handle(window)))
             .map(move |owner| Message::PrintOwner {
+                tab,
                 owner,
                 doc: doc.id,
                 serial,
@@ -533,7 +539,9 @@ impl App {
             let _ = sender.send(print::prompt(owner, pages, current));
         });
 
+        let tab = self.active_tab_id;
         Task::perform(receiver, move |target| Message::PrintTarget {
+            tab,
             doc,
             serial,
             target: Once::new(target.unwrap_or(Ok(None))),

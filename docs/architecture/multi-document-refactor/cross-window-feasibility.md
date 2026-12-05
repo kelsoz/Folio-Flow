@@ -29,3 +29,7 @@ Chromium 的 `TabStripModel::DetachTabForInsertion(TabHandle)` 取出同一个 `
 Okular 的 `Shell::TabState` 保有 KPart，`setActiveTab` 将它的动作重新接到窗口工具栏和侧栏，适合作为窗口重绑的参考。该证据只支持窗口内投影，不据此声称 Okular 支持同样的跨窗转移。 [Shell 源码](https://github.com/KDE/okular/blob/master/shell/shell.cpp)
 
 Folio 的 UI 协调层持有会话和编辑权威。渲染后端只有文档会话句柄、代次、请求 ID 与位图/元数据结果。将来采用独立渲染进程时，同一个后端会话仍可服务移动后的标签；窗口归属改变不触发后端 close/open。第一版可维持现有 Engine API 与工作线程，按明确的边界重构，进程隔离和崩溃恢复协议留待独立研究。
+
+## Windows 双窗口探针
+
+使用缓存的 `iced 0.14.0` 与 `iced_winit 0.14.1` 编译独立探针，源码与输出在项目 `TEMP/multi-document-phase3/`。在一个 daemon 进程中依次创建两个隐藏原生窗口，验证窗口 ID 不同、`window::raw_id` 返回两个非空且不同的原生句柄、按 ID 关闭第一窗后还能收到事件并关闭第二窗。探针成功退出。它覆盖 Windows 成功路径及窗口生命周期路由；未注入创建失败，未包含 Folio Flow 的原生菜单、拖拽、GPU 缓存迁移或 macOS 行为。

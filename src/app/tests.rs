@@ -1198,6 +1198,7 @@ fn image_open_drop_undo_and_save_preserve_original() {
     let _ = app.update(Message::Save);
     let serial = app.jobs.dialog_serial;
     let _ = app.update(Message::SaveTo {
+        tab: app.active_tab_id,
         doc: id,
         serial,
         path: Some(source.clone()),
@@ -1207,6 +1208,7 @@ fn image_open_drop_undo_and_save_preserve_original() {
     assert_eq!(std::fs::read(&source).unwrap(), original);
     let pdf = root.join("combined.pdf");
     let _ = app.update(Message::SaveTo {
+        tab: app.active_tab_id,
         doc: id,
         serial,
         path: Some(pdf.clone()),
@@ -1284,6 +1286,7 @@ fn dialogs_block_edit_shortcuts_and_ignore_stale_results() {
     ));
     let _ = app.handle(Message::DialogClose);
     let _ = app.handle(Message::DialogDestination {
+        tab: app.active_tab_id,
         doc,
         serial,
         operation: dialog::Operation::Markdown,
@@ -1537,6 +1540,7 @@ fn edits_undo_redo_and_save_through_the_app() {
     let doc = app.document().unwrap().id;
     let serial = app.jobs.dialog_serial;
     let _ = app.handle(Message::SaveTo {
+        tab: app.active_tab_id,
         doc,
         serial,
         path: Some(saved),
@@ -1626,6 +1630,7 @@ fn saves_are_blocked_while_another_document_is_opening() {
     assert!(!app.jobs.leave_after_save);
     let _ = app.handle(Message::Save);
     let _ = app.handle(Message::SaveTo {
+        tab: app.active_tab_id,
         doc: app.document().unwrap().id,
         serial: app.jobs.dialog_serial,
         path: Some(root.join("save-as.pdf")),
@@ -1976,24 +1981,38 @@ fn stale_file_picker_results_cannot_target_a_new_document() {
         app.tab.opening.is_none() && app.document().is_some_and(|doc| doc.id != old_doc)
     });
     let _ = app.handle(Message::SaveTo {
+        tab: app.active_tab_id,
         doc: old_doc,
         serial: old_serial,
         path: Some(saved.clone()),
     });
     let _ = app.handle(Message::ExtractTo {
+        tab: app.active_tab_id,
         doc: old_doc,
         serial: old_serial,
         path: Some(extracted.clone()),
         pages: vec![0],
     });
     let _ = app.handle(Message::PrintTarget {
+        tab: app.active_tab_id,
         doc: old_doc,
         serial: old_serial,
         target: Once::new(Err("late picker".into())),
     });
     let _ = app.handle(Message::SaveTo {
+        tab: app.active_tab_id,
         doc: app.document().unwrap().id,
         serial: app.jobs.dialog_serial + 1,
+        path: Some(saved.clone()),
+    });
+
+    // A valid current document and serial still cannot authorize a reply
+    // from a different tab.
+    let other_tab = tabs::TabSlot::demo("other", false).id;
+    let _ = app.handle(Message::SaveTo {
+        tab: Some(other_tab),
+        doc: app.document().unwrap().id,
+        serial: app.jobs.dialog_serial,
         path: Some(saved.clone()),
     });
 
@@ -2427,6 +2446,7 @@ fn failed_replacement_keeps_the_previous_document_editable_and_savable() {
         std::process::id()
     ));
     let _ = app.handle(Message::SaveTo {
+        tab: app.active_tab_id,
         doc: previous.id,
         serial: app.jobs.dialog_serial,
         path: Some(saved.clone()),

@@ -277,6 +277,7 @@ pub enum Message {
     DeletePages,
     Extract,
     ExtractTo {
+        tab: Option<TabId>,
         doc: u64,
         serial: u64,
         path: Option<PathBuf>,
@@ -286,6 +287,7 @@ pub enum Message {
     SaveAs,
     CloseDocument,
     SaveTo {
+        tab: Option<TabId>,
         doc: u64,
         serial: u64,
         path: Option<PathBuf>,
@@ -302,6 +304,7 @@ pub enum Message {
     DialogDpi(f32),
     DialogQuality(u8),
     DialogDestination {
+        tab: Option<TabId>,
         doc: u64,
         serial: u64,
         operation: dialog::Operation,
@@ -316,11 +319,13 @@ pub enum Message {
     Print,
     CancelPrint,
     PrintOwner {
+        tab: Option<TabId>,
         owner: isize,
         doc: u64,
         serial: u64,
     },
     PrintTarget {
+        tab: Option<TabId>,
         doc: u64,
         serial: u64,
         target: Once<Result<Option<print::Target>, String>>,

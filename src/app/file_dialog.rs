@@ -259,6 +259,7 @@ impl App {
         }
         dialog.choosing = true;
         let serial = self.jobs.dialog_serial;
+        let tab = self.active_tab_id;
         let lang = self.language;
         let stem = doc
             .path
@@ -352,6 +353,7 @@ impl App {
                     }
                 };
                 Message::DialogDestination {
+                    tab,
                     doc: doc.id,
                     serial,
                     operation,

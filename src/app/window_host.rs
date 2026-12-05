@@ -1391,6 +1391,52 @@ mod tests {
     }
 
     #[test]
+    fn moved_pdf_keeps_decoded_images() {
+        let (mut host, origin, dest) = two_windows();
+        let size = Size::new(1280.0, 800.0);
+        for window in [origin, dest] {
+            let _ = host.update(HostMessage::Window(window, Message::WindowSize(size)));
+        }
+        host.windows
+            .get_mut(&origin)
+            .unwrap()
+            .open(crate::engine::tests::fixture_path());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut quiet = false;
+        let mut previous = None;
+        loop {
+            assert!(Instant::now() < deadline, "decoded pages never settled");
+            std::thread::sleep(Duration::from_millis(2));
+            let _ = host.update(HostMessage::SessionsReady);
+            let cache = host.windows[&origin].tab.viewer.resident_cache();
+            let pending = host.windows[&origin].has_pending_engine_events();
+            let settled = cache.tile_bytes > 0 && !cache.thumbnails.is_empty() && !pending;
+            if settled && quiet && previous.as_ref() == Some(&cache) {
+                break;
+            }
+            quiet = settled;
+            previous = Some(cache);
+        }
+        host.sync_directory(origin);
+        let cache: crate::ui::viewer::ResidentCache =
+            host.windows[&origin].tab.viewer.resident_cache();
+        let tab = host.windows[&origin].active_tab_id.expect("opened tab");
+        let engine = host.windows[&origin].tab.active_flag.clone();
+        let loads = crate::engine::document_load_count();
+
+        let _ = host.update(HostMessage::Window(
+            origin,
+            Message::MoveTab { tab, to: dest },
+        ));
+
+        let arrived = &host.windows[&dest];
+        assert_eq!(arrived.tab.viewer.resident_cache(), cache);
+        assert!(Arc::ptr_eq(&engine, &arrived.tab.active_flag));
+        assert_eq!(crate::engine::document_load_count(), loads);
+        assert!(host.windows[&origin].document().is_none());
+    }
+
+    #[test]
     fn save_and_export_in_flight_stay_put_then_merge_without_reload() {
         let (mut host, origin, dest) = two_windows();
         let stamp = std::time::SystemTime::now()

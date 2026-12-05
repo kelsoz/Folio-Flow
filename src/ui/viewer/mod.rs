@@ -13,6 +13,8 @@ pub(crate) mod tests;
 mod widget;
 
 #[cfg(test)]
+pub use cache::ResidentCache;
+#[cfg(test)]
 pub use widget::view;
 pub use widget::{AnnotationOverlay, Interaction, view_with_annotations};
 

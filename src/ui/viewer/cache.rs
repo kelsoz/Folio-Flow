@@ -19,6 +19,17 @@ use super::{
     SCROLLBAR_MIN, SCROLLBAR_WIDTH, Selection, THUMBNAIL_SPARE, TILE_SPARE, Tile, Viewer,
 };
 
+/// Decoded page images held by one viewer. Compared across a session move.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResidentCache {
+    pub tile_bytes: usize,
+    pub received: u64,
+    pub tiles: Vec<image::Id>,
+    pub thumbnails: Vec<image::Id>,
+    pub texts: usize,
+}
+
 impl Viewer {
     pub(super) fn tile_range(
         &self,
@@ -301,6 +312,31 @@ impl Viewer {
         self.needed
             + self.fallback_bytes
             + (self.needed / 2).clamp(*TILE_SPARE.start(), *TILE_SPARE.end())
+    }
+
+    /// CPU-side tiles and thumbnails currently held. Handle ids identify the
+    /// decoded pixels, so a transfer that keeps them has not rendered again.
+    #[cfg(test)]
+    pub fn resident_cache(&self) -> ResidentCache {
+        let mut tiles: Vec<_> = self
+            .tiles
+            .iter()
+            .map(|(_, tile)| tile.handle.id())
+            .collect();
+        tiles.sort();
+        let mut thumbnails: Vec<_> = self
+            .thumbnails
+            .iter()
+            .map(|(_, handle)| handle.id())
+            .collect();
+        thumbnails.sort();
+        ResidentCache {
+            tile_bytes: self.tile_bytes,
+            received: self.received,
+            tiles,
+            thumbnails,
+            texts: self.texts.len(),
+        }
     }
 
     pub fn insert_tile(&mut self, key: TileKey, bitmap: Bitmap) {

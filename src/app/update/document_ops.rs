@@ -135,7 +135,7 @@ impl App {
             width_pt,
             height_pt,
         );
-        self.jobs.pending_edit = Some(PendingEdit {
+        self.tab.pending_edit = Some(PendingEdit {
             request,
             doc: doc.id,
             imported: true,
@@ -232,7 +232,7 @@ impl App {
                 self.tab
                     .engine
                     .extract_with_annotations(path.clone(), pages, Some(annotations));
-            self.jobs.pending_job = Some(PendingJob {
+            self.tab.pending_job = Some(PendingJob {
                 request,
                 doc,
                 kind: JobKind::Extract,
@@ -284,7 +284,7 @@ impl App {
             .tab
             .engine
             .save_with_annotations(doc.path.clone(), Some(annotations));
-        self.jobs.pending_job = Some(PendingJob {
+        self.tab.pending_job = Some(PendingJob {
             request,
             doc: doc.id,
             kind: JobKind::Save,
@@ -374,7 +374,7 @@ impl App {
                 .tab
                 .engine
                 .save_with_annotations(path.clone(), Some(annotations));
-            self.jobs.pending_job = Some(PendingJob {
+            self.tab.pending_job = Some(PendingJob {
                 request,
                 doc,
                 kind: JobKind::Save,
@@ -680,7 +680,7 @@ impl App {
                 source: engine::ImportSource::File(path),
                 slot: target.slot,
             });
-            self.jobs.pending_edit = Some(PendingEdit {
+            self.tab.pending_edit = Some(PendingEdit {
                 request,
                 doc: doc.id,
                 imported: true,

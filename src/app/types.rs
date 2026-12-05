@@ -708,11 +708,9 @@ pub(super) struct PendingPrint {
     pub(super) slow_warned: bool,
 }
 
-/// In-flight async document jobs, dialogs, and leave-confirmation state.
+/// Window-owned print, dialog, and leave-confirmation state.
 #[derive(Default)]
 pub(super) struct AsyncJobs {
-    pub(super) pending_edit: Option<PendingEdit>,
-    pub(super) pending_job: Option<PendingJob>,
     pub(super) pending_print: Option<PendingPrint>,
     pub(super) dialog_serial: u64,
     pub(super) estimate_revision: u64,
@@ -721,10 +719,6 @@ pub(super) struct AsyncJobs {
 }
 
 impl AsyncJobs {
-    pub(super) fn is_busy(&self) -> bool {
-        self.pending_edit.is_some() || self.pending_job.is_some()
-    }
-
     pub(super) fn next_dialog_serial(&mut self) -> u64 {
         self.dialog_serial += 1;
         self.dialog_serial

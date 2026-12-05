@@ -330,7 +330,7 @@ impl App {
             slot,
         );
         self.clone_drag_slot = Some((zone, slot));
-        self.jobs.pending_edit = Some(PendingEdit {
+        self.tab.pending_edit = Some(PendingEdit {
             request,
             doc: doc.id,
             imported: true,

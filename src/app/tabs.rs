@@ -29,7 +29,8 @@ use crate::ui::viewer::Viewer;
 use crate::ui::{self, organizer, sidebar, theme};
 
 use super::{
-    App, Find, LeaveAction, Message, Opening, Tone, UndoEntry, ViewMode, file_drop, navigation,
+    App, Find, LeaveAction, Message, Opening, PendingEdit, PendingJob, Tone, UndoEntry, ViewMode,
+    file_drop, navigation,
 };
 
 /// Runtime identity of a tab, independent of its position or document path.
@@ -90,6 +91,8 @@ pub(crate) struct TabSession {
     pub opening: Option<Opening>,
 
     // --- 仅限 src/app/ 内部使用的协调字段（编译器禁止 UI 越界访问）---
+    pub(super) pending_edit: Option<PendingEdit>,
+    pub(super) pending_job: Option<PendingJob>,
     pub(super) engine: Engine,
     pub(super) events: mpsc::Receiver<engine::Event>,
     pub(super) pending: Arc<AtomicBool>,
@@ -210,6 +213,8 @@ impl TabSession {
             page_input: String::new(),
             find: Find::default(),
             opening: None,
+            pending_edit: None,
+            pending_job: None,
             engine,
             events,
             pending,

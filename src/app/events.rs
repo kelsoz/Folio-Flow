@@ -76,8 +76,8 @@ impl App {
                 tab.viewer_order.reset(tab.viewer.page_count());
                 self.sync_wheel_zoom();
                 self.tab.navigation.clear();
-                self.jobs.pending_edit = None;
-                self.jobs.pending_job = None;
+                self.tab.pending_edit = None;
+                self.tab.pending_job = None;
                 self.edit_animation = None;
                 self.close_more_menu();
                 self.set_view(if self.options.organizer && !image {
@@ -142,15 +142,16 @@ impl App {
                 count,
                 slot,
             } => {
-                let Some(pending) = self.jobs.pending_edit.as_mut() else {
+                let tab = &mut *self.tab;
+                let Some(pending) = tab.pending_edit.as_mut() else {
                     return Task::none();
                 };
                 if pending.request != request || !pending.imported {
                     return Task::none();
                 }
-                let mut next = self.tab.edits.current().clone();
+                let mut next = tab.edits.current().clone();
                 next.order.insert_sources(first_source, count, slot);
-                self.tab.edits.commit(next);
+                tab.edits.commit(next);
                 pending.focus = Some(first_source);
                 pending.selection = (first_source..first_source + count).collect();
                 self.record_page_edit_undo();
@@ -159,18 +160,18 @@ impl App {
                     settling_doc: Some(info.id),
                     ..file_drop::State::default()
                 };
-                let pending = self.jobs.pending_edit.take().unwrap();
+                let pending = self.tab.pending_edit.take().unwrap();
                 self.complete_edit(info, pending);
                 self.notify(self.language.inserted_pages(count), Tone::Info);
             }
             engine::Event::Edited { request, info } => {
-                let Some(pending) = self.jobs.pending_edit.as_ref() else {
+                let Some(pending) = self.tab.pending_edit.as_ref() else {
                     return Task::none();
                 };
                 if pending.request != request || pending.imported {
                     return Task::none();
                 }
-                let pending = self.jobs.pending_edit.take().unwrap();
+                let pending = self.tab.pending_edit.take().unwrap();
                 self.complete_edit(info, pending);
             }
             engine::Event::EditFailed {
@@ -178,13 +179,13 @@ impl App {
                 doc,
                 error,
             } => {
-                let Some(pending) = self.jobs.pending_edit.as_ref() else {
+                let Some(pending) = self.tab.pending_edit.as_ref() else {
                     return Task::none();
                 };
                 if pending.request != request || pending.doc != doc {
                     return Task::none();
                 }
-                let pending = self.jobs.pending_edit.take().unwrap();
+                let pending = self.tab.pending_edit.take().unwrap();
                 self.clone_drag_slot = None;
                 self.external_drop = file_drop::State::default();
                 self.tab.edits.restore(pending.previous);
@@ -339,7 +340,7 @@ impl App {
                 if !self.pending_job_matches(request, JobKind::Save, Some(&path)) {
                     return Task::none();
                 }
-                let job = self.jobs.pending_job.take().unwrap();
+                let job = self.tab.pending_job.take().unwrap();
                 if job.doc != info.id {
                     return Task::none();
                 }
@@ -509,7 +510,7 @@ impl App {
         kind: JobKind,
         path: Option<&PathBuf>,
     ) -> bool {
-        self.jobs.pending_job.as_ref().is_some_and(|job| {
+        self.tab.pending_job.as_ref().is_some_and(|job| {
             job.request == request
                 && self.document().map(|doc| doc.id) == Some(job.doc)
                 && job.kind == kind
@@ -524,7 +525,7 @@ impl App {
         path: Option<&PathBuf>,
     ) -> Option<PendingJob> {
         self.pending_job_matches(request, kind, path)
-            .then(|| self.jobs.pending_job.take().unwrap())
+            .then(|| self.tab.pending_job.take().unwrap())
     }
 
     pub(super) fn complete_edit(&mut self, info: Arc<DocInfo>, pending: PendingEdit) {

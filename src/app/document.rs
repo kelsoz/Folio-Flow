@@ -450,8 +450,8 @@ impl App {
         self.jobs.next_estimate_revision();
         self.jobs.leave_action = None;
         self.jobs.leave_after_save = false;
-        self.jobs.pending_edit = None;
-        self.jobs.pending_job = None;
+        self.tab.pending_edit = None;
+        self.tab.pending_job = None;
         self.edit_animation = None;
         self.sidebar_animating = false;
         self.organizer_animating = false;
@@ -476,7 +476,7 @@ impl App {
     }
 
     pub fn document_busy(&self) -> bool {
-        self.jobs.is_busy()
+        self.tab.pending_edit.is_some() || self.tab.pending_job.is_some()
     }
 
     /// Whether switching away from or closing the active tab must wait for an
@@ -705,7 +705,7 @@ impl App {
             rotations: state.rotations().collect(),
             crops: state.crops().collect(),
         });
-        self.jobs.pending_edit = Some(PendingEdit {
+        self.tab.pending_edit = Some(PendingEdit {
             request,
             doc: doc.id,
             imported: false,

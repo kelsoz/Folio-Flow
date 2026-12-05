@@ -1168,7 +1168,7 @@ fn image_open_drop_undo_and_save_preserve_original() {
     assert_eq!(app.tab.viewer.fit(), Fit::Page);
     app.toast = None;
     let _ = app.update(Message::Save);
-    assert!(app.toast.is_none() && app.jobs.pending_job.is_none());
+    assert!(app.toast.is_none() && app.tab.pending_job.is_none());
     let _ = app.update(Message::ToggleSidebar);
     let bounds = Rectangle::new(Point::new(20.0, 158.0), Size::new(222.0, 500.0));
     let _ = app.update(Message::SidebarPagesFrame {
@@ -1579,7 +1579,7 @@ fn raster_export_completion_clears_its_pending_job() {
     settle(&mut app, |app| app.document().is_some());
     let doc = app.document().unwrap().id;
     let path = std::env::temp_dir().join(format!("folio-app-raster-{}.pdf", std::process::id()));
-    app.jobs.pending_job = Some(PendingJob {
+    app.tab.pending_job = Some(PendingJob {
         request: 91,
         doc,
         kind: JobKind::Raster,
@@ -1589,7 +1589,7 @@ fn raster_export_completion_clears_its_pending_job() {
 
     let _ = app.engine_event(engine::Event::Exported { request: 91, path });
 
-    assert!(app.jobs.pending_job.is_none());
+    assert!(app.tab.pending_job.is_none());
     assert!(!app.document_busy());
     assert!(
         app.toast
@@ -1631,7 +1631,7 @@ fn saves_are_blocked_while_another_document_is_opening() {
         path: Some(root.join("save-as.pdf")),
     });
 
-    assert!(app.jobs.pending_job.is_none());
+    assert!(app.tab.pending_job.is_none());
     assert!(!app.document_busy());
     assert!(app.tab.edits.dirty());
     assert_eq!(std::fs::read(&path).unwrap(), original);
@@ -1749,7 +1749,7 @@ fn stale_document_scoped_events_do_not_change_the_current_document() {
     app.tab.find.searching = true;
     app.show_dialog(dialog::Kind::Compress);
     app.jobs.estimate_revision = 7;
-    app.jobs.pending_edit = Some(PendingEdit {
+    app.tab.pending_edit = Some(PendingEdit {
         request: 77,
         doc: current,
         imported: false,
@@ -1804,7 +1804,7 @@ fn stale_document_scoped_events_do_not_change_the_current_document() {
     assert!(app.tab.find.searching);
     assert!(app.dialog.as_ref().unwrap().estimate.is_none());
     assert!(app.document_busy());
-    assert_eq!(app.jobs.pending_edit.as_ref().unwrap().request, 77);
+    assert_eq!(app.tab.pending_edit.as_ref().unwrap().request, 77);
 }
 
 #[test]
@@ -1842,7 +1842,7 @@ fn stale_unscoped_open_and_job_events_cannot_take_over_newer_work() {
     );
     assert_eq!(app.document().unwrap().id, current);
 
-    app.jobs.pending_job = Some(PendingJob {
+    app.tab.pending_job = Some(PendingJob {
         request: 20,
         doc: current,
         kind: engine::JobKind::Export,
@@ -1853,7 +1853,7 @@ fn stale_unscoped_open_and_job_events_cannot_take_over_newer_work() {
         path: PathBuf::from("late.md"),
     });
     assert!(app.document_busy());
-    assert_eq!(app.jobs.pending_job.as_ref().unwrap().request, 20);
+    assert_eq!(app.tab.pending_job.as_ref().unwrap().request, 20);
 
     app.jobs.leave_action = Some(LeaveAction::Close);
     app.jobs.leave_after_save = true;
@@ -1880,7 +1880,7 @@ fn stale_edit_failure_cannot_roll_back_a_retry() {
         let mut next = previous.current().clone();
         next.rotate_slots(&[0], 1);
         app.tab.edits.commit(next);
-        app.jobs.pending_edit = Some(PendingEdit {
+        app.tab.pending_edit = Some(PendingEdit {
             request,
             doc: opened,
             imported: false,
@@ -1906,7 +1906,7 @@ fn stale_edit_failure_cannot_roll_back_a_retry() {
         doc: opened,
         error: "duplicate old failure".into(),
     });
-    assert_eq!(app.jobs.pending_edit.as_ref().unwrap().request, 102);
+    assert_eq!(app.tab.pending_edit.as_ref().unwrap().request, 102);
     assert!(app.document_busy());
     assert!(app.tab.edits.dirty());
 }
@@ -1920,7 +1920,7 @@ fn wrong_edit_event_family_cannot_complete_the_pending_owner() {
     settle(&mut app, |app| app.document().is_some());
     let info = app.document().unwrap().clone();
     let order = app.tab.order.as_sources().to_vec();
-    app.jobs.pending_edit = Some(PendingEdit {
+    app.tab.pending_edit = Some(PendingEdit {
         request: 51,
         doc: info.id,
         imported: false,
@@ -1937,10 +1937,10 @@ fn wrong_edit_event_family_cannot_complete_the_pending_owner() {
         count: 1,
         slot: 0,
     });
-    assert_eq!(app.jobs.pending_edit.as_ref().unwrap().request, 51);
+    assert_eq!(app.tab.pending_edit.as_ref().unwrap().request, 51);
     assert_eq!(app.tab.order.as_sources(), order);
 
-    app.jobs.pending_edit.as_mut().unwrap().imported = true;
+    app.tab.pending_edit.as_mut().unwrap().imported = true;
     let _ = app.engine_event(engine::Event::Edited {
         request: 51,
         info: info.clone(),
@@ -1950,7 +1950,7 @@ fn wrong_edit_event_family_cannot_complete_the_pending_owner() {
         doc: info.id + 1,
         error: "wrong document".into(),
     });
-    assert_eq!(app.jobs.pending_edit.as_ref().unwrap().request, 51);
+    assert_eq!(app.tab.pending_edit.as_ref().unwrap().request, 51);
     assert!(app.document_busy());
     assert_eq!(app.tab.order.as_sources(), order);
 }
@@ -1997,7 +1997,7 @@ fn stale_file_picker_results_cannot_target_a_new_document() {
         path: Some(saved.clone()),
     });
 
-    assert!(app.jobs.pending_job.is_none());
+    assert!(app.tab.pending_job.is_none());
     assert!(!app.document_busy());
     assert!(!saved.exists());
     assert!(!extracted.exists());
@@ -2420,7 +2420,7 @@ fn failed_replacement_keeps_the_previous_document_editable_and_savable() {
     assert!(app.tab.edits.dirty());
     assert!(app.tab.edits.can_undo());
     assert!(!app.document_busy());
-    assert!(app.jobs.pending_edit.is_none());
+    assert!(app.tab.pending_edit.is_none());
 
     let saved = std::env::temp_dir().join(format!(
         "folio-app-failed-switch-{}-saved.pdf",
@@ -3511,7 +3511,7 @@ fn annotation_dirty_leave_prompt_save_reopen_and_raster_export_respect_eye_toggl
         Some(vec![0]),
         Some(snap_vis),
     );
-    app.jobs.pending_job = Some(PendingJob {
+    app.tab.pending_job = Some(PendingJob {
         request: req_vis,
         doc: app.document().unwrap().id,
         kind: JobKind::Raster,
@@ -3530,7 +3530,7 @@ fn annotation_dirty_leave_prompt_save_reopen_and_raster_export_respect_eye_toggl
         Some(vec![0]),
         Some(snap_hid),
     );
-    app.jobs.pending_job = Some(PendingJob {
+    app.tab.pending_job = Some(PendingJob {
         request: req_hid,
         doc: app.document().unwrap().id,
         kind: JobKind::Raster,
@@ -4796,7 +4796,7 @@ fn external_open_while_document_busy_queues_background_tab() {
         a.tab.opening.is_none() && a.document().is_some()
     });
     let doc_id = app.document().unwrap().id;
-    app.jobs.pending_job = Some(PendingJob {
+    app.tab.pending_job = Some(PendingJob {
         request: 42,
         doc: doc_id,
         kind: engine::JobKind::Save,

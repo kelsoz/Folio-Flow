@@ -441,7 +441,7 @@ impl App {
             dialog::Operation::Compact => JobKind::Compact,
             dialog::Operation::Raster(_) => JobKind::Raster,
         };
-        self.jobs.pending_job = Some(PendingJob {
+        self.tab.pending_job = Some(PendingJob {
             request,
             doc,
             kind,

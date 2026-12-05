@@ -5,6 +5,56 @@ use std::time::{Duration, Instant};
 pub const SCROLL_OMEGA: f64 = 12.0;
 pub const EDGE_GAIN: f64 = 24.0;
 pub const EDGE_VELOCITY: f64 = 2800.0;
+/// A pause in wheel input this long starts a new gesture, which may rebound again.
+pub const EDGE_REARM: Duration = Duration::from_millis(250);
+/// How close (px) the content must be to the edge before a wheel notch may rebound it.
+pub const EDGE_ARRIVAL: f64 = 1.0;
+
+/// Limits the mouse-wheel edge rebound to one per edge per continuous wheel gesture.
+///
+/// Without it every notch past the edge adds more outward velocity, even while the
+/// content is already overshooting, so a spinning wheel stacks the kicks into a large
+/// blank band that jitters back and forth before the spring can settle it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WheelEdge {
+    last_input: Option<Instant>,
+    /// Sign of the edge (`-1.0` start, `1.0` end) already rebounded this gesture.
+    spent: Option<f64>,
+}
+
+impl WheelEdge {
+    /// Records one wheel notch on this axis and returns the axis velocity after it.
+    ///
+    /// `target` is the clamped scroll target, `requested` what the notch asked for and
+    /// `position` where the content currently is.
+    pub fn notch(
+        &mut self,
+        now: Instant,
+        position: f64,
+        target: f64,
+        requested: f64,
+        velocity: f64,
+    ) -> f64 {
+        let paused = self
+            .last_input
+            .is_none_or(|last| now.saturating_duration_since(last) >= EDGE_REARM);
+        self.last_input = Some(now);
+        let overflow = requested - target;
+        if paused || overflow == 0.0 {
+            self.spent = None;
+        }
+        // Content still travelling toward the edge glides in; it rebounds only once it
+        // has arrived, and only once per edge per gesture.
+        if overflow == 0.0
+            || self.spent == Some(overflow.signum())
+            || (position - target).abs() > EDGE_ARRIVAL
+        {
+            return velocity;
+        }
+        self.spent = Some(overflow.signum());
+        (velocity + overflow * EDGE_GAIN).clamp(-EDGE_VELOCITY, EDGE_VELOCITY)
+    }
+}
 
 // Apple NSScrollView / WebKit ScrollElasticityController-inspired trackpad physics:
 // - Content scrolling is 1:1 immediate (no extra spring lag on top of OS precision deltas).

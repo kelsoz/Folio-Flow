@@ -417,6 +417,10 @@ impl Viewer {
     }
 
     pub fn wheel_by(&mut self, dx: f32, dy: f32) {
+        self.wheel_by_at(dx, dy, std::time::Instant::now());
+    }
+
+    pub(super) fn wheel_by_at(&mut self, dx: f32, dy: f32, now: std::time::Instant) {
         self.page_scroll = None;
         if self.doc.is_none() {
             return;
@@ -425,18 +429,22 @@ impl Viewer {
         let motion = self.wheel.get_or_insert(WheelMotion {
             target: (self.scroll_x, self.scroll_y),
             velocity: (0.0, 0.0),
-            last: std::time::Instant::now(),
+            last: now,
             trackpad: false,
         });
         motion.trackpad = false;
-        for (target, velocity, delta, max) in [
+        for (edge, position, target, velocity, delta, max) in [
             (
+                &mut self.wheel_edge.0,
+                self.scroll_x,
                 &mut motion.target.0,
                 &mut motion.velocity.0,
                 dx as f64,
                 maximum.0,
             ),
             (
+                &mut self.wheel_edge.1,
+                self.scroll_y,
                 &mut motion.target.1,
                 &mut motion.velocity.1,
                 dy as f64,
@@ -445,11 +453,8 @@ impl Viewer {
         ] {
             let requested = *target + delta;
             *target = requested.clamp(0.0, max);
-            // Resist repeated boundary input instead of accumulating unlimited travel.
-            if requested != *target {
-                *velocity = (*velocity + (requested - *target) * crate::motion::EDGE_GAIN)
-                    .clamp(-crate::motion::EDGE_VELOCITY, crate::motion::EDGE_VELOCITY);
-            }
+            // Rebound once at the edge instead of accumulating travel from every notch.
+            *velocity = edge.notch(now, position, *target, requested, *velocity);
         }
         if dy != 0.0 {
             self.heading = dy.signum() as f64;

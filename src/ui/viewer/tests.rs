@@ -2430,3 +2430,56 @@ fn clicked_small_bottom_page_stays_active_until_scrolled_out_of_viewport() {
         "once clicked page scrolls out of viewport, active page should follow scroll again"
     );
 }
+
+/// Spins the wheel `notches` times, one notch every `every_ms`, advancing at 60 fps
+/// for `total_ms`, and returns how far the content travelled past the start edge.
+fn spin_wheel_up(
+    v: &mut Viewer,
+    start: std::time::Instant,
+    notches: u64,
+    every_ms: u64,
+    total_ms: u64,
+) -> f64 {
+    let mut deepest = 0.0_f64;
+    let mut sent = 0;
+    for frame in 0..=total_ms / 16 {
+        let now = start + std::time::Duration::from_millis(frame * 16);
+        while sent < notches && sent * every_ms <= frame * 16 {
+            v.wheel_by_at(0.0, -108.0, start + std::time::Duration::from_millis(sent * every_ms));
+            sent += 1;
+        }
+        v.advance_scroll(now);
+        deepest = deepest.max(-v.scroll_y);
+    }
+    deepest
+}
+
+#[test]
+fn continuous_wheel_at_an_edge_rebounds_once_instead_of_stacking() {
+    // Each spin starts after a pause longer than `EDGE_REARM`, so it is a new gesture.
+    let base = std::time::Instant::now();
+    let gesture = |n: u64| base + std::time::Duration::from_secs(10 * n);
+
+    // A single notch at the top keeps its bounded rebound.
+    let mut v = viewer(3);
+    v.go_to_start();
+    let single = spin_wheel_up(&mut v, gesture(0), 1, 50, 1500);
+    assert!(single > 35.0 && single < 100.0, "{single}");
+    assert_eq!(v.scroll_y, 0.0);
+
+    // Twenty fast notches at the top rebound no further than one notch does.
+    v.go_to_start();
+    let spun = spin_wheel_up(&mut v, gesture(1), 20, 50, 2500);
+    assert!(spun <= single + 1.0, "{spun} > {single}");
+    assert_eq!(v.scroll_y, 0.0);
+    assert!(!v.scrolling());
+
+    // Content still gliding toward the top when the wheel overflows it does not
+    // overshoot into blank space.
+    v.go_to_start();
+    v.scroll_by(0.0, 1000.0);
+    assert!(v.scroll_y > 900.0);
+    let arriving = spin_wheel_up(&mut v, gesture(2), 12, 40, 2500);
+    assert!(arriving < 1.0, "{arriving}");
+    assert_eq!(v.scroll_y, 0.0);
+}

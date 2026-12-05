@@ -153,18 +153,26 @@ struct DevProbe {
 impl App {
     #[cfg(test)]
     pub fn boot(options: Options) -> (Self, Task<Message>) {
-        Self::boot_window(options, window::Id::unique(), true)
+        let (waker, woken) = mpsc::unbounded();
+        Self::boot_window(
+            options,
+            window::Id::unique(),
+            true,
+            waker,
+            Task::stream(woken.map(|()| Message::Engine)),
+        )
     }
 
     fn boot_window(
         options: Options,
         target: window::Id,
         process_entry: bool,
+        waker: mpsc::UnboundedSender<()>,
+        engine_stream: Task<Message>,
     ) -> (Self, Task<Message>) {
         // Events are queued here and taken in a batch; the stream only
         // carries the news that there are some. A burst of tiles is then one
         // update of the interface rather than one each.
-        let (waker, woken) = mpsc::unbounded();
         let (print_events_tx, print_events) = std::sync::mpsc::channel();
         let print_pending = Arc::new(AtomicBool::new(false));
 
@@ -191,7 +199,7 @@ impl App {
         } else {
             crate::preferences::load_hidden_preferences()
         };
-        let (engine, events, pending, active_flag) =
+        let runtime =
             tabs::spawn_engine_for_tab(&waker, hidden.font_rendering == FontRendering::Sharp);
         let chrome_style = options
             .chrome
@@ -229,10 +237,7 @@ impl App {
             print_events_tx,
             print_pending,
             tab: tabs::TabSessions::new(tabs::TabSession::fresh(
-                engine,
-                events,
-                pending,
-                active_flag,
+                runtime,
                 viewer,
                 sidebar::Tab::Pages,
                 true,
@@ -361,7 +366,6 @@ impl App {
             app.probe.screenshot_countdown = Some(3);
         }
 
-        let events = Task::stream(woken.map(|()| Message::Engine));
         let (activate_tx, activate_rx) = mpsc::unbounded();
         if process_entry && !cfg!(test) {
             crate::instance::install_activation_sink(Box::new(move |command| {
@@ -429,7 +433,7 @@ impl App {
         (
             app,
             Task::batch([
-                events,
+                engine_stream,
                 activations,
                 menu_events,
                 open_file_events,

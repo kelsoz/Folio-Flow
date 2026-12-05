@@ -97,6 +97,11 @@ pub(crate) struct TabSession {
     pub(super) events: mpsc::Receiver<engine::Event>,
     pub(super) pending: Arc<AtomicBool>,
     pub(super) active_flag: Arc<AtomicBool>,
+    /// Increments when this session starts loading or replacing a document.
+    pub(super) load_generation: u64,
+    /// Clone of the worker event sender, used to route queued results after a move.
+    #[allow(dead_code)]
+    pub(super) event_sink: mpsc::Sender<engine::Event>,
     pub(super) navigation: navigation::History,
     pub(super) sidebar_tab: sidebar::Tab,
     pub(super) undo_timeline: Vec<UndoEntry>,
@@ -165,18 +170,22 @@ impl std::ops::DerefMut for TabSessions {
     }
 }
 
+pub(super) struct TabRuntime {
+    pub(super) engine: Engine,
+    pub(super) events: mpsc::Receiver<engine::Event>,
+    pub(super) pending: Arc<AtomicBool>,
+    pub(super) active_flag: Arc<AtomicBool>,
+    pub(super) event_sink: mpsc::Sender<engine::Event>,
+}
+
 pub(super) fn spawn_engine_for_tab(
     waker: &futures_mpsc::UnboundedSender<()>,
     sharp_lcd: bool,
-) -> (
-    Engine,
-    mpsc::Receiver<engine::Event>,
-    Arc<AtomicBool>,
-    Arc<AtomicBool>,
-) {
+) -> TabRuntime {
     let (sender, events) = mpsc::channel();
     let active_flag = Arc::new(AtomicBool::new(true));
     let pending = Arc::new(AtomicBool::new(false));
+    let sink = sender.clone();
     let engine = Engine::spawn({
         let active_flag = active_flag.clone();
         let pending = pending.clone();
@@ -189,15 +198,18 @@ pub(super) fn spawn_engine_for_tab(
         }
     });
     engine.set_lcd_text(sharp_lcd);
-    (engine, events, pending, active_flag)
+    TabRuntime {
+        engine,
+        events,
+        pending,
+        active_flag,
+        event_sink: sink,
+    }
 }
 
 impl TabSession {
     pub(super) fn fresh(
-        engine: Engine,
-        events: mpsc::Receiver<engine::Event>,
-        pending: Arc<AtomicBool>,
-        active_flag: Arc<AtomicBool>,
+        runtime: TabRuntime,
         viewer: Viewer,
         sidebar_tab: sidebar::Tab,
         reader_sidebar_open: bool,
@@ -216,10 +228,12 @@ impl TabSession {
             opening: None,
             pending_edit: None,
             pending_job: None,
-            engine,
-            events,
-            pending,
-            active_flag,
+            engine: runtime.engine,
+            events: runtime.events,
+            pending: runtime.pending,
+            active_flag: runtime.active_flag,
+            load_generation: 0,
+            event_sink: runtime.event_sink,
             navigation: navigation::History::default(),
             sidebar_tab,
             undo_timeline: Vec::new(),
@@ -510,7 +524,7 @@ impl App {
     }
 
     fn new_tab_session(&self) -> TabSession {
-        let (fresh_engine, fresh_events, fresh_pending, fresh_active_flag) = spawn_engine_for_tab(
+        let runtime = spawn_engine_for_tab(
             &self.waker,
             self.hidden.font_rendering == FontRendering::Sharp,
         );
@@ -519,15 +533,7 @@ impl App {
         if let Some(scale) = self.options.scale_factor {
             fresh_viewer.set_scale_factor(scale);
         }
-        TabSession::fresh(
-            fresh_engine,
-            fresh_events,
-            fresh_pending,
-            fresh_active_flag,
-            fresh_viewer,
-            sidebar::Tab::Pages,
-            true,
-        )
+        TabSession::fresh(runtime, fresh_viewer, sidebar::Tab::Pages, true)
     }
 
     fn activate_loaded_tab(&mut self, id: TabId) -> Task<Message> {
@@ -592,6 +598,95 @@ impl App {
         let drain_task = self.drain();
         self.sync();
         Task::batch([drain_task, sidebar::reset_scroll()])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bind_welcome_tab_for_test(&mut self, title: &str) -> TabId {
+        let slot = TabSlot::active(title, Some(PathBuf::from(title)));
+        let id = slot.id;
+        self.tab.bind_welcome(id);
+        self.active_tab_id = Some(id);
+        self.tab_slots.push(slot);
+        id
+    }
+
+    /// Removes a loaded tab from this window without dropping its session.
+    ///
+    /// The caller becomes the owner of the returned session and must place it
+    /// on another window or put it back. A replacement welcome worker is
+    /// created only when this was the window's last tab.
+    #[allow(dead_code)] // `WindowHost::transfer_tab` is the upcoming drag-out commit.
+    pub(crate) fn export_loaded_tab(
+        &mut self,
+        id: TabId,
+    ) -> Option<(TabSlot, TabSession, Task<Message>)> {
+        let index = self.tab_slots.iter().position(|slot| slot.id == id)?;
+        if !self.tab.loaded.contains_key(&id) {
+            return None;
+        }
+        let was_current = self.tab.current == Some(id);
+        if was_current {
+            self.deactivate_tab();
+        }
+        let session = self.tab.loaded.remove(&id)?;
+        let slot = self.tab_slots.remove(index);
+        let task = if was_current {
+            if let Some(next) = self
+                .tab_slots
+                .iter()
+                .find(|slot| !slot.closing)
+                .map(|slot| slot.id)
+            {
+                if self.tab.loaded.contains_key(&next) {
+                    self.activate_loaded_tab(next)
+                } else if let Some(path) = self
+                    .tab_slots
+                    .iter()
+                    .find(|slot| slot.id == next)
+                    .and_then(|slot| slot.path.clone())
+                {
+                    self.open_unloaded_tab(next, path)
+                } else {
+                    self.active_tab_id = Some(next);
+                    self.tab.current = None;
+                    if self.tab.welcome.is_none() {
+                        self.tab.welcome = Some(self.new_tab_session());
+                    }
+                    Task::none()
+                }
+            } else {
+                self.active_tab_id = None;
+                self.tab.current = None;
+                if self.tab.welcome.is_none() {
+                    self.tab.welcome = Some(self.new_tab_session());
+                }
+                self.sync_instance_documents();
+                Task::none()
+            }
+        } else {
+            Task::none()
+        };
+        Some((slot, session, task))
+    }
+
+    /// Selects `session` in this window. Queued engine events are drained as
+    /// part of becoming the current tab.
+    #[allow(dead_code)] // paired with `export_loaded_tab`
+    pub(crate) fn import_loaded_tab(
+        &mut self,
+        slot: TabSlot,
+        session: TabSession,
+    ) -> Task<Message> {
+        let id = slot.id;
+        if self.tab_slots.iter().any(|existing| existing.id == id) {
+            return Task::none();
+        }
+        self.tab_slots.push(slot);
+        self.tab.loaded.insert(id, session);
+        if self.tab.current.is_some() {
+            self.deactivate_tab();
+        }
+        self.activate_loaded_tab(id)
     }
 
     /// Choose a successor while the closing session still exists, then drop it.

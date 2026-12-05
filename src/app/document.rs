@@ -103,6 +103,7 @@ impl App {
         self.organizer_animating = false;
         self.tab.last_wanted = None;
         self.close_more_menu();
+        self.tab.load_generation = self.tab.load_generation.saturating_add(1);
         let request = self.tab.engine.open(path.clone(), Some(self.plan()));
         self.tab.opening = Some(Opening { request, path });
         self.sync_active_tab_slot();

@@ -263,7 +263,7 @@ pub(crate) fn page_ink_rgba(
 
     let out_w = (view.rect.width * scale).round().max(1.0) as u32;
     let out_h = (view.rect.height * scale).round().max(1.0) as u32;
-    let pixmap = if view.rotation % 4 == 0 && src_w == out_w && src_h == out_h {
+    let pixmap = if view.rotation.is_multiple_of(4) && src_w == out_w && src_h == out_h {
         src
     } else {
         let mut dest = Pixmap::new(out_w, out_h)?;

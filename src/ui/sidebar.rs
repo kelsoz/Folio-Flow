@@ -1638,16 +1638,7 @@ impl canvas::Program<Message> for Canvas<'_> {
                     } else {
                         frame.fill_rectangle(picture.position(), picture.size(), theme::PAPER);
                     }
-                    paint_still_ink(
-                        renderer,
-                        bounds.size(),
-                        &self.state.ink_layer,
-                        self.annotations,
-                        self.edits,
-                        source,
-                        picture,
-                        size,
-                    );
+                    self.paint_still_ink(renderer, bounds.size(), source, picture, size);
                 }
 
                 frame.fill_text(canvas::Text {
@@ -1785,16 +1776,7 @@ impl canvas::Program<Message> for Canvas<'_> {
                 } else {
                     frame.fill_rectangle(picture.position(), picture.size(), theme::PAPER);
                 }
-                paint_still_ink(
-                    renderer,
-                    bounds.size(),
-                    &self.state.ink_layer,
-                    self.annotations,
-                    self.edits,
-                    pressed.source,
-                    picture,
-                    size,
-                );
+                self.paint_still_ink(renderer, bounds.size(), pressed.source, picture, size);
             }
 
             if let Some(scrollbar) = scrollbar_rect(bounds.size(), self.state.offset, &self.layout)
@@ -1864,33 +1846,36 @@ impl canvas::Program<Message> for Canvas<'_> {
     }
 }
 
-fn paint_still_ink(
-    renderer: &iced::Renderer,
-    canvas: Size,
-    layers: &RefCell<Vec<Geometry<iced::Renderer>>>,
-    annotations: Option<&crate::annotation::AnnotationState>,
-    edits: Option<&crate::ui::order::EditState>,
-    source: u32,
-    picture: Rectangle,
-    size: PageSize,
-) {
-    let (Some(annotations), Some(edits)) = (annotations, edits) else {
-        return;
-    };
-    // One geometry per thumbnail. iced 0.14 drops a mesh whose clip misses the
-    // layer and then reads the next mesh's indices from the wrong offset, which
-    // turns every later shape into stray triangles. Separate groups stay intact.
-    let mut frame = Frame::new(renderer, canvas);
-    let view = crate::annotation::geometry::PageView::new(
-        picture,
-        Size::new(size.width, size.height),
-        edits.rotation_of(source),
-        edits
-            .crop_of(source)
-            .unwrap_or(crate::engine::NormalizedCrop::FULL),
-    );
-    if crate::annotation::plate::paint_still_thumbnail(&mut frame, annotations, source, view) {
-        layers.borrow_mut().push(frame.into_geometry());
+impl Canvas<'_> {
+    fn paint_still_ink(
+        &self,
+        renderer: &iced::Renderer,
+        canvas: Size,
+        source: u32,
+        picture: Rectangle,
+        size: PageSize,
+    ) {
+        let (Some(annotations), Some(edits)) = (self.annotations, self.edits) else {
+            return;
+        };
+        // One geometry per thumbnail. iced 0.14 drops a mesh whose clip misses the
+        // layer and then reads the next mesh's indices from the wrong offset, which
+        // turns every later shape into stray triangles. Separate groups stay intact.
+        let mut frame = Frame::new(renderer, canvas);
+        let view = crate::annotation::geometry::PageView::new(
+            picture,
+            Size::new(size.width, size.height),
+            edits.rotation_of(source),
+            edits
+                .crop_of(source)
+                .unwrap_or(crate::engine::NormalizedCrop::FULL),
+        );
+        if crate::annotation::plate::paint_still_thumbnail(&mut frame, annotations, source, view) {
+            self.state
+                .ink_layer
+                .borrow_mut()
+                .push(frame.into_geometry());
+        }
     }
 }
 

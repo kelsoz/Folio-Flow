@@ -138,6 +138,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Download release artifacts
         uses: actions/download-artifact@v8
@@ -195,7 +196,11 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
           NOTES="$(mktemp)"
-          cat > "$NOTES" <<EOF
+          bash scripts/release-changes.sh "$VERSION" > "$NOTES"
+          cat >> "$NOTES" <<EOF
+
+          ---
+
           ### Windows x64 Portable / Windows x64 便携版
           Extract \`Folio-Flow-${TAG}-Windows-x64.zip\` and run \`Folio Flow.exe\`. Keep \`pdfium.dll\` beside it.
           解压 ZIP 后运行 \`Folio Flow.exe\`，请保留同目录的 \`pdfium.dll\`。
@@ -208,15 +213,6 @@ jobs:
           Source commit: ${GITHUB_SHA}
           Build: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
           EOF
-
-          CHANGES_PATH="docs/releases/${VERSION}.md"
-          if [[ -f "$CHANGES_PATH" ]]; then
-            COMBINED="$(mktemp)"
-            cat "$CHANGES_PATH" > "$COMBINED"
-            printf '\n\n---\n\n' >> "$COMBINED"
-            cat "$NOTES" >> "$COMBINED"
-            mv "$COMBINED" "$NOTES"
-          fi
 
           gh release create "$TAG" release-assets/* \
             --target "$GITHUB_SHA" \

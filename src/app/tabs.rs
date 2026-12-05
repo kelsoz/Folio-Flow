@@ -71,6 +71,8 @@ pub(crate) struct TabDrag {
     pub grab_offset_x: Option<f32>,
     pub moved: bool,
     pub detached: bool,
+    /// Another window in this process that the pointer is over.
+    pub over: Option<iced::window::Id>,
     /// Bidirectional morph progress (`0.0` = tab capsule, `1.0` = mini app window).
     pub detach_morph: Tween,
 }
@@ -674,6 +676,7 @@ impl App {
         &mut self,
         slot: TabSlot,
         session: TabSession,
+        select: bool,
     ) -> Task<Message> {
         let id = slot.id;
         if self.tab_slots.iter().any(|existing| existing.id == id) {
@@ -681,6 +684,10 @@ impl App {
         }
         self.tab_slots.push(slot);
         self.tab.loaded.insert(id, session);
+        if !select && self.tab.current.is_some() {
+            self.sync_instance_documents();
+            return Task::none();
+        }
         if self.tab.current.is_some() {
             self.deactivate_tab();
         }
@@ -712,9 +719,10 @@ impl App {
         &mut self,
         slot: TabSlot,
         session: Option<TabSession>,
+        select: bool,
     ) -> Task<Message> {
         match session {
-            Some(session) => self.import_loaded_tab(slot, session),
+            Some(session) => self.import_loaded_tab(slot, session, select),
             None => {
                 let id = slot.id;
                 let path = slot.path.clone();
@@ -722,7 +730,10 @@ impl App {
                     return Task::none();
                 }
                 self.tab_slots.push(slot);
-                if self.tab.current.is_none()
+                if select && self.tab.current.is_some() {
+                    self.deactivate_tab();
+                }
+                if (select || self.tab.current.is_none())
                     && let Some(path) = path
                 {
                     return self.open_unloaded_tab(id, path);
@@ -1021,6 +1032,7 @@ impl App {
             grab_offset_x: None,
             moved: false,
             detached: false,
+            over: None,
             detach_morph: Tween::new(0.0),
         });
         Task::batch([
@@ -1037,6 +1049,7 @@ impl App {
             self.tab_drag = None;
             return;
         };
+        drag.over = None;
         let start = *drag.start.get_or_insert(position);
         drag.current = Some(position);
         if drag.grab_offset_x.is_none()
@@ -1116,7 +1129,22 @@ impl App {
             return restore_movable;
         };
         if drag.detached {
-            return Task::batch([restore_movable, self.detach_tab_to_window(drag_index)]);
+            if let Some(over) = drag.over.filter(|id| *id != self.window_rt.id) {
+                if let Some(slot) = self.tab_slots.get_mut(drag_index) {
+                    slot.width.retarget(1.0, motion::duration::TAB_DETACH);
+                }
+                return Task::batch([
+                    restore_movable,
+                    Task::done(Message::MoveTab {
+                        tab: drag.id,
+                        to: over,
+                    }),
+                ]);
+            }
+            return Task::batch([
+                restore_movable,
+                self.detach_tab_to_window(drag_index, drag.current),
+            ]);
         }
         if drag.moved
             && let Some(cursor) = drag.current
@@ -1147,7 +1175,33 @@ impl App {
         restore_movable
     }
 
-    fn detach_tab_to_window(&mut self, index: usize) -> Task<Message> {
+    /// The pointer entered another window in this process during a tab drag.
+    pub(super) fn note_foreign_drag(&mut self, window: iced::window::Id, _at: Point) {
+        let Some(mut drag) = self.tab_drag else {
+            return;
+        };
+        if window == self.window_rt.id {
+            return;
+        }
+        drag.over = Some(window);
+        drag.moved = true;
+        let id = drag.id;
+        if !drag.detached && self.live_tab_count() >= 2 {
+            drag.detached = true;
+            drag.detach_morph
+                .retarget(1.0, motion::duration::TAB_DETACH);
+            if let Some(slot) = self
+                .tab_slots
+                .iter_mut()
+                .find(|slot| slot.id == id && !slot.closing)
+            {
+                slot.width.retarget(0.0, motion::duration::TAB_DETACH);
+            }
+        }
+        self.tab_drag = Some(drag);
+    }
+
+    fn detach_tab_to_window(&mut self, index: usize, at: Option<Point>) -> Task<Message> {
         if index >= self.tab_slots.len()
             || self.tab_slots[index].closing
             || self.live_tab_count() <= 1
@@ -1176,7 +1230,7 @@ impl App {
         // The host creates the window and moves this session only after that
         // window is ready. Until then the tab, including unsaved edits, stays here.
         let id = self.tab_slots[index].id;
-        Task::done(Message::DetachTab(id))
+        Task::done(Message::DetachTab { tab: id, at })
     }
 
     pub(crate) fn restore_detached_tab(&mut self, id: TabId) {
@@ -1214,6 +1268,8 @@ impl App {
         self.sync_instance_documents();
     }
 
+    /// Other processes only. The host moves tabs that already live in this
+    /// process before calling this path-reopen fallback.
     pub(super) fn merge_all_windows(&mut self) -> Task<Message> {
         self.close_more_menu();
         let paths = crate::instance::collect_other_windows_for_merge();

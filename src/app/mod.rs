@@ -82,6 +82,8 @@ pub struct App {
     pub more_open: bool,
     pub recent_menu_open: bool,
     pub can_merge_windows: bool,
+    /// True when this process already has another window. The host updates it.
+    sibling_windows: bool,
     pub recent_files: Vec<PathBuf>,
     pub remember_reading: bool,
     pub open_in_tabs: bool,
@@ -275,6 +277,7 @@ impl App {
             more_open: false,
             recent_menu_open: false,
             can_merge_windows: false,
+            sibling_windows: false,
             recent_files: if cfg!(test) {
                 Vec::new()
             } else {

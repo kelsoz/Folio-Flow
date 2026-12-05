@@ -27,9 +27,10 @@ impl App {
             immersive: self.immersive,
             presenting: self.presenting(),
             dialog_open: self.dialog.is_some(),
-            can_merge_windows: self.window_rt.process_entry
-                && !cfg!(test)
-                && crate::instance::has_other_live_windows(),
+            can_merge_windows: self.sibling_windows
+                || (self.window_rt.process_entry
+                    && !cfg!(test)
+                    && crate::instance::has_other_live_windows()),
             recent_files: self.recent_files.clone(),
         }
     }

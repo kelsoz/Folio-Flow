@@ -7,9 +7,10 @@ impl App {
         self.more_open = !self.more_open;
         self.recent_menu_open = false;
         if self.more_open {
-            self.can_merge_windows = self.window_rt.process_entry
-                && !cfg!(test)
-                && crate::instance::has_other_live_windows();
+            self.can_merge_windows = self.sibling_windows
+                || (self.window_rt.process_entry
+                    && !cfg!(test)
+                    && crate::instance::has_other_live_windows());
         }
     }
 

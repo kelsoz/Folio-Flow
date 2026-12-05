@@ -191,7 +191,17 @@ pub enum Message {
     Engine,
     OpenHostedWindow(PathBuf),
     /// Move this tab into a new window once that window is ready.
-    DetachTab(TabId),
+    /// `at` is the release point in this window. When another open window
+    /// already covers that screen position, the tab moves there instead.
+    DetachTab {
+        tab: TabId,
+        at: Option<Point>,
+    },
+    /// Move this tab into a window that is already open.
+    MoveTab {
+        tab: TabId,
+        to: window::Id,
+    },
     CloseHostedWindow,
     WindowInput {
         source: window::Id,

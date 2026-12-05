@@ -16,6 +16,20 @@ impl App {
         } = message
         {
             if source != self.window_rt.id {
+                if self.tab_drag.is_some() {
+                    match *input {
+                        Message::TabDragMove(position) => {
+                            self.note_foreign_drag(source, position);
+                            return Task::none();
+                        }
+                        Message::TabDragRelease => {
+                            self.note_foreign_drag(source, Point::ORIGIN);
+                            message = Message::TabDragRelease;
+                            break;
+                        }
+                        _ => return Task::none(),
+                    }
+                }
                 return Task::none();
             }
             message = *input;
@@ -169,7 +183,8 @@ impl App {
             Message::Engine
             | Message::WindowInput { .. }
             | Message::OpenHostedWindow(_)
-            | Message::DetachTab(_)
+            | Message::DetachTab { .. }
+            | Message::MoveTab { .. }
             | Message::CloseHostedWindow => Task::none(),
             Message::Animate(now) => self.handle_animate(now),
             Message::ToolbarHover { control, hovered } => {

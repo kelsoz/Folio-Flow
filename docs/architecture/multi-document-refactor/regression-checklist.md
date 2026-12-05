@@ -57,4 +57,4 @@ Rust 1.97.1，`x86_64-pc-windows-msvc`。记录存放项目 `TEMP/multi-document
 
 关闭“在标签页中打开文件”后，将两个不同路径的普通 PDF 一起传给同一次 Windows 启动。验收脚本在隔离 APPDATA 中设置此选项，对同一 PID 枚举 HWND，并核对两份 PDF 的窗口标题。随后向入口窗发送 WM_CLOSE，断言另一窗仍在，最后关闭第二窗并要求进程退出 0。脚本与日志位于项目 `TEMP/multi-document-window-host/`。自动测试还向宿主注入错误窗口的迟到回执和匹配窗口的渲染面失败，验证原 App 保留并可重试。
 
-当前入口窗口仍是进程外打开和旧 IPC 登记的所有者。入口窗关闭后，次窗仍可操作。会话目录已能把已加载会话转到另一扇窗，并在源窗关闭后继续把引擎结果送到新归属。拖出会等新窗口的首次尺寸事件后再提交；创建失败、超时、目标提前关闭和迟到成功回执都会把源标签留下。拖入已有窗口、合并和 macOS 实机仍待验收。自动化覆盖见 `transferred_session_keeps_engine_results_after_origin_closes` 与 `detach_waits_for_the_new_window_and_keeps_the_source_tab_on_failure`。Win32 放映缩放限制已移到每个 HWND 的属性，光标、混合主题及跨屏 DPI 行为留人工验收。
+当前入口窗口仍是进程外打开和旧 IPC 登记的所有者。入口窗关闭后，次窗仍可操作。会话目录已能把已加载会话转到另一扇窗，并在源窗关闭后继续把引擎结果送到新归属。拖出会等新窗口的首次尺寸事件后再提交；创建失败、超时、目标提前关闭和迟到成功回执都会把源标签留下。拖到已有窗口会立刻转移。松开时会查询各窗屏幕位置，落在其他窗口上则移入，仍在源窗内则继续开新窗口。同进程合并一次提交，失败时不改变顺序和选中；跨进程合并仍是路径重开。macOS 实机仍待验收。自动化覆盖见 `drop_onto_an_open_window_keeps_the_session`、`detach_uses_a_new_window_unless_the_point_hits_another`、`merge_moves_every_other_window_and_keeps_duplicate_paths` 与 `merge_rejects_a_stale_generation_without_moving`。Win32 放映缩放限制已移到每个 HWND 的属性，光标、混合主题及跨屏 DPI 行为留人工验收。

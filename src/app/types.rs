@@ -189,6 +189,8 @@ pub enum ToolbarControl {
 pub enum Message {
     /// The engine has events waiting.
     Engine,
+    OpenHostedWindow(PathBuf),
+    CloseHostedWindow,
     WindowInput {
         source: window::Id,
         message: Box<Message>,
@@ -700,6 +702,7 @@ impl Find {
 /// Window lifecycle, saved geometry, and native menu sync state.
 pub(super) struct WindowRuntime {
     pub(super) id: window::Id,
+    pub(super) process_entry: bool,
     pub(super) state_revision: u64,
     pub(super) saved: crate::preferences::WindowPreferences,
     pub(super) pending_initial_maximize_until: Option<Instant>,

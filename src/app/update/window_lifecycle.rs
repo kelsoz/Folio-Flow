@@ -27,7 +27,9 @@ impl App {
             immersive: self.immersive,
             presenting: self.presenting(),
             dialog_open: self.dialog.is_some(),
-            can_merge_windows: !cfg!(test) && crate::instance::has_other_live_windows(),
+            can_merge_windows: self.window_rt.process_entry
+                && !cfg!(test)
+                && crate::instance::has_other_live_windows(),
             recent_files: self.recent_files.clone(),
         }
     }
@@ -207,13 +209,13 @@ impl App {
 
     pub(super) fn handle_window_focus(&mut self, focused: bool) {
         self.window_rt.focused = focused;
-        if !cfg!(test) {
+        if self.window_rt.process_entry && !cfg!(test) {
             crate::instance::set_window_focused(focused);
         }
     }
 
     pub(super) fn handle_tick(&mut self, now: Instant) -> Task<Message> {
-        if !cfg!(test) {
+        if self.window_rt.process_entry && !cfg!(test) {
             if crate::instance::take_merge_close_request() {
                 return self.request_leave(LeaveAction::Close);
             }

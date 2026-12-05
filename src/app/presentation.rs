@@ -68,8 +68,6 @@ impl App {
             cursor_visible: false,
             mouse_since: Some(Instant::now()),
         });
-        #[cfg(windows)]
-        super::native_window::set_frame_resize_enabled(false);
         super::native_window::set_grabbing_cursor(false);
         self.cancel_sidebar_resize();
         self.immersive = true;
@@ -99,9 +97,11 @@ impl App {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            Task::done(self.window_rt.id)
-                .then(|id| window::set_mode::<Message>(id, window::Mode::Fullscreen))
-                .discard()
+            let target = self.window_rt.id;
+            let mode = window::set_mode::<Message>(target, window::Mode::Fullscreen);
+            #[cfg(windows)]
+            let mode = super::native_window::set_frame_resize_enabled(target, false).chain(mode);
+            mode
         }
     }
 
@@ -137,8 +137,6 @@ impl App {
         }
         self.refresh_page_input();
         self.sync();
-        #[cfg(windows)]
-        super::native_window::set_frame_resize_enabled(true);
 
         let revision = self.next_window_state_revision();
         let target = self.window_rt.id;
@@ -152,9 +150,10 @@ impl App {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            Task::done(self.window_rt.id)
-                .then(|id| window::set_mode::<Message>(id, window::Mode::Windowed))
-                .then(move |_| super::maximized_state_task(target, revision))
+            let mode = window::set_mode::<Message>(target, window::Mode::Windowed);
+            #[cfg(windows)]
+            let mode = super::native_window::set_frame_resize_enabled(target, true).chain(mode);
+            mode.chain(super::maximized_state_task(target, revision))
         }
     }
 

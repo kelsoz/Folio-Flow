@@ -96,6 +96,7 @@ pub(super) fn window_canvas_color(palette: Palette) -> u32 {
 
 pub(super) fn shape_window_task(
     target: window::Id,
+    process_entry: bool,
     border_color: u32,
     canvas_color: u32,
     dark: bool,
@@ -103,7 +104,7 @@ pub(super) fn shape_window_task(
     Task::done(target)
         .then(move |id| {
             window::run(id, move |window| {
-                shape_window(window, border_color, canvas_color, dark)
+                shape_window(window, border_color, canvas_color, dark, process_entry)
             })
         })
         .discard()
@@ -111,13 +112,14 @@ pub(super) fn shape_window_task(
 
 pub(super) fn prepare_window_task(
     target: window::Id,
+    process_entry: bool,
     border_color: u32,
     canvas_color: u32,
     dark: bool,
 ) -> Task<Message> {
     Task::done(target).then(move |id| {
         window::run(id, move |window| {
-            shape_window(window, border_color, canvas_color, dark);
+            shape_window(window, border_color, canvas_color, dark, process_entry);
             crate::trace::mark("window shown");
         })
         .discard()
@@ -147,7 +149,13 @@ fn canvas_brush_for(color: u32) -> Option<windows::Win32::Graphics::Gdi::HBRUSH>
     Some(brush)
 }
 
-fn shape_window(window: &dyn window::Window, border_color: u32, canvas_color: u32, dark: bool) {
+fn shape_window(
+    window: &dyn window::Window,
+    border_color: u32,
+    canvas_color: u32,
+    dark: bool,
+    _process_entry: bool,
+) {
     #[cfg(windows)]
     {
         use std::ffi::c_void;
@@ -167,7 +175,9 @@ fn shape_window(window: &dyn window::Window, border_color: u32, canvas_color: u3
         CANVAS_COLOR.store(canvas_color, Ordering::Release);
         APP_BORDER_COLOR.store(border_color, Ordering::Release);
         install_frame_subclass(hwnd);
-        crate::instance::set_window_handle(hwnd.0 as isize);
+        if _process_entry {
+            crate::instance::set_window_handle(hwnd.0 as isize);
+        }
 
         // SAFETY: the handle belongs to the live window passed by Iced.
         unsafe {
@@ -1478,9 +1488,6 @@ const RESIZE_CORNER: f32 = 18.0;
 #[cfg(windows)]
 static FRAME_SUBCLASS_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 #[cfg(windows)]
-static FRAME_RESIZE_ENABLED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(true);
-#[cfg(windows)]
 static GRABBING_CURSOR_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 #[cfg(windows)]
@@ -2057,24 +2064,41 @@ fn custom_cursor_for_dpi(
 }
 
 #[cfg(windows)]
-pub(super) fn set_frame_resize_enabled(enabled: bool) {
-    FRAME_RESIZE_ENABLED.store(enabled, std::sync::atomic::Ordering::Release);
+const FRAME_PRESENTATION: windows::core::PCWSTR = windows::core::w!("FolioFlowFramePresentation");
+
+#[cfg(windows)]
+pub(super) fn set_frame_resize_enabled(target: window::Id, enabled: bool) -> Task<Message> {
+    window::run(target, move |window| {
+        use windows::Win32::Foundation::{HANDLE, HWND};
+        use windows::Win32::UI::WindowsAndMessaging::{RemovePropW, SetPropW};
+
+        let hwnd = HWND(window_handle(window) as *mut std::ffi::c_void);
+        // SAFETY: Iced supplied this live window on its owning UI thread.
+        // The property is a boolean sentinel, never a dereferenced handle.
+        unsafe {
+            if enabled {
+                let _ = RemovePropW(hwnd, FRAME_PRESENTATION);
+            } else {
+                let _ = SetPropW(hwnd, FRAME_PRESENTATION, Some(HANDLE(hwnd.0)));
+            }
+        }
+    })
+    .discard()
 }
 
 #[cfg(windows)]
 fn install_frame_subclass(hwnd: windows::Win32::Foundation::HWND) {
     use std::sync::atomic::Ordering;
-
     use windows::Win32::UI::Shell::SetWindowSubclass;
 
     let handle = hwnd.0 as isize;
     if FRAME_SUBCLASS_HWND.load(Ordering::Acquire) == handle {
         return;
     }
-
     // SAFETY: the callback and subclass id are static, and the handle is live.
     if unsafe { SetWindowSubclass(hwnd, Some(frame_subclass), FRAME_SUBCLASS_ID, 0) }.as_bool() {
-        FRAME_SUBCLASS_HWND.store(handle, Ordering::Release);
+        let _ =
+            FRAME_SUBCLASS_HWND.compare_exchange(0, handle, Ordering::AcqRel, Ordering::Acquire);
     }
 }
 
@@ -2096,10 +2120,11 @@ unsafe extern "system" fn frame_subclass(
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Shell::DefSubclassProc;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongW, GetWindowRect, HTCLIENT, IsZoomed,
-        NCCALCSIZE_PARAMS, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetWindowPos, WM_COPYDATA,
-        WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_KILLFOCUS, WM_NCCALCSIZE,
-        WM_NCDESTROY, WM_NCHITTEST, WM_SETCURSOR, WM_SETTINGCHANGE, WindowFromPoint,
+        GWL_STYLE, GetClientRect, GetCursorPos, GetPropW, GetWindowLongW, GetWindowRect, HTCLIENT,
+        IsZoomed, NCCALCSIZE_PARAMS, RemovePropW, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor,
+        SetWindowPos, WM_COPYDATA, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND,
+        WM_KILLFOCUS, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SETCURSOR, WM_SETFOCUS,
+        WM_SETTINGCHANGE, WindowFromPoint,
     };
 
     if message == WM_SETTINGCHANGE || message == WM_DWMCOLORIZATIONCOLORCHANGED {
@@ -2169,7 +2194,7 @@ unsafe extern "system" fn frame_subclass(
             // whenever `wparam != 0` during `WM_NCCALCSIZE`.
             let proposed = unsafe { (*params_ptr).rgrc[0] };
             let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
-            let presenting = !FRAME_RESIZE_ENABLED.load(Ordering::Acquire);
+            let presenting = !unsafe { GetPropW(hwnd, FRAME_PRESENTATION) }.is_invalid();
             if presenting {
                 // SAFETY: `hwnd` is the live subclassed window and `params_ptr` stays valid
                 // for the duration of `WM_NCCALCSIZE`.
@@ -2243,7 +2268,7 @@ unsafe extern "system" fn frame_subclass(
                 let dpi = unsafe { GetDpiForWindow(hwnd) };
                 let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
                 let maximized = unsafe { IsZoomed(hwnd) }.as_bool();
-                let presenting = !FRAME_RESIZE_ENABLED.load(Ordering::Acquire);
+                let presenting = !unsafe { GetPropW(hwnd, FRAME_PRESENTATION) }.is_invalid();
                 frame_hit_test(rect, pt, scale, maximized, presenting) == HTCLIENT
             };
             if in_client {
@@ -2291,7 +2316,7 @@ unsafe extern "system" fn frame_subclass(
             let dpi = unsafe { GetDpiForWindow(hwnd) };
             let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
             let maximized = unsafe { IsZoomed(hwnd) }.as_bool();
-            let presenting = !FRAME_RESIZE_ENABLED.load(Ordering::Acquire);
+            let presenting = !unsafe { GetPropW(hwnd, FRAME_PRESENTATION) }.is_invalid();
             let hit = frame_hit_test(rect, point, scale, maximized, presenting);
 
             if hit != HTCLIENT {
@@ -2300,10 +2325,15 @@ unsafe extern "system" fn frame_subclass(
         }
     }
 
+    if message == WM_SETFOCUS {
+        FRAME_SUBCLASS_HWND.store(hwnd.0 as isize, Ordering::Release);
+    }
+
     if message == WM_NCDESTROY {
+        // SAFETY: this is the last callback for the live HWND.
+        let _ = unsafe { RemovePropW(hwnd, FRAME_PRESENTATION) };
         GRABBING_CURSOR_ACTIVE.store(false, Ordering::Release);
         TOOL_CURSOR_ACTIVE.store(CustomCursor::None as u8, Ordering::Release);
-        crate::instance::unregister_current_window();
         let _ = FRAME_SUBCLASS_HWND.compare_exchange(
             hwnd.0 as isize,
             0,

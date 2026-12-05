@@ -166,7 +166,10 @@ impl App {
         }
         match message {
             // Every update takes in what the engine has produced.
-            Message::Engine | Message::WindowInput { .. } => Task::none(),
+            Message::Engine
+            | Message::WindowInput { .. }
+            | Message::OpenHostedWindow(_)
+            | Message::CloseHostedWindow => Task::none(),
             Message::Animate(now) => self.handle_animate(now),
             Message::ToolbarHover { control, hovered } => {
                 self.handle_toolbar_hover(control, hovered);

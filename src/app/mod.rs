@@ -13,6 +13,7 @@ pub(crate) mod tabs;
 mod tests;
 mod types;
 mod update;
+mod window_host;
 
 use types::{
     AsyncJobs, InteractionState, LeaveAction, PendingEdit, PendingJob, PendingPrint, ToolbarHover,
@@ -152,10 +153,14 @@ struct DevProbe {
 impl App {
     #[cfg(test)]
     pub fn boot(options: Options) -> (Self, Task<Message>) {
-        Self::boot_window(options, window::Id::unique())
+        Self::boot_window(options, window::Id::unique(), true)
     }
 
-    fn boot_window(options: Options, target: window::Id) -> (Self, Task<Message>) {
+    fn boot_window(
+        options: Options,
+        target: window::Id,
+        process_entry: bool,
+    ) -> (Self, Task<Message>) {
         // Events are queued here and taken in a batch; the stream only
         // carries the news that there are some. A burst of tiles is then one
         // update of the interface rather than one each.
@@ -251,6 +256,7 @@ impl App {
             always_on_top: false,
             window_rt: WindowRuntime {
                 id: target,
+                process_entry,
                 state_revision: 0,
                 saved: saved_window,
                 pending_initial_maximize_until,
@@ -303,7 +309,7 @@ impl App {
             tab_drag: None,
         };
 
-        if !cfg!(test) {
+        if process_entry && !cfg!(test) {
             crate::instance::register_current_window();
         }
 
@@ -357,13 +363,13 @@ impl App {
 
         let events = Task::stream(woken.map(|()| Message::Engine));
         let (activate_tx, activate_rx) = mpsc::unbounded();
-        if !cfg!(test) {
+        if process_entry && !cfg!(test) {
             crate::instance::install_activation_sink(Box::new(move |command| {
                 let _ = activate_tx.unbounded_send(command);
             }));
         }
         let activations = Task::stream(activate_rx.map(Message::ExternalActivate));
-        let menu_events = if cfg!(target_os = "macos") && !cfg!(test) {
+        let menu_events = if process_entry && cfg!(target_os = "macos") && !cfg!(test) {
             let (menu_tx, menu_rx) = mpsc::unbounded();
             macos_menu::install_sink(Box::new(move |command| {
                 let _ = menu_tx.unbounded_send(command);
@@ -372,7 +378,7 @@ impl App {
         } else {
             Task::none()
         };
-        let open_file_events = if cfg!(target_os = "macos") && !cfg!(test) {
+        let open_file_events = if process_entry && cfg!(target_os = "macos") && !cfg!(test) {
             let (open_tx, open_rx) = mpsc::unbounded();
             macos_menu::install_open_file_handler(Box::new(move |path| {
                 let _ = open_tx.unbounded_send(path);
@@ -381,7 +387,7 @@ impl App {
         } else {
             Task::none()
         };
-        let trackpad_events = if cfg!(target_os = "macos") && !cfg!(test) {
+        let trackpad_events = if process_entry && cfg!(target_os = "macos") && !cfg!(test) {
             let (trackpad_tx, trackpad_rx) = mpsc::unbounded();
             native_window::install_trackpad_sink(Box::new(move |gesture| {
                 let _ = trackpad_tx.unbounded_send(gesture);
@@ -404,7 +410,7 @@ impl App {
                 app.open_in_background_tab(path);
             }
         }
-        if !cfg!(test) && !app.options.demo_tabs {
+        if process_entry && !cfg!(test) && !app.options.demo_tabs {
             for path in crate::instance::take_pending_open_requests() {
                 app.open_in_background_tab(path);
             }
@@ -814,9 +820,21 @@ impl App {
         let dark = self.palette.is_dark;
         if !self.window_rt.shown {
             self.window_rt.shown = true;
-            native_window::prepare_window_task(self.window_rt.id, border, canvas, dark)
+            native_window::prepare_window_task(
+                self.window_rt.id,
+                self.window_rt.process_entry,
+                border,
+                canvas,
+                dark,
+            )
         } else {
-            native_window::shape_window_task(self.window_rt.id, border, canvas, dark)
+            native_window::shape_window_task(
+                self.window_rt.id,
+                self.window_rt.process_entry,
+                border,
+                canvas,
+                dark,
+            )
         }
     }
 
@@ -1259,67 +1277,6 @@ fn window_icon() -> Option<window::Icon> {
     window::icon::from_rgba(icon.into_raw(), width, height).ok()
 }
 
-fn view_window(app: &App, _id: window::Id) -> Element<'_, Message> {
-    app.view()
-}
-
 pub fn run(options: Options) -> iced::Result {
-    let saved = crate::preferences::load_window_preferences();
-    let size = options
-        .window_size
-        .unwrap_or_else(|| Size::new(saved.width, saved.height));
-
-    let window_settings = window::Settings {
-        size,
-        min_size: Some(Size::new(560.0, 380.0)),
-        visible: !cfg!(windows),
-        decorations: cfg!(target_os = "macos"),
-        transparent: false,
-        exit_on_close_request: false,
-        icon: window_icon(),
-        #[cfg(windows)]
-        platform_specific: window::settings::PlatformSpecific {
-            undecorated_shadow: true,
-            corner_preference: window::settings::platform::CornerPreference::Round,
-            ..window::settings::PlatformSpecific::default()
-        },
-        #[cfg(target_os = "macos")]
-        platform_specific: window::settings::PlatformSpecific {
-            title_hidden: true,
-            titlebar_transparent: true,
-            fullsize_content_view: true,
-        },
-        ..window::Settings::default()
-    };
-
-    iced::daemon(
-        move || {
-            let (id, open) = window::open(window_settings.clone());
-            let (app, boot) = App::boot_window(options.clone(), id);
-            let mut boot = Some(boot);
-            (
-                app,
-                open.then(move |id| {
-                    let ready = window::size(id).map(move |size| Message::WindowInput {
-                        source: id,
-                        message: Box::new(Message::WindowSize(size)),
-                    });
-                    Task::batch([ready, boot.take().unwrap_or_else(Task::none)])
-                }),
-            )
-        },
-        App::update,
-        view_window,
-    )
-    .executor::<Executor>()
-    .title(|app: &App, _id| app.title())
-    .theme(|app: &App, _id| app.theme())
-    .subscription(App::subscription)
-    .settings(iced::Settings {
-        id: Some("Folio Flow".into()),
-        default_text_size: ui::theme::TEXT.into(),
-        default_font: ui::font(),
-        ..iced::Settings::default()
-    })
-    .run()
+    window_host::run(options)
 }

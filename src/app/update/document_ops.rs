@@ -426,6 +426,9 @@ impl App {
             return Task::batch([select, focus]);
         }
         if !open_in_tabs && (self.document().is_some() || self.tab.opening.is_some()) {
+            if cfg!(windows) && !cfg!(test) {
+                return Task::done(Message::OpenHostedWindow(path));
+            }
             if !cfg!(test)
                 && let Err(error) = tabs::spawn_detached_window(
                     &path,

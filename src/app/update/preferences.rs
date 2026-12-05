@@ -7,7 +7,9 @@ impl App {
         self.more_open = !self.more_open;
         self.recent_menu_open = false;
         if self.more_open {
-            self.can_merge_windows = !cfg!(test) && crate::instance::has_other_live_windows();
+            self.can_merge_windows = self.window_rt.process_entry
+                && !cfg!(test)
+                && crate::instance::has_other_live_windows();
         }
     }
 
@@ -49,6 +51,7 @@ impl App {
         self.sync();
         native_window::shape_window_task(
             self.window_rt.id,
+            self.window_rt.process_entry,
             native_window::window_border_color(self.palette),
             native_window::window_canvas_color(self.palette),
             self.palette.is_dark,
@@ -261,6 +264,7 @@ impl App {
         }
         let border = native_window::shape_window_task(
             self.window_rt.id,
+            self.window_rt.process_entry,
             native_window::window_border_color(self.palette),
             native_window::window_canvas_color(self.palette),
             self.palette.is_dark,
@@ -290,6 +294,7 @@ impl App {
                 self.palette = next;
                 return native_window::shape_window_task(
                     self.window_rt.id,
+                    self.window_rt.process_entry,
                     native_window::window_border_color(self.palette),
                     native_window::window_canvas_color(self.palette),
                     self.palette.is_dark,

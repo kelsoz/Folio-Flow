@@ -1168,6 +1168,9 @@ impl App {
     }
 
     pub(super) fn sync_instance_documents(&self) {
+        if !self.window_rt.process_entry {
+            return;
+        }
         let mut paths = Vec::new();
         if let Some(doc) = self.document() {
             paths.push(doc.path.as_path());

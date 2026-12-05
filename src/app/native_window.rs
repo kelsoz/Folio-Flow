@@ -161,8 +161,8 @@ fn place_tab_drag_ghost(window: &dyn window::Window, title: &str, dark: bool, sh
     use windows::Win32::Foundation::{HWND, POINT, RECT};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetWindowRect, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-        SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
+        GetCursorPos, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        SetWindowPos, ShowWindow,
     };
 
     let source = HWND(window_handle(window) as *mut _);
@@ -171,16 +171,30 @@ fn place_tab_drag_ghost(window: &dyn window::Window, title: &str, dark: bool, sh
         return;
     }
     let mut point = POINT::default();
-    let mut bounds = RECT::default();
-    // SAFETY: `source` is the live iced window, and both rectangles are stack values.
-    let outside = unsafe {
+    let mut client = RECT::default();
+    let mut origin = POINT::default();
+    // SAFETY: `source` is the live iced window. The card uses the client area,
+    // so it can sit half inside that window and half outside it.
+    let ready = unsafe {
         GetCursorPos(&mut point).is_ok()
-            && GetWindowRect(source, &mut bounds).is_ok()
-            && (point.x < bounds.left
-                || point.y < bounds.top
-                || point.x >= bounds.right
-                || point.y >= bounds.bottom)
+            && windows::Win32::UI::WindowsAndMessaging::GetClientRect(source, &mut client).is_ok()
+            && windows::Win32::Graphics::Gdi::ClientToScreen(source, &mut origin).as_bool()
     };
+    if !ready {
+        hide_tab_drag_ghost();
+        return;
+    }
+    let dpi = unsafe { GetDpiForWindow(source) }.max(96) as f32;
+    let scale = dpi / 96.0;
+    let width = (236.0 * scale).round() as i32;
+    let header = (28.0 * scale).round() as i32;
+    let height = header + (124.0 * scale).round() as i32;
+    let x = point.x - width / 2;
+    let y = point.y - header / 2;
+    let outside = x < origin.x
+        || y < origin.y
+        || x + width > origin.x + client.right
+        || y + height > origin.y + client.bottom;
     GHOST_OUTSIDE.store(outside, Ordering::Release);
     if !outside {
         let hwnd = ghost_hwnd();
@@ -200,13 +214,6 @@ fn place_tab_drag_ghost(window: &dyn window::Window, title: &str, dark: bool, sh
     if hwnd.0.is_null() {
         return;
     }
-    let dpi = unsafe { GetDpiForWindow(source) }.max(96) as f32;
-    let scale = dpi / 96.0;
-    let width = (236.0 * scale).round() as i32;
-    let header = (28.0 * scale).round() as i32;
-    let height = header + (124.0 * scale).round() as i32;
-    let x = point.x - width / 2;
-    let y = point.y - header / 2;
     // SAFETY: `hwnd` is the live popup. It stays topmost and does not activate.
     unsafe {
         let _ = SetWindowPos(
@@ -2732,6 +2739,20 @@ unsafe extern "system" fn frame_subclass(
 
     // SAFETY: this is the required fallback for a window subclass.
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+pub(super) fn raise_to_front(window: &dyn window::Window) {
+    #[cfg(windows)]
+    {
+        let hwnd = windows::Win32::Foundation::HWND(window_handle(window) as *mut _);
+        if !hwnd.0.is_null() {
+            restore_and_focus_window(hwnd);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+    }
 }
 
 #[cfg(windows)]

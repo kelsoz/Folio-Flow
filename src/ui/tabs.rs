@@ -781,6 +781,17 @@ pub fn windows_inline_strip<'a>(
     .into()
 }
 
+fn ghost_crosses_window(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    window_width: f32,
+    window_height: f32,
+) -> bool {
+    x < -0.5 || y < -0.5 || x + width > window_width + 0.5 || y + height > window_height + 0.5
+}
+
 fn detach_ghost_layer<'a>(
     app: &'a App,
     entries: &[TabEntry],
@@ -791,10 +802,6 @@ fn detach_ghost_layer<'a>(
         return None;
     }
     let cursor = drag.current?;
-    // The schematic has left this window and is drawn in a click-through popup.
-    if crate::app::native_window::tab_drag_ghost_outside() {
-        return None;
-    }
     let entry = entries.get(app.live_tab_index(drag.id)?)?;
     let palette = app.palette;
 
@@ -807,9 +814,31 @@ fn detach_ghost_layer<'a>(
     let capsule_radius = theme::tab_bar_radius(palette.chrome);
     let outer_radius = capsule_radius + (12.0 - capsule_radius) * t;
 
-    let ghost_x =
-        (cursor.x - ghost_width / 2.0).clamp(8.0, (window_width - ghost_width - 8.0).max(8.0));
-    let ghost_y = (cursor.y - header_height / 2.0).max(8.0);
+    let raw_x = cursor.x - ghost_width / 2.0;
+    let raw_y = cursor.y - header_height / 2.0;
+    // Once any part of the card would leave the client area, the click-through
+    // popup draws it so the same card can sit across the window edge.
+    let leaves = ghost_crosses_window(
+        raw_x,
+        raw_y,
+        ghost_width,
+        ghost_height,
+        window_width,
+        app.window_size.height,
+    );
+    if crate::app::native_window::tab_drag_ghost_outside()
+        || (cfg!(windows) && !cfg!(test) && leaves)
+    {
+        return None;
+    }
+    let (ghost_x, ghost_y) = if cfg!(windows) && !cfg!(test) {
+        (raw_x, raw_y)
+    } else {
+        (
+            raw_x.clamp(8.0, (window_width - ghost_width - 8.0).max(8.0)),
+            raw_y.max(8.0),
+        )
+    };
     let ghost_full = entry.full_label();
     let ghost_overflows =
         tab_title_overflows(&ghost_full, (ghost_width - 28.0).max(40.0), TAB_FONT_SIZE);
@@ -1155,5 +1184,24 @@ mod tests {
         let (left_closed, right_closed) = bar_insets(&app, 1280.0);
         assert_eq!(left_closed, theme::edge(1280.0));
         assert_eq!(right_closed, theme::edge(1280.0));
+    }
+
+    #[test]
+    fn drag_card_crosses_when_any_edge_leaves_the_window() {
+        assert!(!super::ghost_crosses_window(
+            20.0, 20.0, 100.0, 80.0, 400.0, 300.0
+        ));
+        assert!(super::ghost_crosses_window(
+            -10.0, 20.0, 100.0, 80.0, 400.0, 300.0
+        ));
+        assert!(super::ghost_crosses_window(
+            320.0, 20.0, 100.0, 80.0, 400.0, 300.0
+        ));
+        assert!(super::ghost_crosses_window(
+            20.0, -8.0, 100.0, 80.0, 400.0, 300.0
+        ));
+        assert!(super::ghost_crosses_window(
+            20.0, 250.0, 100.0, 80.0, 400.0, 300.0
+        ));
     }
 }

@@ -23,6 +23,8 @@ enum HostMessage {
         window: window::Id,
         over: bool,
     },
+    /// A native window call finished and has nothing else to route.
+    Idle,
 }
 
 struct SessionLocation {
@@ -256,6 +258,7 @@ impl WindowHost {
             } => self.collect_detach_hit(origin, tab, window, over),
             HostMessage::Window(id, Message::CloseHostedWindow) => self.close(id),
             HostMessage::SessionsReady => self.deliver_engine_wake(),
+            HostMessage::Idle => Task::none(),
             HostMessage::Window(id, message) => {
                 let ready = matches!(message, Message::WindowSize(_));
                 let task = self.windows.get_mut(&id).map_or_else(Task::none, |app| {
@@ -433,8 +436,18 @@ impl WindowHost {
         let task = self.transfer_tab(tab, to);
         if self.locate(tab) != Some(to) {
             self.restore_move(origin, tab, true);
+            return task;
         }
-        task
+        Task::batch([task, self.raise_window(to)])
+    }
+
+    /// The window that received a drop becomes the foreground window. A newly
+    /// created window already comes forward; an existing one does not.
+    fn raise_window(&self, id: window::Id) -> Task<HostMessage> {
+        if cfg!(test) || !self.windows.contains_key(&id) {
+            return Task::none();
+        }
+        window::run(id, super::native_window::raise_to_front).map(|()| HostMessage::Idle)
     }
 
     fn restore_move(&mut self, origin: window::Id, tab: tabs::TabId, notify: bool) {

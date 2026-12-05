@@ -1145,23 +1145,6 @@ pub fn toggle(
     }
 }
 
-/// Hidden-rail scrollable style shared by horizontal tab strips and compact
-/// floating toolbar capsules so scroll tracks stay visually invisible.
-pub fn hidden_scroller(palette: Palette, status: scrollable::Status) -> scrollable::Style {
-    let base = scroller(palette, status);
-    let mut rail = base.horizontal_rail;
-    rail.background = None;
-    rail.scroller.background = Color::TRANSPARENT.into();
-
-    scrollable::Style {
-        container: container::Style::default(),
-        vertical_rail: rail,
-        horizontal_rail: rail,
-        gap: None,
-        auto_scroll: base.auto_scroll,
-    }
-}
-
 pub fn scroller(palette: Palette, status: scrollable::Status) -> scrollable::Style {
     let engaged = matches!(
         status,

@@ -105,6 +105,7 @@ pub struct App {
     pub(crate) tab_slots: Vec<tabs::TabSlot>,
     /// Index of the currently active tab in [`Self::tab_slots`].
     pub(crate) active_tab: usize,
+    pub(crate) tab_scroll_x: f32,
     /// Monotonic counter used to keep the most recently used dormant tabs warm
     /// while trimming decoded tile caches on older dormant tabs.
     pub(crate) tab_activation_seq: u64,
@@ -291,6 +292,7 @@ impl App {
             probe: DevProbe::default(),
             tab_slots: demo_tabs,
             active_tab: 0,
+            tab_scroll_x: 0.0,
             tab_activation_seq: 0,
             hovered_tab: None,
             tab_drag: None,

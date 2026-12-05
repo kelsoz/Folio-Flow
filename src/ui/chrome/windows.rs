@@ -14,7 +14,6 @@ use super::{
 
 const MIN_GAP: f32 = 8.0;
 const MIN_LEFT_SINGLE: f32 = 140.0;
-const MIN_LEFT_MULTI: f32 = 160.0;
 const TAB_IDEAL_WIDTH: f32 = 140.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,7 +42,7 @@ fn center_capsule_width(app: &App, level: CenterLevel) -> f32 {
 pub(super) fn plan(app: &App, width: f32) -> WindowsChromePlan {
     let layout = app.top_chrome_layout_at(width);
     let avail = (width - layout.top_edge * 2.0).max(260.0);
-    let tab_count = app.tab_entries().len();
+    let tab_count = app.tab_slots.len();
 
     if tab_count <= 1 {
         return plan_single_doc(app, avail);
@@ -115,82 +114,31 @@ fn plan_single_doc(app: &App, avail: f32) -> WindowsChromePlan {
 }
 
 fn plan_multi_tab(app: &App, avail: f32, tab_count: usize) -> WindowsChromePlan {
-    let max_left = (avail * 0.52).max(ACTION_WIDTH);
-    let desired_with_undo =
-        (WIN_LEFT_LEADING + WIN_LEFT_UNDO_REDO + tab_count as f32 * TAB_IDEAL_WIDTH).min(max_left);
-    let desired_no_undo = (WIN_LEFT_LEADING + tab_count as f32 * TAB_IDEAL_WIDTH).min(max_left);
-
-    let full_center = center_capsule_width(app, CenterLevel::Full);
-    let full_right = action_capsule_width(5);
-
-    // Stage 1: Compress only the drag_space gaps (keep all icons & Undo/Redo).
-    let budget_full = avail - full_center - full_right - MIN_GAP * 2.0;
-    if budget_full >= desired_with_undo {
-        return WindowsChromePlan {
-            left_width: desired_with_undo.max(ACTION_WIDTH),
-            show_undo_redo: true,
-            center_level: CenterLevel::Full,
-            right_actions: 5,
-            symmetric: false,
+    // Choose toolbar density from the window width alone. More documents use
+    // spare drag space, then narrower slots, then the overflow viewport.
+    let available = avail - 2.0 * 24.0; // keep two usable window drag handles
+    let min_left = WIN_LEFT_LEADING + 2.0 * crate::ui::tabs::WIN_TAB_MIN_WIDTH;
+    let budget = |level, actions| {
+        available - center_capsule_width(app, level) - action_capsule_width(actions)
+    };
+    let full = CenterLevel::Full;
+    let show_undo_redo = budget(full, 5) >= min_left + WIN_LEFT_UNDO_REDO;
+    let (center_level, right_actions) = (0..=5)
+        .rev()
+        .map(|actions| (full, actions))
+        .chain(CENTER_LEVELS.into_iter().skip(1).map(|level| (level, 0)))
+        .find(|&(level, actions)| budget(level, actions) >= min_left)
+        .unwrap_or((CenterLevel::AnchorsOnly, 0));
+    let controls = WIN_LEFT_LEADING
+        + if show_undo_redo {
+            WIN_LEFT_UNDO_REDO
+        } else {
+            0.0
         };
-    }
-
-    // Stage 2: Drop Undo/Redo first to give tabs an extra 67 px without touching center/right.
-    if budget_full >= desired_no_undo {
-        return WindowsChromePlan {
-            left_width: desired_no_undo.max(ACTION_WIDTH),
-            show_undo_redo: false,
-            center_level: CenterLevel::Full,
-            right_actions: 5,
-            symmetric: false,
-        };
-    }
-
-    // Stage 3: Collapse right action tools FIRST (keeping Min / Max / Close always)
-    //          so the center reading/editing toolbar stays full as long as possible.
-    let mut right_actions = 5usize;
-    for kept in (0..=5).rev() {
-        right_actions = kept;
-        let rw = action_capsule_width(kept);
-        let budget = avail - full_center - rw - MIN_GAP * 2.0;
-        if budget >= desired_no_undo {
-            return WindowsChromePlan {
-                left_width: desired_no_undo.min(budget),
-                show_undo_redo: false,
-                center_level: CenterLevel::Full,
-                right_actions,
-                symmetric: false,
-            };
-        }
-    }
-
-    // Stage 4: Only after right actions are collapsed, progressively collapse center tools
-    //          (keeping Sidebar + Annotate always).
-    let rw = action_capsule_width(right_actions);
-    let mut center_level = CenterLevel::Full;
-    for level in CENTER_LEVELS {
-        center_level = level;
-        let cw = center_capsule_width(app, level);
-        let budget = avail - cw - rw - MIN_GAP * 2.0;
-        if budget >= desired_no_undo {
-            return WindowsChromePlan {
-                left_width: desired_no_undo.min(budget),
-                show_undo_redo: false,
-                center_level,
-                right_actions,
-                symmetric: false,
-            };
-        }
-    }
-
-    // Stage 5: All secondary icons collapsed; tabs smoothly shrink/scroll inside left_width.
-    let cw = center_capsule_width(app, center_level);
-    let left_width = (avail - cw - rw - MIN_GAP * 2.0)
-        .min(max_left)
-        .max(MIN_LEFT_MULTI.min((avail - cw - rw - MIN_GAP * 2.0).max(96.0)));
     WindowsChromePlan {
-        left_width,
-        show_undo_redo: false,
+        left_width: (controls + tab_count as f32 * TAB_IDEAL_WIDTH)
+            .min(budget(center_level, right_actions).max(controls + 48.0)),
+        show_undo_redo,
         center_level,
         right_actions,
         symmetric: false,
@@ -224,7 +172,7 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
     let palette = app.palette;
     let p = plan(app, width);
 
-    let left_capsule = if app.tab_entries().len() > 1 {
+    let left_capsule = if app.tab_slots.len() > 1 {
         super::block_window_drag(
             crate::ui::surface::glass(
                 crate::ui::surface::SurfaceKind::Capsule,
@@ -332,16 +280,18 @@ mod tests {
         assert_eq!(wide_multi.center_level, CenterLevel::Full);
         assert_eq!(wide_multi.right_actions, 5);
 
-        // 3. Medium-tight window with 4 tabs: collapses right action tools FIRST while
-        //    keeping the center reading/editing toolbar completely Full.
-        app.tab_slots.push(TabSlot::demo("doc-4.pdf", false));
-        let medium = plan(&app, 1320.0);
-        assert!(!medium.show_undo_redo);
-        assert!(medium.right_actions < 5);
-        assert_eq!(medium.center_level, CenterLevel::Full);
-
-        // 4. Narrow window with 4 tabs: right actions hit 0 (keeping Min/Max/Close)
-        //    and center collapses progressively (always keeping Sidebar+Annotate).
+        // More tabs consume the available width without folding more tools.
+        app.tab_slots = (0..20)
+            .map(|i| TabSlot::demo(format!("doc-{i}.pdf"), false))
+            .collect();
+        let many = plan(&app, 1360.0);
+        assert_eq!(many.right_actions, wide_multi.right_actions);
+        assert_eq!(many.center_level, wide_multi.center_level);
+        assert_eq!(many.show_undo_redo, wide_multi.show_undo_redo);
+        let wide = plan(&app, 2560.0);
+        assert!(wide.left_width > 2560.0 * 0.52);
+        assert_eq!(wide.center_level, CenterLevel::Full);
+        assert_eq!(wide.right_actions, 5);
         let narrow = plan(&app, 780.0);
         assert!(!narrow.show_undo_redo);
         assert_eq!(narrow.right_actions, 0);
@@ -349,5 +299,83 @@ mod tests {
         assert!(narrow.left_width >= 96.0);
         let rect = tab_bar_rect(&app, 780.0);
         assert!(rect.width >= 48.0);
+    }
+
+    #[test]
+    fn overflow_input_reaches_and_reorders_the_last_visible_tabs() {
+        use iced::{Event, Point, Size, mouse};
+        let (mut app, _) = App::boot(Options {
+            chrome: Some(ChromeStyle::Windows),
+            ..Options::default()
+        });
+        app.window_size = Size::new(1920.0, 1080.0);
+        app.tab_slots = (1..=20)
+            .map(|i| TabSlot::demo(format!("doc-{i}.pdf"), false))
+            .collect();
+        let rect = tab_bar_rect(&app, app.window_size.width);
+        let at = |x| Point::new(x, rect.center_y());
+        let middle = rect.center();
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            app.window_size,
+            view(&app, app.window_size.width),
+        );
+        ui.point_at(at(rect.x + rect.width - 10.0));
+        ui.simulate(iced_test::simulator::click());
+        ui.point_at(middle);
+        ui.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+        })]);
+        let scrolls: Vec<_> = ui
+            .into_messages()
+            .filter_map(|m| match m {
+                Message::ScrollTabStrip(dx) => Some(dx),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(scrolls, [88.0, 88.0]);
+        for dx in scrolls {
+            let _ = app.update(Message::ScrollTabStrip(dx));
+        }
+        assert_eq!(app.tab_scroll_x, 176.0);
+        assert_eq!(app.active_tab, 0);
+
+        let _ = app.update(Message::SelectNumberedTab(9));
+        assert_eq!(app.active_tab, 19);
+        let slots = crate::ui::tabs::drag_slots(&app);
+        let (_, x, width) = slots[19];
+        assert!(x >= rect.x && x + width <= rect.x + rect.width);
+        let last = at(x + width / 2.0);
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            app.window_size,
+            view(&app, app.window_size.width),
+        );
+        ui.point_at(last);
+        ui.simulate(iced_test::simulator::click());
+        assert!(
+            ui.into_messages()
+                .any(|m| matches!(m, Message::TabPress(19)))
+        );
+
+        let _ = app.update(Message::TabPress(19));
+        let _ = app.update(Message::TabDragMove(last));
+        let _ = app.update(Message::TabDragMove(at(slots[17].1 + width / 2.0)));
+        let _ = app.update(Message::TabDragRelease);
+        assert_eq!(app.active_tab, 17);
+        assert_eq!(app.tab_slots[17].title, "doc-20.pdf");
+        let _ = app.update(Message::ScrollTabStrip(-10000.0));
+        assert_eq!(app.tab_scroll_x, 0.0);
+        let _ = app.update(Message::SelectTab(17));
+        assert!(app.tab_scroll_x > 0.0);
+        let _ = app.update(Message::CloseTab(17));
+        let (_, selected_x, selected_width) = crate::ui::tabs::drag_slots(&app)[app.active_tab];
+        assert!(selected_x >= rect.x && selected_x + selected_width <= rect.x + rect.width);
+        let _ = app.update(Message::WindowSize(Size::new(3840.0, 2160.0)));
+        assert_eq!(app.tab_scroll_x, 0.0);
+        assert_eq!(
+            crate::ui::tabs::WindowsTabTrack::for_window(&app).max_offset(),
+            0.0
+        );
     }
 }

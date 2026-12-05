@@ -24,6 +24,7 @@
 - Ctrl+O：打开文档；Ctrl+B：侧栏；Ctrl+E：导出。
 - 复制当前文件的完整路径，Windows 按 `Ctrl+Shift+C`，macOS 按 `Command+Option+C`。
 - 多个标签打开时，`Ctrl+PageUp` / `Ctrl+PageDown` 循环切换到上一个 / 下一个标签。Windows 按 Ctrl、macOS 按 Command 加数字，1–8 选对应位置，9 选最后一个。
+- Windows 标签栏会随窗口宽度扩展。标签放不下时，点击两端箭头或在标签上滚动滚轮可横向浏览。打开或切换文档时，当前标签会自动进入视野。
 
 文件名前的圆点表示尚未保存。关闭或切换文档时，可选择保存、不保存或取消；保存失败会保留当前编辑结果。
 

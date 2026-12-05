@@ -376,6 +376,7 @@ pub enum Message {
     SelectTab(usize),
     CloseTab(usize),
     StepTab(i8),
+    ScrollTabStrip(f32),
     SelectNumberedTab(u8),
     CopyDocumentPath,
     TabHover {

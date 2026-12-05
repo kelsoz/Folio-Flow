@@ -10,6 +10,23 @@ use super::*;
 
 impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let tab_layout = |app: &Self| {
+            (
+                app.active_tab,
+                app.tab_slots.len(),
+                app.window_size.width,
+                app.chrome_style,
+            )
+        };
+        let before = tab_layout(self);
+        let task = self.update_inner(message);
+        if before != tab_layout(self) && !self.tab_drag.is_some_and(|drag| drag.moved) {
+            self.reveal_active_tab();
+        }
+        task
+    }
+
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
         if matches!(message, Message::Animate(_)) {
             if self.has_pending_engine_events() {
                 let produced = self.drain();
@@ -602,6 +619,11 @@ impl App {
             }
             Message::SelectTab(index) => self.select_tab(index),
             Message::CloseTab(index) => self.request_close_tab(index),
+            Message::ScrollTabStrip(delta) => {
+                let track = ui::tabs::WindowsTabTrack::for_window(self);
+                self.tab_scroll_x = (track.offset + delta).clamp(0.0, track.max_offset());
+                Task::none()
+            }
             Message::StepTab(delta) => self.step_tab(delta),
             Message::SelectNumberedTab(number) => self.select_numbered_tab(number),
             Message::CopyDocumentPath => self.copy_document_path(),

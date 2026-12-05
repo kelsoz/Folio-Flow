@@ -45,7 +45,7 @@ pub(super) fn file_capsule_for(
     };
     let zone_width = (capsule_width - WIN_LEFT_LEADING - trailing).max(48.0);
 
-    let middle: Element<'_, Message> = if app.tab_entries().len() > 1 {
+    let middle: Element<'_, Message> = if app.tab_slots.len() > 1 {
         block_window_drag(crate::ui::tabs::windows_inline_strip(
             app,
             zone_width,

@@ -535,10 +535,11 @@ impl App {
     }
 
     pub(super) fn select_tab(&mut self, index: usize) -> Task<Message> {
-        if index == self.active_tab
-            || index >= self.tab_slots.len()
-            || self.tab_slots[index].closing
-        {
+        if index == self.active_tab {
+            self.reveal_active_tab();
+            return Task::none();
+        }
+        if index >= self.tab_slots.len() || self.tab_slots[index].closing {
             return Task::none();
         }
         if self.tab_transition_blocked() {
@@ -794,6 +795,33 @@ impl App {
             })
     }
 
+    pub(super) fn reveal_active_tab(&mut self) {
+        if self.chrome_style != theme::ChromeStyle::Windows || self.tab_slots.len() < 2 {
+            self.tab_scroll_x = 0.0;
+            return;
+        }
+        let track = ui::tabs::WindowsTabTrack::for_window(self);
+        // Target the settled geometry so a newly opening tab stays in view
+        // throughout its width animation. The viewport clamps every frame.
+        let live_count = self.live_tab_count();
+        if live_count < 2 || track.viewport >= live_count as f32 * ui::tabs::WIN_TAB_MIN_WIDTH {
+            self.tab_scroll_x = 0.0;
+            return;
+        }
+        let pos = self
+            .tab_slots
+            .iter()
+            .take(self.active_tab)
+            .filter(|slot| !slot.closing)
+            .count();
+        let start = pos as f32 * ui::tabs::WIN_TAB_MIN_WIDTH;
+        let end = start + ui::tabs::WIN_TAB_MIN_WIDTH;
+        self.tab_scroll_x = self
+            .tab_scroll_x
+            .clamp((end - track.viewport).clamp(0.0, start), start)
+            .min((live_count as f32 * ui::tabs::WIN_TAB_MIN_WIDTH - track.viewport).max(0.0));
+    }
+
     pub(super) fn tab_press(&mut self, index: usize) -> Task<Message> {
         if index >= self.tab_slots.len() || self.tab_slots[index].closing {
             return Task::none();
@@ -835,21 +863,12 @@ impl App {
         }
         let start = *drag.start.get_or_insert(position);
         drag.current = Some(position);
-        if drag.grab_offset_x.is_none() {
-            let live_indices: Vec<usize> = self
-                .tab_slots
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, slot)| (!slot.closing).then_some(idx))
-                .collect();
-            if let Some(cur_pos) = live_indices.iter().position(|&idx| idx == drag.index)
-                && !live_indices.is_empty()
-            {
-                let (inner_x, _, slot_w) =
-                    ui::tabs::track_metrics(self, self.window_size.width, live_indices.len());
-                let slot_left = inner_x + slot_w * cur_pos as f32;
-                drag.grab_offset_x = Some((position.x - slot_left).clamp(0.0, slot_w));
-            }
+        if drag.grab_offset_x.is_none()
+            && let Some((_, x, width)) = ui::tabs::drag_slots(self)
+                .into_iter()
+                .find(|&(i, _, _)| i == drag.index)
+        {
+            drag.grab_offset_x = Some((position.x - x).clamp(0.0, width));
         }
         if !drag.moved && start.distance(position) >= TAB_DRAG_START_THRESHOLD {
             drag.moved = true;
@@ -876,55 +895,43 @@ impl App {
             }
 
             if !drag.detached {
-                let live_indices: Vec<usize> = self
-                    .tab_slots
+                let slots = ui::tabs::drag_slots(self);
+                if let Some(&(target_slot_idx, _, slot_w)) = slots
                     .iter()
-                    .enumerate()
-                    .filter_map(|(idx, slot)| (!slot.closing).then_some(idx))
-                    .collect();
-                if live_indices.len() >= 2
-                    && let Some(cur_pos) = live_indices.iter().position(|&idx| idx == drag.index)
+                    .find(|&&(_, x, width)| position.x < x + width)
+                    .or_else(|| slots.last())
+                    && target_slot_idx != drag.index
                 {
-                    let (inner_x, track_w, slot_w) =
-                        ui::tabs::track_metrics(self, self.window_size.width, live_indices.len());
-                    let rel_x = (position.x - inner_x).clamp(0.0, (track_w - 1.0).max(0.0));
-                    let target_pos =
-                        ((rel_x / slot_w).floor() as usize).min(live_indices.len() - 1);
-                    if target_pos != cur_pos {
-                        let target_slot_idx = live_indices[target_pos];
-                        let moved_slot = self.tab_slots.remove(drag.index);
-                        self.tab_slots.insert(target_slot_idx, moved_slot);
+                    let moved_slot = self.tab_slots.remove(drag.index);
+                    self.tab_slots.insert(target_slot_idx, moved_slot);
 
-                        // FLIP slide animation: offset each displaced tab by its
-                        // previous position delta and smoothly tween back to 0.0.
-                        if drag.index < target_slot_idx {
-                            for slot in &mut self.tab_slots[drag.index..target_slot_idx] {
-                                if !slot.closing {
-                                    slot.slide_x.value += slot_w;
-                                    slot.slide_x.retarget(0.0, motion::duration::TAB_REORDER);
-                                }
-                            }
-                        } else {
-                            for slot in &mut self.tab_slots[(target_slot_idx + 1)..=drag.index] {
-                                if !slot.closing {
-                                    slot.slide_x.value -= slot_w;
-                                    slot.slide_x.retarget(0.0, motion::duration::TAB_REORDER);
-                                }
+                    // FLIP slide animation: offset each displaced tab by its
+                    // previous position delta and smoothly tween back to 0.0.
+                    if drag.index < target_slot_idx {
+                        for slot in &mut self.tab_slots[drag.index..target_slot_idx] {
+                            if !slot.closing {
+                                slot.slide_x.value += slot_w;
+                                slot.slide_x.retarget(0.0, motion::duration::TAB_REORDER);
                             }
                         }
-
-                        if self.active_tab == drag.index {
-                            self.active_tab = target_slot_idx;
-                        } else if drag.index < self.active_tab && self.active_tab <= target_slot_idx
-                        {
-                            self.active_tab -= 1;
-                        } else if target_slot_idx <= self.active_tab && self.active_tab < drag.index
-                        {
-                            self.active_tab += 1;
+                    } else {
+                        for slot in &mut self.tab_slots[(target_slot_idx + 1)..=drag.index] {
+                            if !slot.closing {
+                                slot.slide_x.value -= slot_w;
+                                slot.slide_x.retarget(0.0, motion::duration::TAB_REORDER);
+                            }
                         }
-                        drag.index = target_slot_idx;
-                        self.sync_instance_documents();
                     }
+
+                    if self.active_tab == drag.index {
+                        self.active_tab = target_slot_idx;
+                    } else if drag.index < self.active_tab && self.active_tab <= target_slot_idx {
+                        self.active_tab -= 1;
+                    } else if target_slot_idx <= self.active_tab && self.active_tab < drag.index {
+                        self.active_tab += 1;
+                    }
+                    drag.index = target_slot_idx;
+                    self.sync_instance_documents();
                 }
             }
         }
@@ -943,21 +950,14 @@ impl App {
             && let Some(cursor) = drag.current
             && let Some(grab_x) = drag.grab_offset_x
         {
-            let live_indices: Vec<usize> = self
-                .tab_slots
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, slot)| (!slot.closing).then_some(idx))
-                .collect();
-            if live_indices.len() >= 2
-                && let Some(cur_pos) = live_indices.iter().position(|&idx| idx == drag.index)
-            {
-                let (inner_x, track_w, slot_w) =
-                    ui::tabs::track_metrics(self, self.window_size.width, live_indices.len());
-                let base_left = slot_w * cur_pos as f32;
-                let clamped_left =
-                    (cursor.x - inner_x - grab_x).clamp(0.0, (track_w - slot_w).max(0.0));
-                let dx = clamped_left - base_left;
+            let slots = ui::tabs::drag_slots(self);
+            if let (Some(&(_, first, _)), Some(&(_, last, last_width)), Some(&(_, x, width))) = (
+                slots.first(),
+                slots.last(),
+                slots.iter().find(|&&(i, _, _)| i == drag.index),
+            ) {
+                let left = (cursor.x - grab_x).clamp(first, (last + last_width - width).max(first));
+                let dx = left - x;
                 if dx.abs() > 0.5
                     && let Some(slot) = self.tab_slots.get_mut(drag.index)
                 {
@@ -971,6 +971,7 @@ impl App {
         {
             slot.width.retarget(1.0, motion::duration::TAB_DETACH);
         }
+        self.reveal_active_tab();
         restore_movable
     }
 

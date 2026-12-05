@@ -3746,6 +3746,34 @@ fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edi
 }
 
 #[test]
+fn windows_opening_the_eleventh_document_reveals_its_tab() {
+    let sample = fixture_path();
+    let next = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/geometry.pdf");
+    let (mut app, _) = App::boot(Options {
+        file: Some(sample),
+        chrome: Some(theme::ChromeStyle::Windows),
+        window_size: Some(Size::new(1360.0, 870.0)),
+        ..Options::default()
+    });
+    settle(&mut app, |a| a.document().is_some());
+    for i in 2..=10 {
+        app.tab_slots
+            .push(tabs::TabSlot::demo(format!("doc-{i}.pdf"), false));
+    }
+    let _ = app.update(Message::Open(Some(next.clone())));
+    settle(&mut app, |a| {
+        a.document().is_some_and(|doc| doc.path == next)
+    });
+    assert_eq!(app.active_tab, 10);
+    let (idx, x, width) = ui::tabs::drag_slots(&app)[10];
+    let track = ui::tabs::WindowsTabTrack::for_window(&app);
+    let viewport_x = track.origin + track.offset;
+    assert_eq!(idx, 10);
+    assert!(track.offset > 0.0 && width >= 88.0);
+    assert!(x >= viewport_x && x + width <= viewport_x + track.viewport + 0.01);
+}
+
+#[test]
 fn wheel_preference_follows_page_edits_and_numbered_tab_switches() {
     let image = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/icon/folio.png");
     let (mut app, _) = App::boot(Options {

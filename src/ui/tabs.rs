@@ -20,7 +20,7 @@ use crate::app::{App, Message};
 use crate::ui::icon::Icon;
 use crate::ui::theme::{self, ChromeStyle};
 
-const TAB_FONT_SIZE: f32 = theme::TEXT_SMALL;
+const TAB_FONT_SIZE: f32 = theme::TEXT_CHROME;
 const TAB_HORIZONTAL_PAD: f32 = 24.0;
 const CLOSE_BUTTON_SIZE: f32 = 18.0;
 const CLOSE_BUTTON_INSET_LEFT: f32 = 5.0;
@@ -845,7 +845,7 @@ fn detach_ghost_layer<'a>(
     let ghost_text = container(
         text(ghost_full)
             .size(TAB_FONT_SIZE)
-            .font(crate::ui::strong())
+            .font(crate::ui::font())
             .color(palette.text)
             .wrapping(text::Wrapping::None),
     )

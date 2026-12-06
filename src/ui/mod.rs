@@ -99,7 +99,7 @@ pub fn warm_fonts() {
         let _ = Paragraph::with_text(text::Text {
             content: "Folio Flow 苹方中文字体 0123456789",
             bounds: Size::INFINITE,
-            size: theme::TEXT.into(),
+            size: theme::TEXT_UI.into(),
             line_height: text::LineHeight::default(),
             font,
             align_x: text::Alignment::Default,
@@ -808,7 +808,7 @@ pub(crate) fn hint<'a>(
     palette: Palette,
     label: impl iced::widget::text::IntoFragment<'a>,
 ) -> Element<'a, Message> {
-    container(text(label).size(theme::TEXT_SMALL))
+    container(text(label).size(theme::TEXT_HOVER))
         .padding([5, 9])
         .style(move |_| theme::popover(palette))
         .into()
@@ -1072,7 +1072,7 @@ fn recent_menu_trigger<'a>(
     };
     let btn = button(
         row![
-            text(label).size(theme::TEXT_SMALL).color(text_color),
+            text(label).size(theme::TEXT_CHROME).color(text_color),
             space().width(Fill),
             Icon::ChevronRight.view(13.0, chevron_color),
         ]
@@ -1105,7 +1105,7 @@ fn recent_submenu(app: &App, width: f32) -> Element<'_, Message> {
         items = items.push(
             container(
                 text(lang.pick("暂无最近打开的文档", "No recent documents"))
-                    .size(theme::TEXT_SMALL)
+                    .size(theme::TEXT_CHROME)
                     .color(palette.muted),
             )
             .padding([7, 9])
@@ -1130,7 +1130,7 @@ fn recent_submenu(app: &App, width: f32) -> Element<'_, Message> {
             line = line.push(
                 container(
                     text(label)
-                        .size(theme::TEXT_SMALL)
+                        .size(theme::TEXT_CHROME)
                         .color(color)
                         .wrapping(text::Wrapping::None),
                 )
@@ -1186,9 +1186,9 @@ fn menu_item<'a>(
     };
     button(
         row![
-            text(label).size(theme::TEXT_SMALL).color(color),
+            text(label).size(theme::TEXT_CHROME).color(color),
             space().width(Fill),
-            text(shortcut).size(11).color(palette.muted),
+            text(shortcut).size(theme::TEXT_CAPTION).color(palette.muted),
         ]
         .align_y(Center),
     )
@@ -1222,7 +1222,7 @@ fn find_bar(app: &App) -> Element<'_, Message> {
         .id(Find::FIELD)
         .on_input(Message::FindInput)
         .on_submit(Message::FindSubmit)
-        .size(theme::TEXT)
+        .size(theme::TEXT_UI)
         .padding([4, 6])
         .width(210)
         .style(move |_, status| theme::input(palette, status));
@@ -1236,7 +1236,7 @@ fn find_bar(app: &App) -> Element<'_, Message> {
             field,
             container(
                 text(status)
-                    .size(theme::TEXT_SMALL)
+                    .size(theme::TEXT_CHROME)
                     .color(color)
                     .wrapping(text::Wrapping::None),
             )
@@ -1281,7 +1281,7 @@ fn welcome(app: &App) -> Element<'_, Message> {
     let open = tactile::press_bounce(
         button(
             text(lang.pick("打开 PDF 或图片", "Open PDF or image"))
-                .size(theme::TEXT)
+                .size(theme::TEXT_UI)
                 .font(strong()),
         )
         .padding([8, 16])
@@ -1294,14 +1294,14 @@ fn welcome(app: &App) -> Element<'_, Message> {
             Icon::Document.view(40.0, palette.faint),
             space().height(6),
             text(lang.pick("尚未打开文档", "No document open"))
-                .size(17)
+                .size(theme::TEXT_TITLE)
                 .font(strong())
                 .color(palette.text),
             text(lang.pick(
                 "将 PDF 或图片拖到此处，或按 Ctrl+O 打开",
                 "Drop a PDF or image here, or press Ctrl+O to open",
             ))
-            .size(theme::TEXT)
+            .size(theme::TEXT_UI)
             .color(palette.muted),
             space().height(10),
             open,
@@ -1319,7 +1319,7 @@ fn toast_view<'a>(palette: Palette, toast: &'a crate::app::Toast) -> Element<'a,
         Tone::Error => palette.danger,
     };
 
-    let mut content = column![text(toast.text.as_str()).size(theme::TEXT).color(color)].spacing(8);
+    let mut content = column![text(toast.text.as_str()).size(theme::TEXT_TOAST).color(color)].spacing(8);
 
     if let Some(progress) = toast.progress {
         content = content.push(
@@ -1337,7 +1337,7 @@ fn toast_view<'a>(palette: Palette, toast: &'a crate::app::Toast) -> Element<'a,
     let action_btn = toast.action.as_ref().map(|action| {
         button(
             text(action.label.as_str())
-                .size(theme::TEXT_SMALL)
+                .size(theme::TEXT_CHROME)
                 .color(palette.text),
         )
         .padding([4, 10])

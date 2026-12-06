@@ -36,8 +36,32 @@ pub const CAPSULE_RADIUS: f32 = 12.0;
 pub const PROGRESS_RADIUS: f32 = 2.0;
 pub const SLIDER_HANDLE_RADIUS: f32 = 6.0;
 pub const PAPER: Color = Color::WHITE;
-pub const TEXT: f32 = 13.0;
-pub const TEXT_SMALL: f32 = 12.0;
+/// Text roles. Two roles may share a size; each one is its own token so a
+/// toast can change without moving the settings rows. Weight stays at the
+/// call site, `font()` or `strong()`.
+///
+/// Interface body: settings rows, outline entries, the find field, dialog copy.
+pub const TEXT_UI: f32 = 13.0;
+/// Compact chrome: tabs, the document title, menus, and toolbar controls.
+pub const TEXT_CHROME: f32 = 12.0;
+/// Tooltip shown while a control is hovered.
+pub const TEXT_HOVER: f32 = 12.0;
+/// Toast message.
+pub const TEXT_TOAST: f32 = 13.0;
+/// Secondary line: shortcuts, subtitles, indexes, and muted hints.
+pub const TEXT_CAPTION: f32 = 11.0;
+/// Empty-state heading.
+pub const TEXT_TITLE: f32 = 17.0;
+/// Dialog title.
+pub const TEXT_HEADING: f32 = 19.0;
+/// Product name on the about page.
+pub const TEXT_WORDMARK: f32 = 23.0;
+/// A value set just above body copy, such as a file size or a format mark.
+pub const TEXT_EMPHASIS: f32 = 14.0;
+/// The primary number in a comparison.
+pub const TEXT_READOUT: f32 = 18.0;
+/// Fine print inside an annotation popover.
+pub const TEXT_FINE: f32 = 10.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]

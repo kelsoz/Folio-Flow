@@ -129,7 +129,7 @@ pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
     let scope_btn = |label: String, scope: CropScope| {
         let active = session.scope == scope;
         crate::ui::tactile::press_bounce(
-            button(text(label).size(12).color(if active {
+            button(text(label).size(theme::TEXT_CHROME).color(if active {
                 palette.on_accent
             } else {
                 palette.muted
@@ -177,14 +177,14 @@ pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
     let capsule = container(
         row![
             text(dims_label)
-                .size(12)
+                .size(theme::TEXT_CHROME)
                 .color(palette.muted)
                 .wrapping(text::Wrapping::None),
             divider(),
             scope_row,
             divider(),
             crate::ui::tactile::press_bounce(
-                button(text(reset_label).size(12).color(if can_reset {
+                button(text(reset_label).size(theme::TEXT_CHROME).color(if can_reset {
                     palette.text
                 } else {
                     palette.faint
@@ -196,7 +196,7 @@ pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
             crate::ui::tactile::press_bounce(
                 button(
                     text(lang.pick("取消", "Cancel"))
-                        .size(12)
+                        .size(theme::TEXT_CHROME)
                         .color(palette.muted)
                 )
                 .padding([6, 10])
@@ -206,7 +206,7 @@ pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
             crate::ui::tactile::press_bounce(
                 button(
                     text(lang.pick("应用裁切", "Apply"))
-                        .size(12)
+                        .size(theme::TEXT_CHROME)
                         .font(crate::ui::strong()),
                 )
                 .padding([6, 14])

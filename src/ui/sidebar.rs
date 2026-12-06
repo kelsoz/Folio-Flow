@@ -567,7 +567,7 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
         };
 
         let btn = button(
-            container(text(label).size(theme::TEXT_SMALL).color(color))
+            container(text(label).size(theme::TEXT_CHROME).color(color))
                 .width(Fill)
                 .height(Fill)
                 .align_x(Center)
@@ -707,12 +707,12 @@ fn footer_bar(app: &App) -> Element<'_, Message> {
         text_input("", &app.tab.page_input)
             .on_input_maybe(doc.is_some().then_some(Message::PageInput))
             .on_submit(Message::PageSubmit)
-            .size(theme::TEXT_SMALL)
+            .size(theme::TEXT_CHROME)
             .padding([3, 4])
             .width(36)
             .align_x(Center)
             .style(move |_, status| theme::input(palette, status)),
-        text(total_label).size(11).color(palette.muted),
+        text(total_label).size(theme::TEXT_CAPTION).color(palette.muted),
     ]
     .spacing(5)
     .align_y(Center);
@@ -1013,7 +1013,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for ResizeHandle {
 }
 
 fn empty<'a>(palette: Palette, message: &'a str) -> Element<'a, Message> {
-    container(text(message).size(theme::TEXT_SMALL).color(palette.faint))
+    container(text(message).size(theme::TEXT_CHROME).color(palette.faint))
         .width(Fill)
         .height(Fill)
         .align_x(Center)
@@ -1092,7 +1092,7 @@ fn outline_row<'a>(
 
     let label = container(
         text(item.title.as_str())
-            .size(theme::TEXT)
+            .size(theme::TEXT_UI)
             .wrapping(text::Wrapping::None),
     )
     .width(Fill)
@@ -1101,7 +1101,7 @@ fn outline_row<'a>(
     .clip(true);
 
     let number = item.page.map(|page| {
-        container(text(page + 1).size(11).color(palette.faint))
+        container(text(page + 1).size(theme::TEXT_CAPTION).color(palette.faint))
             .height(Fill)
             .align_y(Center)
     });

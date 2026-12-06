@@ -397,7 +397,7 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
 
     let header = row![
         text(descriptor.label(lang))
-            .size(theme::TEXT_SMALL)
+            .size(theme::TEXT_CHROME)
             .font(crate::ui::strong())
             .color(palette.text),
         space().width(Fill),
@@ -483,7 +483,7 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
     if capabilities.fill {
         let fill_header = row![
             text(lang.pick("填充", "Fill"))
-                .size(11)
+                .size(theme::TEXT_CAPTION)
                 .color(palette.muted),
             space().width(Fill),
             crate::ui::tactile::spring_toggle(style.fill_enabled, 16.0, palette, |enabled| {
@@ -510,7 +510,7 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
                 "[标签] 柔和胶囊 · [[重点]] 反色",
                 "[tag] soft pill · [[bold]] solid",
             ))
-            .size(10.5)
+            .size(theme::TEXT_FINE)
             .color(palette.faint),
         );
     }
@@ -534,9 +534,9 @@ fn property_slider<'a>(
     on_change: impl Fn(f32) -> Message + 'a,
 ) -> Element<'a, Message> {
     let header = row![
-        text(label).size(11).color(palette.muted),
+        text(label).size(theme::TEXT_CAPTION).color(palette.muted),
         space().width(Fill),
-        text(value_label).size(11).color(palette.text),
+        text(value_label).size(theme::TEXT_CAPTION).color(palette.text),
     ]
     .align_y(Center);
 

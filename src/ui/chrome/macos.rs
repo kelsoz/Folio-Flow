@@ -258,12 +258,12 @@ fn document_header(app: &App, available_width: f32) -> Element<'_, Message> {
         (available_width - TITLE_BUTTON_PAD_X * 2.0).max(40.0)
     };
     let title_overflows =
-        crate::ui::surface::text_overflows(&title_text, text_max_width, theme::TEXT);
+        crate::ui::surface::text_overflows(&title_text, text_max_width, theme::TEXT_CHROME);
     let title_line: Element<'_, Message> = if title_overflows {
         container(crate::ui::surface::fade_text(
             title_text,
-            crate::ui::strong(),
-            theme::TEXT,
+            crate::ui::font(),
+            theme::TEXT_CHROME,
             title_color,
             palette.canvas,
             text_max_width,
@@ -277,8 +277,8 @@ fn document_header(app: &App, available_width: f32) -> Element<'_, Message> {
     } else {
         container(
             text(title_text)
-                .font(crate::ui::strong())
-                .size(theme::TEXT)
+                .font(crate::ui::font())
+                .size(theme::TEXT_CHROME)
                 .color(title_color)
                 .wrapping(text::Wrapping::None),
         )
@@ -290,7 +290,7 @@ fn document_header(app: &App, available_width: f32) -> Element<'_, Message> {
     let labels = column![
         title_line,
         text(subtitle_text)
-            .size(11)
+            .size(theme::TEXT_CAPTION)
             .color(palette.muted)
             .wrapping(text::Wrapping::None),
     ]

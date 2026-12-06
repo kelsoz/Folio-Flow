@@ -52,10 +52,9 @@ pub(super) fn file_capsule_for(
             theme::CONTROL,
         ))
     } else {
-        let (title_text, title_font, title_color) = match (doc, app.opening_path()) {
+        let (title_text, title_color) = match (doc, app.opening_path()) {
             (_, Some(path)) => (
                 lang.opening_file(&path.file_name().unwrap_or_default().to_string_lossy()),
-                crate::ui::font(),
                 palette.muted,
             ),
             (Some(doc), None) => (
@@ -67,13 +66,11 @@ pub(super) fn file_capsule_for(
                         .map(|name| name.to_string_lossy().into_owned())
                         .unwrap_or_else(|| doc.title.clone()),
                 ),
-                crate::ui::strong(),
                 palette.text,
             ),
             (None, None) => (
                 lang.pick("打开 PDF 或图片", "Open PDF or image")
                     .to_string(),
-                crate::ui::strong(),
                 palette.muted,
             ),
         };
@@ -83,8 +80,8 @@ pub(super) fn file_capsule_for(
         };
         container(crate::ui::surface::fade_text(
             title_text,
-            title_font,
-            theme::TEXT,
+            crate::ui::font(),
+            theme::TEXT_CHROME,
             title_color,
             fade_bg,
             zone_width,
@@ -320,7 +317,7 @@ pub(super) fn read_tools_at(
                 tools = tools.push(
                     container(
                         text(selection)
-                            .size(11)
+                            .size(theme::TEXT_CAPTION)
                             .color(palette.muted)
                             .wrapping(iced::widget::text::Wrapping::None),
                     )
@@ -530,7 +527,7 @@ pub(super) fn compact_readout<'a>(
         button(
             container(
                 text(readout)
-                    .size(11)
+                    .size(theme::TEXT_CAPTION)
                     .color(palette.muted)
                     .wrapping(text::Wrapping::None),
             )
@@ -735,7 +732,7 @@ pub(super) fn labeled_slider<'a>(
     let value = button(
         container(
             text(label)
-                .size(theme::TEXT_SMALL)
+                .size(theme::TEXT_CHROME)
                 .color(palette.text)
                 .wrapping(text::Wrapping::None),
         )

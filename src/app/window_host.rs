@@ -1003,7 +1003,7 @@ pub(super) fn run(options: Options) -> iced::Result {
     .subscription(WindowHost::subscription)
     .settings(iced::Settings {
         id: Some("Folio Flow".into()),
-        default_text_size: ui::theme::TEXT.into(),
+        default_text_size: ui::theme::TEXT_UI.into(),
         default_font: ui::font(),
         ..iced::Settings::default()
     })

@@ -110,7 +110,7 @@ fn rule(palette: theme::Palette) -> Element<'static, Message> {
 
 fn note(value: impl Into<String>, palette: theme::Palette) -> Element<'static, Message> {
     text(value.into())
-        .size(12)
+        .size(theme::TEXT_CHROME)
         .line_height(1.6)
         .color(palette.muted)
         .width(Fill)
@@ -134,7 +134,7 @@ fn choice<'a>(
 ) -> (bool, Element<'a, Message>) {
     let btn = button(
         text(name)
-            .size(12)
+            .size(theme::TEXT_CHROME)
             .line_height(1.6)
             .width(Fill)
             .align_x(Center),
@@ -182,7 +182,7 @@ fn title<'a>(value: &'a str, palette: theme::Palette) -> Element<'a, Message> {
     row![
         text(value)
             .font(super::strong())
-            .size(19)
+            .size(theme::TEXT_HEADING)
             .color(palette.text),
         space().width(Fill),
         super::tactile::press_bounce(
@@ -224,9 +224,9 @@ fn dimension_label<'a>(
     palette: theme::Palette,
 ) -> Element<'a, Message> {
     row![
-        text(label).size(12).line_height(1.6).color(palette.muted),
+        text(label).size(theme::TEXT_CHROME).line_height(1.6).color(palette.muted),
         space().width(Fill),
-        text(value).size(12).line_height(1.6).color(palette.muted)
+        text(value).size(theme::TEXT_CHROME).line_height(1.6).color(palette.muted)
     ]
     .align_y(Center)
     .into()
@@ -237,7 +237,7 @@ fn secondary_button<'a>(
     label: &'static str,
     message: Message,
 ) -> Button<'a, Message> {
-    button(text(label).size(12))
+    button(text(label).size(theme::TEXT_CHROME))
         .padding([8, 16])
         .on_press(message)
         .style(move |_, status| theme::ghost_button(p, status, false))
@@ -249,7 +249,7 @@ fn primary_button<'a>(
     message: Message,
 ) -> Element<'a, Message> {
     super::tactile::press_bounce(
-        button(text(label).size(12).font(super::strong()))
+        button(text(label).size(theme::TEXT_CHROME).font(super::strong()))
             .padding([8, 16])
             .on_press(message)
             .style(move |_, status| theme::primary_button(p, status)),
@@ -370,7 +370,7 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
         .push(note(lang.pick("偏好", "Preferences"), p))
         .push(
             row![
-                text(lang.pick("外观", "Appearance")).size(13),
+                text(lang.pick("外观", "Appearance")).size(theme::TEXT_UI),
                 space().width(Fill),
                 container(theme_options).width(216)
             ]
@@ -379,7 +379,7 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
         .push(rule(p))
         .push(
             row![
-                text(lang.pick("语言", "Language")).size(13),
+                text(lang.pick("语言", "Language")).size(theme::TEXT_UI),
                 space().width(Fill),
                 container(language_options).width(160)
             ]
@@ -389,7 +389,7 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
         .push(
             row![
                 column![
-                    text(lang.pick("记住阅读位置", "Remember reading position")).size(13),
+                    text(lang.pick("记住阅读位置", "Remember reading position")).size(theme::TEXT_UI),
                     note(
                         lang.pick(
                             "再次打开 PDF 时继续阅读",
@@ -410,7 +410,7 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
         .push(
             row![
                 column![
-                    text(lang.pick("默认在标签中打开", "Open documents in tabs")).size(13),
+                    text(lang.pick("默认在标签中打开", "Open documents in tabs")).size(theme::TEXT_UI),
                     note(
                         lang.pick(
                             "双击新文档时合并到当前窗口标签页，关闭则在独立窗口打开",
@@ -431,7 +431,7 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
         .push(
             row![
                 column![
-                    text(lang.pick("单页滚轮行为", "Single-page wheel")).size(13),
+                    text(lang.pick("单页滚轮行为", "Single-page wheel")).size(theme::TEXT_UI),
                     note(
                         lang.pick(
                             "在单张图片或单页 PDF 上滚动鼠标滚轮时",
@@ -456,7 +456,7 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
         content = content.push(rule(p)).push(
             row![
                 column![
-                    text(lang.pick("默认 PDF 阅读器", "Default PDF reader")).size(13),
+                    text(lang.pick("默认 PDF 阅读器", "Default PDF reader")).size(theme::TEXT_UI),
                     note(
                         lang.pick("在 Windows 设置中确认", "Confirm in Windows Settings"),
                         p,
@@ -479,7 +479,7 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
             ABOUT_ROW_BLEED,
             button(
                 row![
-                    text(lang.pick("关于 Folio Flow", "About Folio Flow")).size(13),
+                    text(lang.pick("关于 Folio Flow", "About Folio Flow")).size(theme::TEXT_UI),
                     space().width(Fill),
                     super::icon::Icon::ChevronRight.view(16.0, p.muted)
                 ]
@@ -495,7 +495,7 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
             row![
                 button(
                     text(lang.pick("清除阅读记录", "Clear reading history"))
-                        .size(12)
+                        .size(theme::TEXT_CHROME)
                         .color(p.danger)
                 )
                 .padding(0)
@@ -528,9 +528,9 @@ fn view_about<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Mess
             container(
                 column![
                     super::icon::app_icon(68.0),
-                    text("Folio Flow").size(23),
+                    text("Folio Flow").size(theme::TEXT_WORDMARK),
                     text(lang.version(env!("FOLIO_DISPLAY_VERSION")))
-                        .size(12)
+                        .size(theme::TEXT_CHROME)
                         .color(p.faint)
                         .width(Fill)
                         .align_x(Center),
@@ -538,7 +538,7 @@ fn view_about<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Mess
                         "轻盈的 PDF 阅读与页面编辑工具。\n让阅读、整理与导出更顺手。",
                         "A lightweight PDF reader and page editor.\nBuilt for effortless reading, organizing, and exporting.",
                     ))
-                    .size(13)
+                    .size(theme::TEXT_UI)
                     .color(p.muted)
                     .align_x(Center),
                     row![
@@ -565,7 +565,7 @@ fn view_about<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Mess
         .push(rule(p))
         .push(
             row![
-                button(text(lang.pick("隐藏选项", "Hidden options")).size(12))
+                button(text(lang.pick("隐藏选项", "Hidden options")).size(theme::TEXT_CHROME))
                     .padding([4, 6])
                     .on_press(Message::ShowHiddenOptions)
                     .style(move |_, status| {
@@ -674,7 +674,7 @@ fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column
         .push(
             row![
                 column![
-                    text(lang.pick("UI 风格", "UI style")).size(13),
+                    text(lang.pick("UI 风格", "UI style")).size(theme::TEXT_UI),
                     note(
                         lang.pick(
                             "切换 Windows 与 macOS 工具栏与圆角风格",
@@ -694,7 +694,7 @@ fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column
         .push(
             row![
                 column![
-                    text(lang.pick("字体渲染偏好", "Font rendering")).size(13),
+                    text(lang.pick("字体渲染偏好", "Font rendering")).size(theme::TEXT_UI),
                     note(
                         lang.pick(
                             "默认饱满柔和；锐利启用 LCD 次像素渲染",
@@ -714,7 +714,7 @@ fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column
         .push(
             row![
                 column![
-                    text(lang.pick("多页滚轮行为", "Multi-page wheel")).size(13),
+                    text(lang.pick("多页滚轮行为", "Multi-page wheel")).size(theme::TEXT_UI),
                     note(
                         lang.pick(
                             "在多页 PDF 上滚动鼠标滚轮时",
@@ -739,7 +739,7 @@ fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column
         .push(
             row![
                 column![
-                    text(lang.pick("高亮颜色", "Accent color")).size(13),
+                    text(lang.pick("高亮颜色", "Accent color")).size(theme::TEXT_UI),
                     note(
                         lang.pick(
                             "同步按钮、滑块与缩略图选中高亮色",
@@ -1106,13 +1106,13 @@ fn view_export_or_compress<'a>(
                 row![
                     column![
                         note(lang.pick("原文件", "Original"), p),
-                        text(original).size(14)
+                        text(original).size(theme::TEXT_EMPHASIS)
                     ]
                     .spacing(4),
                     space().width(Fill),
                     column![
                         note(lang.pick("预计大小", "Estimated"), p),
-                        text(estimate).size(18)
+                        text(estimate).size(theme::TEXT_READOUT)
                     ]
                     .spacing(4)
                 ]
@@ -1184,7 +1184,7 @@ fn view_export_or_compress<'a>(
                 } else {
                     lang.pick("选择保存位置…", "Choose location…")
                 })
-                .size(12)
+                .size(theme::TEXT_CHROME)
                 .font(super::strong())
             )
             .padding([8, 16])
@@ -1215,13 +1215,13 @@ fn format_card<'a>(
             } else {
                 "▧"
             })
-            .size(14)
+            .size(theme::TEXT_EMPHASIS)
             .height(18)
             .color(if active { p.text } else { p.faint }),
             space().height(12),
             column![
-                text(name).size(13).line_height(1.6).font(super::strong()),
-                text(hint).size(11).line_height(1.6).color(p.muted)
+                text(name).size(theme::TEXT_UI).line_height(1.6).font(super::strong()),
+                text(hint).size(theme::TEXT_CAPTION).line_height(1.6).color(p.muted)
             ]
             .spacing(3),
         ]

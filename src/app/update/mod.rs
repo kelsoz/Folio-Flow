@@ -1,8 +1,14 @@
 //! Primary Elm `update` / `handle` message dispatcher and macOS menu command routing.
 
+mod crop;
+mod dialog;
 mod document_ops;
+mod find;
 mod input;
+mod organizer;
 mod preferences;
+mod sidebar;
+mod tabs;
 mod view_nav;
 mod window_lifecycle;
 
@@ -18,14 +24,14 @@ impl App {
             if source != self.window_rt.id {
                 if self.tab_drag.is_some() {
                     match *input {
-                        Message::TabDragMove(position) => {
+                        Message::Tabs(crate::ui::tabs::Message::DragMove(position)) => {
                             self.note_foreign_drag(source, position);
                             let outside = self.tab_drag.as_ref().is_some_and(|drag| drag.detached);
                             return self.drag_ghost_task(outside);
                         }
-                        Message::TabDragRelease => {
+                        Message::Tabs(crate::ui::tabs::Message::DragRelease) => {
                             self.note_foreign_drag(source, Point::ORIGIN);
-                            message = Message::TabDragRelease;
+                            message = Message::Tabs(crate::ui::tabs::Message::DragRelease);
                             break;
                         }
                         _ => return Task::none(),
@@ -167,10 +173,10 @@ impl App {
                     | Interaction::Dragged { .. }
                     | Interaction::ScrolledTo { .. }
             ) | Message::TrackpadGesture(native_window::TrackpadGesture::Magnify { .. })
-                | Message::OrganizerScrolled(_)
-                | Message::OrganizerTrackpadWheel(_)
-                | Message::OrganizerScrolledTo(_)
-                | Message::OrganizerClicked { .. }
+                | Message::Organizer(crate::ui::organizer::Message::Scrolled(_))
+                | Message::Organizer(crate::ui::organizer::Message::TrackpadWheel(_))
+                | Message::Organizer(crate::ui::organizer::Message::ScrolledTo(_))
+                | Message::Organizer(crate::ui::organizer::Message::Clicked { .. })
                 | Message::ZoomTo(_)
                 | Message::ZoomBy(_)
                 | Message::ZoomStep(_)
@@ -222,101 +228,8 @@ impl App {
                 self.handle_set_view(mode);
                 Task::none()
             }
-            Message::OrganizerFrame {
-                size,
-                bounds,
-                animating,
-            } => {
-                self.handle_organizer_frame(size, bounds, animating);
-                Task::none()
-            }
-            Message::OrganizerScrolled(delta) => {
-                let tab = &mut *self.tab;
-                tab.organizer.wheel_by(delta, tab.viewer.page_count());
-                Task::none()
-            }
-            Message::OrganizerTrackpadWheel(delta) => {
-                let tab = &mut *self.tab;
-                tab.organizer.wheel_by_trackpad(
-                    delta,
-                    tab.viewer.page_count(),
-                    native_window::current_scroll_phase(),
-                );
-                Task::none()
-            }
-            Message::OrganizerScrolledTo(offset) => {
-                let tab = &mut *self.tab;
-                tab.organizer.scroll_to(offset, tab.viewer.page_count());
-                Task::none()
-            }
-            Message::OrganizerClicked {
-                slot,
-                modifiers,
-                double_click,
-            } => {
-                self.handle_organizer_clicked(slot, modifiers, double_click);
-                Task::none()
-            }
-            Message::OrganizerDrag {
-                source,
-                slot,
-                scroll,
-                clone,
-                commit,
-            } => {
-                self.handle_organizer_drag(source, slot, scroll, clone, commit);
-                Task::none()
-            }
-            Message::SidebarPagesFrame {
-                size,
-                bounds,
-                animating,
-            } => {
-                self.handle_sidebar_pages_frame(size, bounds, animating);
-                Task::none()
-            }
-            Message::SidebarPageClicked { source } => {
-                self.jump(navigation::Destination::Source(source));
-                Task::none()
-            }
-            Message::SidebarPageDrag {
-                source,
-                slot,
-                scroll,
-                clone,
-                commit,
-            } => {
-                self.handle_sidebar_page_drag(source, slot, scroll, clone, commit);
-                Task::none()
-            }
-            Message::SidebarStopWheel => {
-                self.sidebar.stop_scroll();
-                Task::none()
-            }
-            Message::SidebarResize(resize) => {
-                self.handle_sidebar_resize(resize);
-                Task::none()
-            }
-            Message::SidebarWheel(delta) => {
-                self.sidebar
-                    .wheel_by(delta, &self.tab.order, &self.tab.viewer_order);
-                Task::none()
-            }
-            Message::SidebarTrackpadWheel(delta) => self.sidebar.wheel_by_trackpad(
-                delta,
-                &self.tab.order,
-                &self.tab.viewer_order,
-                native_window::current_scroll_phase(),
-            ),
-            Message::SidebarPagesScrolled(delta) => {
-                self.sidebar
-                    .scroll_by(delta, &self.tab.order, &self.tab.viewer_order);
-                Task::none()
-            }
-            Message::GridSize(track) => {
-                self.handle_grid_size(track);
-                Task::none()
-            }
+            Message::Organizer(message) => self.handle_organizer(message),
+            Message::Sidebar(message) => self.handle_sidebar(message),
             Message::DragWindow => native_window::drag_window_task(self.window_rt.id),
             Message::WindowSize(size) => self.handle_window_size(size),
             Message::WindowMaximized {
@@ -339,26 +252,6 @@ impl App {
                 self.handle_toggle_sidebar();
                 Task::none()
             }
-            Message::ShowTab(tab) => {
-                self.handle_show_tab(tab);
-                Task::none()
-            }
-            Message::ToggleOutline(index) => {
-                let doc = self.document().cloned();
-                self.sidebar.toggle(doc.as_deref(), index);
-                Task::none()
-            }
-            Message::OpenOutline(index) => {
-                self.sidebar.select_outline(index);
-                if let Some(page) = self
-                    .document()
-                    .and_then(|doc| doc.outline.get(index))
-                    .and_then(|item| item.page)
-                {
-                    self.jump(navigation::Destination::LoadedSlot { page, top: None });
-                }
-                Task::none()
-            }
             Message::GoTo(page) => {
                 self.jump(navigation::Destination::LoadedSlot { page, top: None });
                 Task::none()
@@ -369,10 +262,6 @@ impl App {
             }
             Message::NavigateForward => {
                 self.handle_navigate_forward();
-                Task::none()
-            }
-            Message::SidebarScrolled(viewport) => {
-                self.handle_sidebar_scrolled(viewport);
                 Task::none()
             }
             Message::PageInput(value) => {
@@ -418,34 +307,7 @@ impl App {
                 self.handle_rotate(quarter_turns);
                 Task::none()
             }
-            Message::CropToggle => {
-                self.handle_crop_toggle();
-                Task::none()
-            }
-            Message::CropUpdate(rect) => {
-                if let Some(session) = &mut self.tab.crop {
-                    session.rect = rect;
-                }
-                Task::none()
-            }
-            Message::CropScope(scope) => {
-                if let Some(session) = &mut self.tab.crop {
-                    session.scope = scope;
-                }
-                Task::none()
-            }
-            Message::CropReset => {
-                self.handle_crop_reset();
-                Task::none()
-            }
-            Message::CropApply => {
-                self.handle_crop_apply();
-                Task::none()
-            }
-            Message::CropCancel => {
-                self.tab.crop = None;
-                Task::none()
-            }
+            Message::Crop(message) => self.handle_crop(message),
             Message::InsertBlankPage => {
                 self.handle_insert_blank_page();
                 Task::none()
@@ -482,53 +344,10 @@ impl App {
                 Task::none()
             }
             Message::Compact => {
-                self.show_dialog(dialog::Kind::Compress);
+                self.show_dialog(crate::ui::dialog::Kind::Compress);
                 Task::none()
             }
-            Message::LeaveChoice(choice) => self.handle_leave_choice(choice),
-            Message::DialogIgnore => Task::none(),
-            Message::DialogClose => {
-                self.dialog_close();
-                Task::none()
-            }
-            Message::DialogFormat(format) => {
-                self.dialog_format(format);
-                Task::none()
-            }
-            Message::DialogScope(scope) => {
-                self.dialog_scope(scope);
-                Task::none()
-            }
-            Message::DialogScale(scale) => {
-                self.dialog_scale(scale);
-                Task::none()
-            }
-            Message::DialogImagePdf(value) => {
-                self.dialog_image_pdf(value);
-                Task::none()
-            }
-            Message::DialogDpi(dpi) => {
-                self.dialog_dpi(dpi);
-                Task::none()
-            }
-            Message::DialogQuality(quality) => {
-                self.dialog_quality(quality);
-                Task::none()
-            }
-            Message::DialogConfirm => self.dialog_confirm(),
-            Message::DialogDestination {
-                tab,
-                doc,
-                serial,
-                operation,
-                pages,
-                path,
-            } => {
-                if tab == self.active_tab_id {
-                    self.dialog_destination(doc, serial, operation, pages, path);
-                }
-                Task::none()
-            }
+            Message::Dialog(message) => self.handle_dialog(message),
             Message::ToggleMore => {
                 self.handle_toggle_more();
                 Task::none()
@@ -546,15 +365,15 @@ impl App {
                 Task::none()
             }
             Message::ShowSettings => {
-                self.show_dialog(dialog::Kind::Settings);
+                self.show_dialog(crate::ui::dialog::Kind::Settings);
                 Task::none()
             }
             Message::ShowAbout => {
-                self.show_dialog(dialog::Kind::About);
+                self.show_dialog(crate::ui::dialog::Kind::About);
                 Task::none()
             }
             Message::ShowHiddenOptions => {
-                self.show_dialog(dialog::Kind::HiddenOptions);
+                self.show_dialog(crate::ui::dialog::Kind::HiddenOptions);
                 Task::none()
             }
             Message::SetChromeStyle(style) => self.handle_set_chrome_style(style),
@@ -605,7 +424,7 @@ impl App {
                 Task::none()
             }
             Message::Export => {
-                self.show_dialog(dialog::Kind::Export);
+                self.show_dialog(crate::ui::dialog::Kind::Export);
                 Task::none()
             }
             Message::Print => self.handle_print(),
@@ -642,21 +461,7 @@ impl App {
                 self.handle_set_language(language);
                 Task::none()
             }
-            Message::Find => {
-                self.close_more_menu();
-                self.set_view(ViewMode::Reader);
-                self.open_find()
-            }
-            Message::FindInput(query) => {
-                self.tab.find.query = query;
-                self.search();
-                Task::none()
-            }
-            Message::FindSubmit => self.handle(Message::FindStep(step_match(&self.modifiers))),
-            Message::FindStep(direction) => {
-                self.tab.viewer.step_match(direction);
-                Task::none()
-            }
+            Message::Find(message) => self.handle_find(message),
             Message::Escape => self.handle_escape(),
             Message::Key(event) => self.handle_key_event(event),
             Message::FileHovered(path) => self.handle_file_hovered(path),
@@ -689,29 +494,8 @@ impl App {
                 self.toast = None;
                 Task::none()
             }
-            Message::SelectTab(id) => self
-                .live_tab_index(id)
-                .map_or_else(Task::none, |index| self.select_tab(index)),
-            Message::CloseTab(id) => self
-                .live_tab_index(id)
-                .map_or_else(Task::none, |index| self.request_close_tab(index)),
-            Message::ScrollTabStrip(delta) => {
-                let track = ui::tabs::WindowsTabTrack::for_window(self);
-                self.tab_scroll_x = (track.offset + delta).clamp(0.0, track.max_offset());
-                Task::none()
-            }
-            Message::StepTab(delta) => self.step_tab(delta),
-            Message::SelectNumberedTab(number) => self.select_numbered_tab(number),
+            Message::Tabs(message) => self.handle_tabs(message),
             Message::CopyDocumentPath => self.copy_document_path(),
-            Message::TabHover { id, hovered } => {
-                self.handle_tab_hover(id, hovered);
-                Task::none()
-            }
-            Message::TabPress(id) => self
-                .live_tab_index(id)
-                .map_or_else(Task::none, |index| self.tab_press(index)),
-            Message::TabDragMove(position) => self.tab_drag_move(position),
-            Message::TabDragRelease => self.tab_drag_release(),
             Message::MergeAllWindows => self.merge_all_windows(),
             Message::Screenshot(shot) => self.handle_screenshot(shot),
         }

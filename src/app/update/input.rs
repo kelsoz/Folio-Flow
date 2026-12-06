@@ -399,7 +399,7 @@ impl App {
             return self.stop_presentation();
         }
         if self.dialog.is_some() {
-            return self.handle(Message::DialogClose);
+            return self.handle(Message::Dialog(crate::ui::dialog::Message::Close));
         }
         if self.cancel_sidebar_resize() {
             return Task::none();

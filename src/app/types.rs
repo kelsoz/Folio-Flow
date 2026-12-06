@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use iced::advanced::image as iced_image;
 use iced::keyboard;
-use iced::widget::{canvas, scrollable};
+use iced::widget::canvas;
 use iced::window;
 use iced::{Point, Rectangle, Size, Vector};
 
@@ -19,7 +19,6 @@ use crate::preferences::{AccentStyle, FontRendering, ThemeMode, WheelBehavior};
 use crate::ui::order::EditHistory;
 use crate::ui::theme;
 use crate::ui::viewer::{Fit, Interaction, PageSnapshot};
-use crate::ui::{dialog, sidebar};
 
 use super::{macos_menu, tabs::TabId};
 
@@ -186,6 +185,14 @@ pub enum ToolbarControl {
 }
 
 #[derive(Debug, Clone)]
+pub enum FindMessage {
+    Open,
+    Input(String),
+    Submit,
+    Step(i8),
+}
+
+#[derive(Debug, Clone)]
 pub enum Message {
     /// The engine has events waiting.
     Engine,
@@ -215,51 +222,17 @@ pub enum Message {
     TrackpadGesture(super::native_window::TrackpadGesture),
     Viewer(Interaction),
     Annotation(AnnotationMessage),
+
+    Sidebar(crate::ui::sidebar::Message),
+    Organizer(crate::ui::organizer::Message),
+    Dialog(crate::ui::dialog::Message),
+    Crop(crate::ui::crop::Message),
+    Tabs(crate::ui::tabs::Message),
+    Find(FindMessage),
     SetView(ViewMode),
     SetReadingLayout(bool),
     ToggleImmersive,
     PresentationMouseMoved,
-    OrganizerFrame {
-        size: Size,
-        bounds: Rectangle,
-        animating: bool,
-    },
-    OrganizerScrolled(f32),
-    OrganizerTrackpadWheel(f32),
-    OrganizerScrolledTo(f32),
-    OrganizerClicked {
-        slot: u32,
-        modifiers: keyboard::Modifiers,
-        double_click: bool,
-    },
-    OrganizerDrag {
-        source: u32,
-        slot: u32,
-        scroll: f32,
-        clone: bool,
-        commit: bool,
-    },
-    SidebarPagesFrame {
-        size: Size,
-        bounds: Rectangle,
-        animating: bool,
-    },
-    SidebarPageClicked {
-        source: u32,
-    },
-    SidebarPageDrag {
-        source: u32,
-        slot: u32,
-        scroll: f32,
-        clone: bool,
-        commit: bool,
-    },
-    SidebarPagesScrolled(f32),
-    SidebarWheel(f32),
-    SidebarTrackpadWheel(f32),
-    SidebarStopWheel,
-    SidebarResize(sidebar::Resize),
-    GridSize(f32),
     DragWindow,
     WindowSize(Size),
     WindowAction(WindowAction),
@@ -270,16 +243,11 @@ pub enum Message {
     OpenDialog,
     Open(Option<PathBuf>),
     ToggleSidebar,
-    ShowTab(sidebar::Tab),
-    ToggleOutline(usize),
-    /// Open the outline entry at this index and keep its row highlighted.
-    OpenOutline(usize),
     /// Page jump kept for tests. The outline sends [`OpenOutline`] instead.
     #[cfg_attr(not(test), allow(dead_code))]
     GoTo(u32),
     NavigateBack,
     NavigateForward,
-    SidebarScrolled(scrollable::Viewport),
     PageInput(String),
     PageSubmit,
     ZoomTo(f32),
@@ -292,12 +260,6 @@ pub enum Message {
     Undo,
     Redo,
     Rotate(i8),
-    CropToggle,
-    CropUpdate(crate::engine::NormalizedCrop),
-    CropScope(crate::ui::crop::CropScope),
-    CropReset,
-    CropApply,
-    CropCancel,
     InsertBlankPage,
     DeletePages,
     Extract,
@@ -318,24 +280,6 @@ pub enum Message {
         path: Option<PathBuf>,
     },
     Compact,
-    DialogClose,
-    LeaveChoice(LeaveChoice),
-    DialogIgnore,
-    DialogConfirm,
-    DialogFormat(dialog::ExportFormat),
-    DialogScope(dialog::ExportScope),
-    DialogScale(f32),
-    DialogImagePdf(bool),
-    DialogDpi(f32),
-    DialogQuality(u8),
-    DialogDestination {
-        tab: Option<TabId>,
-        doc: u64,
-        serial: u64,
-        operation: dialog::Operation,
-        pages: Option<Vec<u32>>,
-        path: Option<PathBuf>,
-    },
     ToggleMore,
     SetRecentMenu(bool),
     OpenRecent(PathBuf),
@@ -375,11 +319,6 @@ pub enum Message {
     CheckUpdates,
     DefaultPdf,
     DefaultPdfResult(Result<(), String>),
-    Find,
-    FindInput(String),
-    /// Enter in the find field.
-    FindSubmit,
-    FindStep(i8),
     Escape,
     Key(keyboard::Event),
     FileDropped(PathBuf),
@@ -401,21 +340,7 @@ pub enum Message {
     /// A frame of the scroll test.
     Frame(Instant),
     DismissToast,
-    /// UI-agnostic direct tab selection (available for future non-drag tab layouts).
-    #[allow(dead_code)]
-    SelectTab(TabId),
-    CloseTab(TabId),
-    StepTab(i8),
-    ScrollTabStrip(f32),
-    SelectNumberedTab(u8),
     CopyDocumentPath,
-    TabHover {
-        id: TabId,
-        hovered: bool,
-    },
-    TabPress(TabId),
-    TabDragMove(Point),
-    TabDragRelease,
     MergeAllWindows,
     Screenshot(Once<window::Screenshot>),
 }

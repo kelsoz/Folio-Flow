@@ -9,7 +9,7 @@
 //! session ID.
 //! Any platform UI (macOS top capsule bar, or any future Windows bar / vertical
 //! list / dropdown) consumes only `App::tab_entries()` and dispatches
-//! `Message::SelectTab` / `Message::CloseTab` / `Message::StepTab`.
+//! [`crate::ui::tabs::Message`].
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

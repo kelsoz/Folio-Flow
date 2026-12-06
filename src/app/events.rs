@@ -753,7 +753,7 @@ impl App {
             && modifiers.is_empty()
             && matches!(key, Key::Named(Named::Enter))
         {
-            return self.handle(Message::CropApply);
+            return self.handle(Message::Crop(crate::ui::crop::Message::Apply));
         }
 
         let Some(action) = shortcuts::resolve(self.shortcut_context(), &key, modifiers) else {
@@ -790,7 +790,7 @@ impl App {
                 if switch_to_reader {
                     self.set_view(ViewMode::Reader);
                 }
-                return self.handle(Message::FindStep(step));
+                return self.handle(Message::Find(crate::app::FindMessage::Step(step)));
             }
             ShortcutAction::AnnotationSpaceDown => {
                 self.gesture.annotation_space_held = true;

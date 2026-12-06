@@ -103,19 +103,21 @@ impl ShortcutAction {
     pub(super) fn into_message(self) -> Option<super::Message> {
         use super::Message;
         match self {
-            Self::CloseDialog => Some(Message::DialogClose),
+            Self::CloseDialog => Some(Message::Dialog(crate::ui::dialog::Message::Close)),
             Self::OpenDialog => Some(Message::OpenDialog),
             Self::Print => Some(Message::Print),
             Self::Export => Some(Message::Export),
             Self::ToggleSidebar => Some(Message::ToggleSidebar),
-            Self::Find => Some(Message::Find),
+            Self::Find => Some(Message::Find(crate::app::FindMessage::Open)),
             Self::Save => Some(Message::Save),
             Self::SaveAs => Some(Message::SaveAs),
             Self::Undo => Some(Message::Undo),
             Self::Redo => Some(Message::Redo),
             Self::Rotate(turns) => Some(Message::Rotate(turns)),
-            Self::StepTab(delta) => Some(Message::StepTab(delta)),
-            Self::SelectNumberedTab(number) => Some(Message::SelectNumberedTab(number)),
+            Self::StepTab(delta) => Some(Message::Tabs(crate::ui::tabs::Message::Step(delta))),
+            Self::SelectNumberedTab(number) => Some(Message::Tabs(
+                crate::ui::tabs::Message::SelectNumbered(number),
+            )),
             Self::CopyDocumentPath => Some(Message::CopyDocumentPath),
             Self::CloseTab => Some(Message::CloseDocument),
             Self::ZoomStep(step) => Some(Message::ZoomStep(step)),

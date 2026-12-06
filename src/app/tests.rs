@@ -129,7 +129,7 @@ fn settings_and_file_menu_work_without_a_document() {
     let _ = app.update(Message::ShowSettings);
     assert!(!app.more_open);
     assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Settings);
-    let _ = app.update(Message::DialogConfirm);
+    let _ = app.update(Message::Dialog(crate::ui::dialog::Message::Confirm));
     assert!(!app.document_busy());
     let _ = app.update(Message::ShowAbout);
     assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::About);
@@ -209,7 +209,9 @@ fn thumbnail_click_scrolls_in_reading_but_keeps_magic_move_from_organizer() {
         app.tab.organizer.set_document(20);
         let _ = app.update(Message::SetReadingLayout(double));
         app.tab.viewer.go_to_page(0);
-        let _ = app.update(Message::SidebarPageClicked { source: 12 });
+        let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::PageClicked {
+            source: 12,
+        }));
         assert_eq!(app.tab.view_mode, ViewMode::Reader);
         assert_eq!(app.tab.viewer.is_double_page(), double);
         assert_eq!(
@@ -226,7 +228,9 @@ fn thumbnail_click_scrolls_in_reading_but_keeps_magic_move_from_organizer() {
         assert!(!app.tab.viewer.scrolling());
         let _ = app.update(Message::SetView(ViewMode::Organizer));
         let _ = app.update(Message::ToggleSidebar);
-        let _ = app.update(Message::SidebarPageClicked { source: 3 });
+        let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::PageClicked {
+            source: 3,
+        }));
         assert_eq!(app.tab.view_mode, ViewMode::Reader);
         assert_eq!(app.tab.viewer.is_double_page(), double);
         assert_eq!(app.tab.viewer.current_page(), 3);
@@ -565,13 +569,13 @@ fn shift_f5_after_reorder_uses_only_the_focused_source_in_a_multi_selection() {
     });
     let _ = app.update(Message::SetView(ViewMode::Organizer));
     let opened = app.document().unwrap().id;
-    let _ = app.update(Message::OrganizerDrag {
+    let _ = app.update(Message::Organizer(crate::ui::organizer::Message::Drag {
         source: 0,
         slot: 2,
         scroll: 0.0,
         clone: false,
         commit: true,
-    });
+    }));
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != opened)
     });
@@ -579,16 +583,16 @@ fn shift_f5_after_reorder_uses_only_the_focused_source_in_a_multi_selection() {
     assert_eq!(app.tab.viewer_order.as_sources(), &[1, 2, 0]);
 
     let _ = app.update(Message::SetView(ViewMode::Organizer));
-    let _ = app.update(Message::OrganizerClicked {
+    let _ = app.update(Message::Organizer(crate::ui::organizer::Message::Clicked {
         slot: 0,
         modifiers: keyboard::Modifiers::default(),
         double_click: false,
-    });
-    let _ = app.update(Message::OrganizerClicked {
+    }));
+    let _ = app.update(Message::Organizer(crate::ui::organizer::Message::Clicked {
         slot: 2,
         modifiers: keyboard::Modifiers::COMMAND,
         double_click: false,
-    });
+    }));
     assert_eq!(app.tab.organizer.selected.len(), 2);
     assert_eq!(app.tab.organizer.focused(), Some(0));
     let selected = app.tab.organizer.selected.clone();
@@ -732,7 +736,7 @@ fn dialog_and_find_field_key_boundaries_preserve_baseline_dispatch() {
     let _ = app.handle(Message::Animate(end));
     assert!(app.dialog.is_none());
 
-    let _ = app.update(Message::Find);
+    let _ = app.update(Message::Find(crate::app::FindMessage::Open));
     assert!(app.tab.find.open);
     let _ = app.key_pressed(Key::Named(Named::Tab), keyboard::Modifiers::default());
     assert!(!app.immersive);
@@ -1039,11 +1043,13 @@ fn switching_documents_offers_cancel_or_save_before_continuing() {
     let _ = app.update(Message::CloseDocument);
     assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Leave);
     assert_eq!(app.document().unwrap().path, path);
-    let _ = app.update(Message::DialogClose);
+    let _ = app.update(Message::Dialog(crate::ui::dialog::Message::Close));
     assert!(app.jobs.leave_action.is_none());
     assert!(app.tab.edits.dirty());
     let _ = app.update(Message::CloseDocument);
-    let _ = app.update(Message::LeaveChoice(LeaveChoice::Save));
+    let _ = app.update(Message::Dialog(crate::ui::dialog::Message::Leave(
+        LeaveChoice::Save,
+    )));
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_none()
     });
@@ -1068,11 +1074,11 @@ fn external_image_drop_previews_then_inserts_and_undoes_as_one_edit() {
     });
     settle(&mut app, |app| app.document().is_some());
     let bounds = Rectangle::new(Point::new(20.0, 158.0), Size::new(222.0, 500.0));
-    let _ = app.update(Message::SidebarPagesFrame {
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::PagesFrame {
         size: bounds.size(),
         bounds,
         animating: false,
-    });
+    }));
     settle_thumbnails(&mut app);
     seed_thumbnails(&mut app);
     let image_path =
@@ -1173,11 +1179,11 @@ fn image_open_drop_undo_and_save_preserve_original() {
     assert!(app.toast.is_none() && app.tab.pending_job.is_none());
     let _ = app.update(Message::ToggleSidebar);
     let bounds = Rectangle::new(Point::new(20.0, 158.0), Size::new(222.0, 500.0));
-    let _ = app.update(Message::SidebarPagesFrame {
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::PagesFrame {
         size: bounds.size(),
         bounds,
         animating: false,
-    });
+    }));
     let _ = app.update(Message::DropAt {
         path: fixture_path(),
         point: Some(Point::new(100., 160.)),
@@ -1235,11 +1241,11 @@ fn failed_external_drop_preserves_document_and_history() {
     });
     settle(&mut app, |app| app.document().is_some());
     let bounds = Rectangle::new(Point::new(0.0, 102.0), Size::new(1360.0, 700.0));
-    let _ = app.update(Message::OrganizerFrame {
+    let _ = app.update(Message::Organizer(crate::ui::organizer::Message::Frame {
         size: bounds.size(),
         bounds,
         animating: false,
-    });
+    }));
     let original = app.document().unwrap().id;
     let path = std::env::temp_dir().join(format!("folio-broken-drop-{}.pdf", std::process::id()));
     std::fs::write(&path, b"not a pdf").unwrap();
@@ -1286,15 +1292,15 @@ fn dialogs_block_edit_shortcuts_and_ignore_stale_results() {
         app.dialog.as_ref().unwrap().estimate,
         Some(Ok(456))
     ));
-    let _ = app.handle(Message::DialogClose);
-    let _ = app.handle(Message::DialogDestination {
+    let _ = app.handle(Message::Dialog(crate::ui::dialog::Message::Close));
+    let _ = app.handle(Message::Dialog(crate::ui::dialog::Message::Destination {
         tab: app.active_tab_id,
         doc,
         serial,
         operation: dialog::Operation::Markdown,
         pages: None,
         path: Some(PathBuf::from("must-not-be-written.md")),
-    });
+    }));
     assert!(!app.document_busy());
     let end = app.dialog_motion.started + Duration::from_millis(250);
     let _ = app.handle(Message::Animate(end));
@@ -1326,7 +1332,7 @@ fn document_shortcuts_route_shared_business_and_edit_actions() {
     ));
     assert!(matches!(
         app.document_shortcut(&Key::Character("f".into()), command),
-        Some(Message::Find)
+        Some(Message::Find(crate::app::FindMessage::Open))
     ));
     assert!(
         app.document_shortcut(&Key::Character("f".into()), keyboard::Modifiers::default())
@@ -1436,10 +1442,10 @@ fn find_shortcuts_reuse_step_messages_and_preserve_shift_direction() {
     assert_eq!(app.tab.viewer.current_match(), Some(1));
 
     app.modifiers = keyboard::Modifiers::SHIFT;
-    let _ = app.handle(Message::FindSubmit);
+    let _ = app.handle(Message::Find(crate::app::FindMessage::Submit));
     assert_eq!(app.tab.viewer.current_match(), Some(2));
     app.modifiers = keyboard::Modifiers::default();
-    let _ = app.handle(Message::FindSubmit);
+    let _ = app.handle(Message::Find(crate::app::FindMessage::Submit));
     assert_eq!(app.tab.viewer.current_match(), Some(1));
 
     let _ = app.update(Message::SetView(ViewMode::Organizer));
@@ -2366,7 +2372,9 @@ fn leaving_pages_clears_its_animation_demand() {
     let (mut app, _) = App::boot(Options::default());
     app.sidebar_animating = true;
 
-    let _ = app.update(Message::ShowTab(sidebar::Tab::Outline));
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::ShowTab(
+        sidebar::Tab::Outline,
+    )));
 
     assert!(!app.sidebar_animating);
 }
@@ -2509,13 +2517,13 @@ fn organizer_drag_previews_order_and_commits_once_on_release() {
     seed_thumbnails(&mut app);
 
     for (source, slot) in [(0, 2), (0, 1)] {
-        let _ = app.update(Message::OrganizerDrag {
+        let _ = app.update(Message::Organizer(crate::ui::organizer::Message::Drag {
             source,
             slot,
             scroll: 0.0,
             clone: false,
             commit: false,
-        });
+        }));
         assert_eq!(app.document().unwrap().id, opened);
         assert_eq!(app.tab.edits.current().order.as_sources(), &[0, 1, 2]);
         assert!(!app.document_busy());
@@ -2525,11 +2533,11 @@ fn organizer_drag_previews_order_and_commits_once_on_release() {
     }
     assert_eq!(app.tab.order.as_sources(), &[1, 0, 2]);
 
-    let _ = app.update(Message::OrganizerClicked {
+    let _ = app.update(Message::Organizer(crate::ui::organizer::Message::Clicked {
         slot: 1,
         modifiers: keyboard::Modifiers::default(),
         double_click: true,
-    });
+    }));
     assert_eq!(app.tab.view_mode, ViewMode::Reader);
     assert_eq!(app.tab.viewer.current_page(), 0);
     assert_eq!(app.viewer_source(0), 0);
@@ -2538,13 +2546,13 @@ fn organizer_drag_previews_order_and_commits_once_on_release() {
     assert_eq!(app.tab.order.as_sources(), &[1, 0, 2]);
     let _ = app.update(Message::SetView(ViewMode::Organizer));
 
-    let _ = app.update(Message::OrganizerDrag {
+    let _ = app.update(Message::Organizer(crate::ui::organizer::Message::Drag {
         source: 0,
         slot: 1,
         scroll: 0.0,
         clone: false,
         commit: true,
-    });
+    }));
     assert!(app.document_busy());
     assert_eq!(app.tab.edits.current().order.as_sources(), &[1, 0, 2]);
 
@@ -2579,13 +2587,13 @@ fn sidebar_drag_previews_order_and_commits_once_on_release() {
     seed_thumbnails(&mut app);
 
     for (source, slot) in [(0, 2), (0, 1)] {
-        let _ = app.update(Message::SidebarPageDrag {
+        let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::PageDrag {
             source,
             slot,
             scroll: 0.0,
             clone: false,
             commit: false,
-        });
+        }));
         assert_eq!(app.document().unwrap().id, opened);
         assert_eq!(app.tab.edits.current().order.as_sources(), &[0, 1, 2]);
         assert!(!app.document_busy());
@@ -2595,13 +2603,13 @@ fn sidebar_drag_previews_order_and_commits_once_on_release() {
     }
     assert_eq!(app.tab.order.as_sources(), &[1, 0, 2]);
 
-    let _ = app.update(Message::SidebarPageDrag {
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::PageDrag {
         source: 0,
         slot: 1,
         scroll: 0.0,
         clone: false,
         commit: true,
-    });
+    }));
     assert!(app.document_busy());
     assert_eq!(app.tab.edits.current().order.as_sources(), &[1, 0, 2]);
 
@@ -2636,13 +2644,13 @@ fn chained_edits_keep_source_identity_for_selection_and_navigation() {
     let _ = app.update(Message::SetView(ViewMode::Organizer));
 
     let before_reorder = app.document().unwrap().id;
-    let _ = app.update(Message::OrganizerDrag {
+    let _ = app.update(Message::Organizer(crate::ui::organizer::Message::Drag {
         source: 0,
         slot: 2,
         scroll: 0.0,
         clone: false,
         commit: true,
-    });
+    }));
     settle(&mut app, |app| {
         !app.document_busy() && app.document().is_some_and(|doc| doc.id != before_reorder)
     });
@@ -2656,22 +2664,22 @@ fn chained_edits_keep_source_identity_for_selection_and_navigation() {
     assert_eq!(app.tab.order.as_sources(), &[1, 2]);
     assert_eq!(app.tab.viewer.page_count(), 2);
 
-    let _ = app.update(Message::OrganizerClicked {
+    let _ = app.update(Message::Organizer(crate::ui::organizer::Message::Clicked {
         slot: 0,
         modifiers: keyboard::Modifiers::default(),
         double_click: true,
-    });
+    }));
     assert_eq!(app.tab.viewer.current_page(), 0);
     let _ = app.update(Message::SetView(ViewMode::Organizer));
 
     let before_second_reorder = app.document().unwrap().id;
-    let _ = app.update(Message::OrganizerDrag {
+    let _ = app.update(Message::Organizer(crate::ui::organizer::Message::Drag {
         source: 2,
         slot: 0,
         scroll: 0.0,
         clone: false,
         commit: true,
-    });
+    }));
     settle(&mut app, |app| {
         !app.document_busy()
             && app
@@ -2679,16 +2687,18 @@ fn chained_edits_keep_source_identity_for_selection_and_navigation() {
                 .is_some_and(|doc| doc.id != before_second_reorder)
     });
     assert_eq!(app.tab.order.as_sources(), &[2, 1]);
-    let _ = app.update(Message::OrganizerClicked {
+    let _ = app.update(Message::Organizer(crate::ui::organizer::Message::Clicked {
         slot: 0,
         modifiers: keyboard::Modifiers::default(),
         double_click: false,
-    });
+    }));
     assert_eq!(app.target_slots(), [0]);
     assert_thumbnail_source(&app, 0, 2);
     assert_thumbnail_source(&app, 1, 1);
 
-    let _ = app.update(Message::SidebarPageClicked { source: 2 });
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::PageClicked {
+        source: 2,
+    }));
     assert_eq!(app.tab.viewer.current_page(), 0);
 
     let before_undo = app.document().unwrap().id;
@@ -2798,10 +2808,10 @@ fn finds_as_the_query_is_typed() {
 
     settle(&mut app, |app| app.document().is_some());
 
-    let _ = app.update(Message::Find);
+    let _ = app.update(Message::Find(crate::app::FindMessage::Open));
 
     for query in ["p", "pa", "paragraph"] {
-        let _ = app.update(Message::FindInput(query.into()));
+        let _ = app.update(Message::Find(crate::app::FindMessage::Input(query.into())));
     }
 
     settle(&mut app, |app| !app.tab.find.searching);
@@ -2821,9 +2831,13 @@ fn sidebar_resize_clamps_cancels_on_escape_and_resets() {
     app.tab.viewer.set_viewport(initial_viewport);
 
     // Preview widens sidebar and narrows reader viewport.
-    let _ = app.update(Message::SidebarResize(sidebar::Resize::Begin));
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::Resize(
+        sidebar::Resize::Begin,
+    )));
     assert!(app.sidebar_resizing());
-    let _ = app.update(Message::SidebarResize(sidebar::Resize::Preview(400.0)));
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::Resize(
+        sidebar::Resize::Preview(400.0),
+    )));
     assert_eq!(app.sidebar.width, Some(400.0));
     assert_eq!(
         app.tab.viewer.viewport(),
@@ -2839,8 +2853,12 @@ fn sidebar_resize_clamps_cancels_on_escape_and_resets() {
     assert!(app.tab.find.open);
 
     // Commit clamps to 45% of window width.
-    let _ = app.update(Message::SidebarResize(sidebar::Resize::Begin));
-    let _ = app.update(Message::SidebarResize(sidebar::Resize::Commit(9999.0)));
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::Resize(
+        sidebar::Resize::Begin,
+    )));
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::Resize(
+        sidebar::Resize::Commit(9999.0),
+    )));
     assert!(!app.sidebar_resizing());
     assert_eq!(
         app.sidebar.width,
@@ -2860,16 +2878,20 @@ fn sidebar_resize_clamps_cancels_on_escape_and_resets() {
     );
 
     // Dragging back near minimum snaps back to responsive default (None).
-    let _ = app.update(Message::SidebarResize(sidebar::Resize::Commit(
-        theme::SIDEBAR_WIDTH + 0.5,
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::Resize(
+        sidebar::Resize::Commit(theme::SIDEBAR_WIDTH + 0.5),
     )));
     assert_eq!(app.sidebar.width, None);
     assert_eq!(app.tab.viewer.viewport(), initial_viewport);
 
     // Reset restores default width from a widened state.
-    let _ = app.update(Message::SidebarResize(sidebar::Resize::Commit(380.0)));
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::Resize(
+        sidebar::Resize::Commit(380.0),
+    )));
     assert_eq!(app.sidebar.width, Some(380.0));
-    let _ = app.update(Message::SidebarResize(sidebar::Resize::Reset));
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::Resize(
+        sidebar::Resize::Reset,
+    )));
     assert_eq!(app.sidebar.width, None);
     assert_eq!(app.tab.viewer.viewport(), initial_viewport);
 }
@@ -3115,7 +3137,9 @@ fn close_document_menu_item_closes_active_document_without_exiting() {
         app.dialog.as_ref().map(|dialog| dialog.kind),
         Some(dialog::Kind::Leave)
     );
-    let _ = app.update(Message::LeaveChoice(LeaveChoice::Discard));
+    let _ = app.update(Message::Dialog(crate::ui::dialog::Message::Leave(
+        LeaveChoice::Discard,
+    )));
     assert!(app.document().is_none());
     assert!(!app.tab.edits.dirty());
 }
@@ -3508,7 +3532,9 @@ fn annotation_dirty_leave_prompt_save_reopen_and_raster_export_respect_eye_toggl
     // Trying to close the dirty annotated document shows the unsaved Leave dialog; choosing Save persists!
     let _ = app.update(Message::CloseDocument);
     assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Leave);
-    let _ = app.update(Message::LeaveChoice(LeaveChoice::Save));
+    let _ = app.update(Message::Dialog(crate::ui::dialog::Message::Leave(
+        LeaveChoice::Save,
+    )));
     settle(&mut app, |a| !a.document_busy() && a.document().is_none());
     assert!(!app.is_dirty());
 
@@ -3773,361 +3799,6 @@ fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edi
 }
 
 #[test]
-fn windows_opening_the_eleventh_document_reveals_its_tab() {
-    let sample = fixture_path();
-    let next = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/geometry.pdf");
-    let (mut app, _) = App::boot(Options {
-        file: Some(sample),
-        chrome: Some(theme::ChromeStyle::Windows),
-        window_size: Some(Size::new(1360.0, 870.0)),
-        ..Options::default()
-    });
-    settle(&mut app, |a| a.document().is_some());
-    for i in 2..=10 {
-        app.tab_slots
-            .push(tabs::TabSlot::demo(format!("doc-{i}.pdf"), false));
-    }
-    let _ = app.update(Message::Open(Some(next.clone())));
-    settle(&mut app, |a| {
-        a.document().is_some_and(|doc| doc.path == next)
-    });
-    assert_eq!(app.active_tab_index(), 10);
-    let (idx, x, width) = ui::tabs::drag_slots(&app)[10];
-    let track = ui::tabs::WindowsTabTrack::for_window(&app);
-    let viewport_x = track.origin + track.offset;
-    assert_eq!(idx, 10);
-    assert!(track.offset > 0.0 && width >= 88.0);
-    assert!(x >= viewport_x && x + width <= viewport_x + track.viewport + 0.01);
-}
-
-#[test]
-fn wheel_preference_follows_page_edits_and_numbered_tab_switches() {
-    let image = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/icon/folio.png");
-    let (mut app, _) = App::boot(Options {
-        file: Some(image),
-        ..Options::default()
-    });
-    let _ = app.update(Message::SetSinglePageWheel(WheelBehavior::Zoom));
-    settle(&mut app, |a| a.tab.viewer.page_count() == 1);
-    assert!(app.tab.viewer.wheel_zoom_default());
-
-    let _ = app.update(Message::InsertBlankPage);
-    settle(&mut app, |a| a.tab.viewer.page_count() == 2);
-    assert!(!app.tab.viewer.wheel_zoom_default());
-    let _ = app.update(Message::Undo);
-    settle(&mut app, |a| a.tab.viewer.page_count() == 1);
-    assert!(app.tab.viewer.wheel_zoom_default());
-
-    let _ = app.update(Message::Open(Some(fixture_path())));
-    settle(&mut app, |a| a.tab.viewer.page_count() > 1);
-    assert!(!app.tab.viewer.wheel_zoom_default());
-    let _ = app.update(Message::SetSinglePageWheel(WheelBehavior::Scroll));
-    let _ = app.key_pressed(Key::Character("1".into()), keyboard::Modifiers::COMMAND);
-    assert_eq!(app.tab.viewer.page_count(), 1);
-    assert!(!app.tab.viewer.wheel_zoom_default());
-    let _ = app.key_pressed(Key::Character("9".into()), keyboard::Modifiers::COMMAND);
-    assert_eq!(app.tab.document_path(), Some(fixture_path().as_path()));
-}
-
-#[test]
-fn multi_tab_open_dedup_switch_preserve_state_and_dirty_close_protection() {
-    let root = std::env::temp_dir().join(format!("folio-multitab-e2e-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let doc_a = root.join("doc-a.pdf");
-    let doc_b = root.join("doc-b.pdf");
-    std::fs::copy(fixture_path(), &doc_a).unwrap();
-    std::fs::copy(fixture_path(), &doc_b).unwrap();
-
-    let (mut app, _) = App::boot(Options {
-        file: Some(doc_a.clone()),
-        chrome: Some(theme::ChromeStyle::MacOs),
-        ..Options::default()
-    });
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some()
-    });
-
-    // Single document: 1 tab slot, tab bar hidden (`secondary_toolbar_height == 0.0`).
-    assert_eq!(app.tab_entries().len(), 1);
-    assert_eq!(app.secondary_toolbar_height(), 0.0);
-
-    // Navigate to page 2 and make an edit on doc A.
-    app.tab.viewer.go_to_page(2);
-    let _ = app.update(Message::Rotate(1));
-    settle(&mut app, |a| !a.document_busy());
-    assert!(app.is_dirty());
-
-    // Open doc B -> opens in a 2nd tab without losing doc A's unsaved edit!
-    let _ = app.update(Message::Open(Some(doc_b.clone())));
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
-    });
-    assert_eq!(app.tab_entries().len(), 2);
-    assert_eq!(app.active_tab_index(), 1);
-    assert_eq!(app.secondary_toolbar_height(), theme::TAB_BAR_HEIGHT);
-    assert!(!app.is_dirty());
-    assert!(app.tab_entries()[0].dirty);
-    assert!(!app.tab_entries()[1].dirty);
-
-    // Opening doc A again deduplicates and switches straight back to tab 0,
-    // preserving page 2 and unsaved edit without reloading!
-    let _ = app.update(Message::Open(Some(doc_a.clone())));
-    assert_eq!(app.tab_entries().len(), 2);
-    assert_eq!(app.active_tab_index(), 0);
-    assert_eq!(app.document().unwrap().path, doc_a);
-    assert_eq!(app.tab.viewer.current_page(), 2);
-    assert!(app.is_dirty());
-
-    // StepTab cycles cleanly to tab 1.
-    let _ = app.update(Message::StepTab(1));
-    assert_eq!(app.active_tab_index(), 1);
-    assert_eq!(app.document().unwrap().path, doc_b);
-
-    // Closing dormant dirty tab 0 switches to tab 0 and prompts Kind::Leave!
-    let _ = app.update(Message::CloseTab(app.tab_slots[0].id));
-    assert_eq!(app.active_tab_index(), 0);
-    assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Leave);
-
-    // Choosing Discard closes tab 0 and activates tab 1 (single tab -> bar hides!).
-    let _ = app.update(Message::LeaveChoice(LeaveChoice::Discard));
-    assert_eq!(app.tab_entries().len(), 1);
-    assert_eq!(app.active_tab_index(), 0);
-    assert_eq!(app.document().unwrap().path, doc_b);
-    assert_eq!(app.secondary_toolbar_height(), 0.0);
-
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[test]
-fn tab_drag_tear_off_and_drag_back_cancel_animate_remaining_tab_width() {
-    let root = std::env::temp_dir().join(format!("folio-tab-drag-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let doc_a = root.join("alpha.pdf");
-    let doc_b = root.join("beta.pdf");
-    std::fs::copy(fixture_path(), &doc_a).unwrap();
-    std::fs::copy(fixture_path(), &doc_b).unwrap();
-
-    let (mut app, _) = App::boot(Options {
-        file: Some(doc_a.clone()),
-        extra_files: vec![doc_b.clone()],
-        chrome: Some(theme::ChromeStyle::MacOs),
-        ..Options::default()
-    });
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some()
-    });
-    assert_eq!(app.tab_entries().len(), 2);
-    assert_eq!(app.secondary_toolbar_height(), theme::TAB_BAR_HEIGHT);
-
-    let rect = ui::tabs::bar_rect(&app, app.window_size.width);
-    let inside = Point::new(rect.x + rect.width * 0.75, rect.y + rect.height * 0.5);
-    let outside = Point::new(
-        inside.x,
-        rect.y + rect.height + tabs::TAB_DETACH_DISTANCE + 24.0,
-    );
-
-    // 1. Press tab 1 and drag outside the tab bar -> enters detached preview and
-    //    shrinks tab 1's width weight toward 0.0 so tab 0 expands to full width.
-    let _ = app.update(Message::TabPress(app.tab_slots[1].id));
-    let _ = app.update(Message::TabDragMove(inside));
-    let _ = app.update(Message::TabDragMove(outside));
-    assert!(app.tab_drag.is_some_and(|d| d.detached));
-    assert_eq!(app.tab_slots[1].width.to, 0.0);
-
-    let after_detach =
-        Instant::now() + crate::motion::duration::TAB_DETACH + Duration::from_millis(20);
-    let _ = app.update(Message::Animate(after_detach));
-    assert!(app.tab_slots[1].width.value <= 0.01);
-    assert_eq!(app.tab_slots[0].width.value, 1.0);
-    assert!((app.tab_drag.unwrap().detach_morph.value - 1.0).abs() < 0.01);
-    // Before release, the 2-tab bar is still present with tab 0 expanded.
-    assert_eq!(app.tab_slots.len(), 2);
-
-    // 2. Drag back into the tab bar without releasing -> cancels tear-off and
-    //    restores tab 1's width weight toward 1.0 so tab 0 shrinks back to make room.
-    let _ = app.update(Message::TabDragMove(inside));
-    assert!(app.tab_drag.is_some_and(|d| !d.detached));
-    assert_eq!(app.tab_slots[1].width.to, 1.0);
-
-    let after_reattach =
-        Instant::now() + crate::motion::duration::TAB_DETACH + Duration::from_millis(20);
-    let _ = app.update(Message::Animate(after_reattach));
-    assert!((app.tab_slots[1].width.value - 1.0).abs() < 0.01);
-    assert!(app.tab_drag.unwrap().detach_morph.value <= 0.01);
-
-    // Release inside -> stays 2 tabs.
-    let _ = app.update(Message::TabDragRelease);
-    assert!(app.tab_drag.is_none());
-    assert_eq!(app.tab_slots.len(), 2);
-
-    // 3. Drag outside again and release. The tab stays until the host window is
-    //    ready; releasing only asks for that transfer.
-    let _ = app.update(Message::TabPress(app.tab_slots[1].id));
-    let _ = app.update(Message::TabDragMove(inside));
-    let _ = app.update(Message::TabDragMove(outside));
-    let _ = app.update(Message::TabDragRelease);
-    assert!(app.tab_drag.is_none());
-    assert_eq!(app.tab_slots.len(), 2);
-    assert_eq!(app.active_tab_index(), 1);
-    assert_eq!(app.tab_slots[1].width.to, 0.0);
-
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[test]
-fn multi_file_drop_opens_first_active_and_rest_in_background_without_flicker() {
-    let root = std::env::temp_dir().join(format!("folio-multidrop-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let doc_a = root.join("one.pdf");
-    let doc_b = root.join("two.pdf");
-    let doc_c = root.join("three.pdf");
-    std::fs::copy(fixture_path(), &doc_a).unwrap();
-    std::fs::copy(fixture_path(), &doc_b).unwrap();
-    std::fs::copy(fixture_path(), &doc_c).unwrap();
-
-    let (mut app, _) = App::boot(Options {
-        chrome: Some(theme::ChromeStyle::MacOs),
-        ..Options::default()
-    });
-    let canvas = Point::new(800.0, 420.0);
-
-    // Drop three files simultaneously onto the canvas.
-    let _ = app.update(Message::DropAt {
-        path: doc_a.clone(),
-        point: Some(canvas),
-    });
-    let _ = app.update(Message::DropAt {
-        path: doc_b.clone(),
-        point: Some(canvas),
-    });
-    let _ = app.update(Message::DropAt {
-        path: doc_c.clone(),
-        point: Some(canvas),
-    });
-
-    // All three tabs are registered immediately; only the first is active (no rapid flicker).
-    assert_eq!(app.tab_entries().len(), 3);
-    assert_eq!(app.active_tab_index(), 0);
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some()
-    });
-    assert_eq!(app.document().unwrap().path, doc_a);
-
-    // Switching to background tab 2 immediately displays doc_c once settled.
-    let _ = app.update(Message::TabPress(app.tab_slots[2].id));
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some()
-    });
-    assert_eq!(app.active_tab_index(), 2);
-    assert_eq!(app.document().unwrap().path, doc_c);
-
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[test]
-fn open_in_tabs_toggle_controls_external_open_tab_vs_separate_window() {
-    let root = std::env::temp_dir().join(format!("folio-open-tabs-pref-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let doc_a = root.join("a.pdf");
-    let doc_b = root.join("b.pdf");
-    let doc_c = root.join("c.pdf");
-    std::fs::copy(fixture_path(), &doc_a).unwrap();
-    std::fs::copy(fixture_path(), &doc_b).unwrap();
-    std::fs::copy(fixture_path(), &doc_c).unwrap();
-
-    let (mut app, _) = App::boot(Options {
-        file: Some(doc_a.clone()),
-        chrome: Some(theme::ChromeStyle::MacOs),
-        ..Options::default()
-    });
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some()
-    });
-    assert!(app.open_in_tabs);
-
-    // With open_in_tabs = true: external open adds a tab in the current window.
-    let _ = app.update(Message::OpenExternal(doc_b.clone()));
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
-    });
-    assert_eq!(app.tab_entries().len(), 2);
-
-    // Toggle open_in_tabs -> false: external open does NOT add a 3rd tab to this window.
-    let _ = app.update(Message::ToggleOpenInTabs);
-    assert!(!app.open_in_tabs);
-    let _ = app.update(Message::OpenExternal(doc_c.clone()));
-    assert_eq!(app.tab_entries().len(), 2);
-
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[test]
-fn tab_drag_reorders_tabs_inside_bar_and_preserves_active_tab() {
-    let root = std::env::temp_dir().join(format!("folio-tab-reorder-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let doc_a = root.join("one.pdf");
-    let doc_b = root.join("two.pdf");
-    let doc_c = root.join("three.pdf");
-    std::fs::copy(fixture_path(), &doc_a).unwrap();
-    std::fs::copy(fixture_path(), &doc_b).unwrap();
-    std::fs::copy(fixture_path(), &doc_c).unwrap();
-
-    let (mut app, _) = App::boot(Options {
-        file: Some(doc_a.clone()),
-        extra_files: vec![doc_b.clone(), doc_c.clone()],
-        chrome: Some(theme::ChromeStyle::MacOs),
-        ..Options::default()
-    });
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some()
-    });
-    assert_eq!(app.tab_entries().len(), 3);
-    assert_eq!(app.tab_entries()[0].title, "one.pdf");
-    assert_eq!(app.tab_entries()[1].title, "two.pdf");
-    assert_eq!(app.tab_entries()[2].title, "three.pdf");
-
-    let rect = ui::tabs::bar_rect(&app, app.window_size.width);
-    let slot0 = Point::new(rect.x + rect.width * 0.16, rect.y + rect.height * 0.5);
-    let slot2 = Point::new(rect.x + rect.width * 0.84, rect.y + rect.height * 0.5);
-
-    let original = app.tab_slots[0].id;
-    let queued_close = Message::CloseTab(original);
-
-    // Drag tab 0 ("one.pdf") horizontally inside the bar to slot 2.
-    let _ = app.update(Message::TabPress(app.tab_slots[0].id));
-    let _ = app.update(Message::TabDragMove(slot0));
-    let _ = app.update(Message::TabDragMove(slot2));
-    // Displaced tabs get a positive FLIP slide_x offset that animates smoothly to 0.
-    assert!(app.tab_entries()[0].slide_x > 1.0);
-    assert!(app.tab_entries()[1].slide_x > 1.0);
-    let _ = app.update(Message::TabDragRelease);
-
-    let settled = Instant::now() + crate::motion::duration::TAB_REORDER + Duration::from_millis(20);
-    let _ = app.update(Message::Animate(settled));
-    assert!(app.tab_entries().iter().all(|e| e.slide_x.abs() < 0.01));
-
-    assert_eq!(app.tab_entries()[0].title, "two.pdf");
-    assert_eq!(app.tab_entries()[1].title, "three.pdf");
-    assert_eq!(app.tab_entries()[2].title, "one.pdf");
-    assert_eq!(app.active_tab_index(), 2);
-    assert_eq!(app.document().unwrap().path, doc_a);
-
-    assert_eq!(app.active_tab_id, Some(original));
-    let _ = app.update(queued_close);
-    assert_eq!(app.tab_entries().len(), 2);
-    assert!(app.live_tab_index(original).is_none());
-    let _ = app.update(Message::CloseTab(original));
-    assert_eq!(app.tab_entries().len(), 2);
-
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[test]
 fn insert_blank_page_adds_page_after_active_and_undoes_cleanly() {
     let (mut app, _) = App::boot(Options {
         file: Some(fixture_path()),
@@ -4171,36 +3842,36 @@ fn alt_drag_clones_page_with_mid_drag_flyback_and_undo() {
     assert_eq!(app.tab.order.as_sources(), &[0, 1, 2]);
 
     // Normal move-drag previews reordering source 0 to slot 2.
-    let _ = app.update(Message::SidebarPageDrag {
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::PageDrag {
         source: 0,
         slot: 2,
         scroll: 0.0,
         clone: false,
         commit: false,
-    });
+    }));
     assert_eq!(app.tab.order.as_sources(), &[1, 2, 0]);
     assert_eq!(app.clone_drag_slot_for(file_drop::Zone::Sidebar), None);
 
     // Pressing Alt mid-drag restores original order (triggering FLIP fly-back)
     // and opens a clone insertion gap at slot 2.
-    let _ = app.update(Message::SidebarPageDrag {
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::PageDrag {
         source: 0,
         slot: 2,
         scroll: 0.0,
         clone: true,
         commit: false,
-    });
+    }));
     assert_eq!(app.tab.order.as_sources(), &[0, 1, 2]);
     assert_eq!(app.clone_drag_slot_for(file_drop::Zone::Sidebar), Some(2));
 
     // Releasing with Alt held clones source 0 at slot 2.
-    let _ = app.update(Message::SidebarPageDrag {
+    let _ = app.update(Message::Sidebar(crate::ui::sidebar::Message::PageDrag {
         source: 0,
         slot: 2,
         scroll: 0.0,
         clone: true,
         commit: true,
-    });
+    }));
     assert!(app.document_busy());
     settle(&mut app, |a| !a.document_busy());
     assert_eq!(app.tab.viewer.page_count(), 4);
@@ -4273,11 +3944,11 @@ fn organizer_selection_syncs_and_animates_sidebar_when_manually_opened() {
     assert_eq!(app.sidebar.offset, 0.0);
 
     // Click page 3 in Organizer: sidebar smoothly animates to reveal it.
-    let _ = app.update(Message::OrganizerClicked {
+    let _ = app.update(Message::Organizer(crate::ui::organizer::Message::Clicked {
         slot: 2,
         modifiers: keyboard::Modifiers::default(),
         double_click: false,
-    });
+    }));
     assert!(app.sidebar.scrolling());
     let start = Instant::now();
     for step in 1..=40 {
@@ -4557,288 +4228,6 @@ fn trackpad_magnify_and_smart_magnify_handle_reader_organizer_and_guards() {
 }
 
 #[test]
-fn switching_tabs_preserves_crop_session_per_tab() {
-    let dir = std::env::temp_dir().join(format!(
-        "folio-crop-tab-preserve-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let doc_a = dir.join("doc-a.pdf");
-    let doc_b = dir.join("doc-b.pdf");
-    std::fs::copy(fixture_path(), &doc_a).unwrap();
-    std::fs::copy(fixture_path(), &doc_b).unwrap();
-
-    let (mut app, _) = App::boot(Options {
-        file: Some(doc_a.clone()),
-        ..Options::default()
-    });
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some()
-    });
-
-    // Open a second tab and wait for it to load, then switch back to Tab 0.
-    let _ = app.update(Message::OpenExternal(doc_b.clone()));
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
-    });
-    assert_eq!(app.tab_slots.len(), 2);
-    assert_eq!(app.active_tab_index(), 1);
-
-    let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
-    assert_eq!(app.active_tab_index(), 0);
-
-    // Enable crop mode on Tab 0.
-    let _ = app.update(Message::CropToggle);
-    assert!(app.tab.crop.is_some());
-
-    // Switch to Tab 1: crop must be None.
-    let _ = app.update(Message::SelectTab(app.tab_slots[1].id));
-    assert_eq!(app.active_tab_index(), 1);
-    assert!(app.tab.crop.is_none());
-
-    // Switch back to Tab 0: crop must be preserved.
-    let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
-    assert_eq!(app.active_tab_index(), 0);
-    assert!(app.tab.crop.is_some());
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn closing_tab_with_active_crop_does_not_leak_crop_to_next_tab() {
-    let dir = std::env::temp_dir().join(format!(
-        "folio-crop-tab-close-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let doc_a = dir.join("doc-a.pdf");
-    let doc_b = dir.join("doc-b.pdf");
-    std::fs::copy(fixture_path(), &doc_a).unwrap();
-    std::fs::copy(fixture_path(), &doc_b).unwrap();
-
-    let (mut app, _) = App::boot(Options {
-        file: Some(doc_a.clone()),
-        ..Options::default()
-    });
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some()
-    });
-
-    let _ = app.update(Message::OpenExternal(doc_b.clone()));
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
-    });
-    let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
-    assert_eq!(app.active_tab_index(), 0);
-
-    // Enable crop mode on Tab 0, then close Tab 0.
-    let _ = app.update(Message::CropToggle);
-    assert!(app.tab.crop.is_some());
-
-    let _ = app.update(Message::CloseTab(app.tab_slots[0].id));
-    assert!(
-        app.tab.crop.is_none(),
-        "Closing a tab with active crop must not leak the crop session to the newly activated tab"
-    );
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn dormant_tab_events_do_not_wake_active_tab_and_drain_on_return() {
-    let dir = std::env::temp_dir().join(format!(
-        "folio-dormant-wake-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let doc_a = dir.join("doc-a.pdf");
-    let doc_b = dir.join("doc-b.pdf");
-    std::fs::copy(fixture_path(), &doc_a).unwrap();
-    std::fs::copy(fixture_path(), &doc_b).unwrap();
-
-    let (mut app, _) = App::boot(Options {
-        file: Some(doc_a.clone()),
-        ..Options::default()
-    });
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some()
-    });
-    let _ = app.update(Message::OpenExternal(doc_b.clone()));
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
-    });
-    assert_eq!(app.active_tab_index(), 1);
-
-    let original = app.tab_slots[0].id;
-    let other = app.tab_slots[1].id;
-    let worker_events = app.tab.get(original).unwrap().active_flag.clone();
-    assert!(app.tab.get(other).is_some());
-
-    // Tab 0 is dormant: its active_flag must be false, while active Tab 1 is true.
-    let dormant = app
-        .tab
-        .get(app.tab_slots[0].id)
-        .expect("tab 0 should hold a dormant session");
-    assert!(!dormant.active_flag.load(Ordering::Acquire));
-    assert!(app.tab.active_flag.load(Ordering::Acquire));
-
-    // Drain any settled events and verify active tab's pending stays false.
-    let _ = app.drain();
-    assert!(!app.tab.pending.load(Ordering::Acquire));
-
-    // Switch back to Tab 0: active_flag must be restored to true.
-    let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
-    assert_eq!(app.active_tab_index(), 0);
-    assert!(Arc::ptr_eq(
-        &worker_events,
-        &app.tab.get(original).unwrap().active_flag
-    ));
-    assert!(app.tab.active_flag.load(Ordering::Acquire));
-    let dormant_b = app
-        .tab
-        .get(app.tab_slots[1].id)
-        .expect("tab 1 should hold a dormant session");
-    assert!(!dormant_b.active_flag.load(Ordering::Acquire));
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn select_tab_and_tab_press_blocked_while_opening() {
-    let dir = std::env::temp_dir().join(format!(
-        "folio-opening-guard-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let doc_a = dir.join("doc-a.pdf");
-    let doc_b = dir.join("doc-b.pdf");
-    std::fs::copy(fixture_path(), &doc_a).unwrap();
-    std::fs::copy(fixture_path(), &doc_b).unwrap();
-
-    let (mut app, _) = App::boot(Options {
-        file: Some(doc_a.clone()),
-        ..Options::default()
-    });
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some()
-    });
-    let _ = app.update(Message::OpenExternal(doc_b.clone()));
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
-    });
-    let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
-    assert_eq!(app.active_tab_index(), 0);
-
-    // Simulate an in-flight document open on Tab 0.
-    app.tab.opening = Some(Opening {
-        request: 999,
-        path: doc_a.clone(),
-    });
-    app.toast = None;
-
-    let _ = app.update(Message::SelectTab(app.tab_slots[1].id));
-    assert_eq!(app.active_tab_index(), 0);
-    assert!(app.toast.is_some());
-
-    app.toast = None;
-    let _ = app.update(Message::TabPress(app.tab_slots[1].id));
-    assert_eq!(app.active_tab_index(), 0);
-    assert!(app.tab_drag.is_none());
-    assert!(app.toast.is_some());
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn switching_tabs_invalidates_inflight_dialog_serial() {
-    let dir = std::env::temp_dir().join(format!(
-        "folio-dialog-serial-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let doc_a = dir.join("doc-a.pdf");
-    let doc_b = dir.join("doc-b.pdf");
-    std::fs::copy(fixture_path(), &doc_a).unwrap();
-    std::fs::copy(fixture_path(), &doc_b).unwrap();
-
-    let (mut app, _) = App::boot(Options {
-        file: Some(doc_a.clone()),
-        ..Options::default()
-    });
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some()
-    });
-    let _ = app.update(Message::OpenExternal(doc_b.clone()));
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
-    });
-    let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
-    assert_eq!(app.active_tab_index(), 0);
-
-    let serial_before = app.jobs.dialog_serial;
-    let _ = app.update(Message::SelectTab(app.tab_slots[1].id));
-    assert_eq!(app.active_tab_index(), 1);
-    assert!(app.jobs.dialog_serial > serial_before);
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn external_open_while_document_busy_queues_background_tab() {
-    let dir = std::env::temp_dir().join(format!(
-        "folio-busy-external-open-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let doc_a = dir.join("doc-a.pdf");
-    let doc_b = dir.join("doc-b.pdf");
-    std::fs::copy(fixture_path(), &doc_a).unwrap();
-    std::fs::copy(fixture_path(), &doc_b).unwrap();
-
-    let (mut app, _) = App::boot(Options {
-        file: Some(doc_a.clone()),
-        ..Options::default()
-    });
-    settle(&mut app, |a| {
-        a.tab.opening.is_none() && a.document().is_some()
-    });
-    let doc_id = app.document().unwrap().id;
-    app.tab.pending_job = Some(PendingJob {
-        request: 42,
-        doc: doc_id,
-        kind: engine::JobKind::Save,
-        path: doc_a.clone(),
-    });
-    assert!(app.document_busy());
-
-    let _ = app.update(Message::OpenExternal(doc_b.clone()));
-    assert_eq!(app.active_tab_index(), 0);
-    assert_eq!(app.tab_slots.len(), 2);
-    assert_eq!(app.tab_slots[1].path.as_deref(), Some(doc_b.as_path()));
-    assert!(app.tab.get(app.tab_slots[1].id).is_none());
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn print_events_deliver_across_tab_switch_and_tab_close() {
     let dir = std::env::temp_dir().join(format!(
         "folio-print-cross-tab-{}",
@@ -4864,7 +4253,9 @@ fn print_events_deliver_across_tab_switch_and_tab_close() {
     settle(&mut app, |a| {
         a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
     });
-    let _ = app.update(Message::SelectTab(app.tab_slots[0].id));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(
+        app.tab_slots[0].id,
+    )));
     assert_eq!(app.active_tab_index(), 0);
 
     // Start a print job on Tab 0.
@@ -4878,9 +4269,13 @@ fn print_events_deliver_across_tab_switch_and_tab_close() {
     app.set_print_toast("正在打印…", 0.0);
 
     // Switch to Tab 1 and close Tab 0 while print is still in flight.
-    let _ = app.update(Message::SelectTab(app.tab_slots[1].id));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(
+        app.tab_slots[1].id,
+    )));
     assert_eq!(app.active_tab_index(), 1);
-    let _ = app.update(Message::CloseTab(app.tab_slots[0].id));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Close(
+        app.tab_slots[0].id,
+    )));
     assert_eq!(app.tab_slots.len(), 1);
     assert!(app.jobs.pending_print.is_some());
 
@@ -5081,3 +4476,5 @@ fn native_window_events_only_change_the_window_that_owns_them() {
     let _ = app.update(event(app.window_rt.id));
     assert_eq!(app.window_size, size);
 }
+
+include!("tab_tests.rs");

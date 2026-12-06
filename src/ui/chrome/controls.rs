@@ -291,7 +291,7 @@ pub(super) fn read_tools_at(
                 let grid_slider = slider(
                     organizer::MIN_TRACK..=organizer::MAX_TRACK,
                     app.tab.organizer.track,
-                    Message::GridSize,
+                    |track| Message::Organizer(crate::ui::organizer::Message::GridSize(track)),
                 )
                 .step(10.0_f32)
                 .width(SLIDER_WIDTH)
@@ -302,7 +302,9 @@ pub(super) fn read_tools_at(
                     app,
                     ToolbarControl::Grid,
                     readout,
-                    Message::GridSize(organizer::DEFAULT_TRACK),
+                    Message::Organizer(crate::ui::organizer::Message::GridSize(
+                        organizer::DEFAULT_TRACK,
+                    )),
                     lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
                     grid_slider.into(),
                     None,
@@ -312,7 +314,9 @@ pub(super) fn read_tools_at(
                     app,
                     ToolbarControl::Grid,
                     readout,
-                    Message::GridSize(organizer::DEFAULT_TRACK),
+                    Message::Organizer(crate::ui::organizer::Message::GridSize(
+                        organizer::DEFAULT_TRACK,
+                    )),
                     lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
                     None,
                 ));
@@ -360,7 +364,7 @@ pub(super) fn read_tools_at(
                 ToolbarControl::Crop,
                 Icon::Crop,
                 lang.pick("裁切页面", "Crop pages"),
-                (editable && has_target).then_some(Message::CropToggle),
+                (editable && has_target).then_some(Message::Crop(crate::ui::crop::Message::Toggle)),
                 app.tab.crop.is_some(),
             ))
             .push(tool(
@@ -403,7 +407,13 @@ const ACTION_ITEMS: &[ActionItem] = &[
         icon: Icon::Search,
         label_zh: "查找",
         label_en: "Find",
-        message: |app| app.tab.viewer.document().is_some().then_some(Message::Find),
+        message: |app| {
+            app.tab
+                .viewer
+                .document()
+                .is_some()
+                .then_some(Message::Find(crate::app::FindMessage::Open))
+        },
     },
     ActionItem {
         control: ToolbarControl::Pin,

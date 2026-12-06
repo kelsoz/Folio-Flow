@@ -114,17 +114,17 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Gate<'_> {
             && cursor.is_over(layout.bounds())
             && matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_)))
         {
-            shell.publish(Message::SidebarStopWheel);
+            shell.publish(Message::Sidebar(crate::ui::sidebar::Message::StopWheel));
         }
         if cursor.is_over(layout.bounds())
             && let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event
         {
             let message = match (self.mode, *delta) {
                 (Mode::Sidebar { .. }, mouse::ScrollDelta::Lines { y, .. }) => {
-                    Message::SidebarWheel(-y * 56.0)
+                    Message::Sidebar(crate::ui::sidebar::Message::Wheel(-y * 56.0))
                 }
                 (Mode::Sidebar { .. }, mouse::ScrollDelta::Pixels { y, .. }) => {
-                    Message::SidebarTrackpadWheel(-y)
+                    Message::Sidebar(crate::ui::sidebar::Message::TrackpadWheel(-y))
                 }
                 (Mode::Tabs { .. }, delta) => {
                     let (x, y, unit) = match delta {
@@ -133,7 +133,9 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Gate<'_> {
                         }
                         mouse::ScrollDelta::Pixels { x, y } => (x, y, 1.0),
                     };
-                    Message::ScrollTabStrip(-unit * if x.abs() > y.abs() { x } else { y })
+                    Message::Tabs(crate::ui::tabs::Message::Scroll(
+                        -unit * if x.abs() > y.abs() { x } else { y },
+                    ))
                 }
             };
             shell.publish(message);

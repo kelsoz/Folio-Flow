@@ -329,18 +329,18 @@ mod tests {
         let scrolls: Vec<_> = ui
             .into_messages()
             .filter_map(|m| match m {
-                Message::ScrollTabStrip(dx) => Some(dx),
+                Message::Tabs(crate::ui::tabs::Message::Scroll(dx)) => Some(dx),
                 _ => None,
             })
             .collect();
         assert_eq!(scrolls, [88.0, 88.0]);
         for dx in scrolls {
-            let _ = app.update(Message::ScrollTabStrip(dx));
+            let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Scroll(dx)));
         }
         assert_eq!(app.tab_scroll_x, 176.0);
         assert_eq!(app.active_tab_index(), 0);
 
-        let _ = app.update(Message::SelectNumberedTab(9));
+        let _ = app.update(Message::Tabs(crate::ui::tabs::Message::SelectNumbered(9)));
         assert_eq!(app.active_tab_index(), 19);
         let slots = crate::ui::tabs::drag_slots(&app);
         let (_, x, width) = slots[19];
@@ -355,20 +355,29 @@ mod tests {
         ui.simulate(iced_test::simulator::click());
         assert!(
             ui.into_messages()
-                .any(|m| matches!(m, Message::TabPress(id) if id == app.tab_slots[19].id))
+                .any(|m| matches!(m, Message::Tabs(crate::ui::tabs::Message::Press(id)) if id == app.tab_slots[19].id))
         );
 
-        let _ = app.update(Message::TabPress(app.tab_slots[19].id));
-        let _ = app.update(Message::TabDragMove(last));
-        let _ = app.update(Message::TabDragMove(at(slots[17].1 + width / 2.0)));
-        let _ = app.update(Message::TabDragRelease);
+        let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Press(
+            app.tab_slots[19].id,
+        )));
+        let _ = app.update(Message::Tabs(crate::ui::tabs::Message::DragMove(last)));
+        let _ = app.update(Message::Tabs(crate::ui::tabs::Message::DragMove(at(slots
+            [17]
+        .1 + width
+            / 2.0))));
+        let _ = app.update(Message::Tabs(crate::ui::tabs::Message::DragRelease));
         assert_eq!(app.active_tab_index(), 17);
         assert_eq!(app.tab_slots[17].title, "doc-20.pdf");
-        let _ = app.update(Message::ScrollTabStrip(-10000.0));
+        let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Scroll(-10000.0)));
         assert_eq!(app.tab_scroll_x, 0.0);
-        let _ = app.update(Message::SelectTab(app.tab_slots[17].id));
+        let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(
+            app.tab_slots[17].id,
+        )));
         assert!(app.tab_scroll_x > 0.0);
-        let _ = app.update(Message::CloseTab(app.tab_slots[17].id));
+        let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Close(
+            app.tab_slots[17].id,
+        )));
         let (_, selected_x, selected_width) =
             crate::ui::tabs::drag_slots(&app)[app.active_tab_index()];
         assert!(selected_x >= rect.x && selected_x + selected_width <= rect.x + rect.width);

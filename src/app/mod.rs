@@ -5,7 +5,7 @@ mod events;
 mod file_dialog;
 pub(crate) mod macos_menu;
 pub(crate) mod native_window;
-mod navigation;
+pub(crate) mod navigation;
 mod presentation;
 mod shortcuts;
 pub(crate) mod tabs;
@@ -21,8 +21,8 @@ use types::{
 };
 pub(crate) use types::{EditAnimation, EditKind, Opening, PageEditAnimation};
 pub use types::{
-    Find, LeaveChoice, Message, Once, Options, Toast, ToastAction, Tone, ToolbarControl, ViewMode,
-    WindowAction,
+    Find, FindMessage, LeaveChoice, Message, Once, Options, Toast, ToastAction, Tone,
+    ToolbarControl, ViewMode, WindowAction,
 };
 
 use std::path::PathBuf;
@@ -908,12 +908,13 @@ impl App {
 
         if self.tab_drag.is_some() {
             subscriptions.push(iced::event::listen_with(|event, _, source| match event {
-                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                    window_input(source, Message::TabDragMove(position))
-                }
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => window_input(
+                    source,
+                    Message::Tabs(crate::ui::tabs::Message::DragMove(position)),
+                ),
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                     iced::mouse::Button::Left,
-                )) => window_input(source, Message::TabDragRelease),
+                )) => window_input(source, Message::Tabs(crate::ui::tabs::Message::DragRelease)),
                 _ => None,
             }));
         }
@@ -1001,7 +1002,7 @@ fn resolve_palette(
     palette.with_chrome(chrome).with_accent(accent)
 }
 
-fn step_match(modifiers: &keyboard::Modifiers) -> i8 {
+pub(crate) fn step_match(modifiers: &keyboard::Modifiers) -> i8 {
     if modifiers.shift() { -1 } else { 1 }
 }
 

@@ -352,14 +352,14 @@ impl App {
                             .map(|file| file.path().to_path_buf())
                     }
                 };
-                Message::DialogDestination {
+                Message::Dialog(crate::ui::dialog::Message::Destination {
                     tab,
                     doc: doc.id,
                     serial,
                     operation,
                     pages,
                     path,
-                }
+                })
             },
             |message| message,
         )

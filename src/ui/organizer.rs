@@ -14,7 +14,32 @@ use iced::mouse;
 use iced::widget::canvas::{self, Action, Frame, Geometry};
 use iced::{Element, Fill, Point, Rectangle, Size, border};
 
-use crate::app::{App, EditAnimation, EditKind, Message, ViewMode};
+#[derive(Debug, Clone)]
+pub enum Message {
+    Frame {
+        size: Size,
+        bounds: Rectangle,
+        animating: bool,
+    },
+    Scrolled(f32),
+    TrackpadWheel(f32),
+    ScrolledTo(f32),
+    Clicked {
+        slot: u32,
+        modifiers: keyboard::Modifiers,
+        double_click: bool,
+    },
+    Drag {
+        source: u32,
+        slot: u32,
+        scroll: f32,
+        clone: bool,
+        commit: bool,
+    },
+    GridSize(f32),
+}
+
+use crate::app::{App, EditAnimation, EditKind, Message as AppMessage, ViewMode};
 use crate::motion::Slide;
 use crate::ui::order::PageOrder;
 use crate::ui::viewer::Viewer;
@@ -467,7 +492,7 @@ impl GridGeometry {
     }
 }
 
-pub fn view(app: &App) -> Element<'_, Message> {
+pub fn view(app: &App) -> Element<'_, AppMessage> {
     let clone_slot = app.clone_drag_slot_for(file_drop::Zone::Organizer);
     let external_slot = app
         .external_drop
@@ -631,7 +656,7 @@ impl CanvasState {
     }
 }
 
-impl canvas::Program<Message> for Canvas<'_> {
+impl canvas::Program<AppMessage> for Canvas<'_> {
     type State = CanvasState;
 
     fn update(
@@ -640,7 +665,7 @@ impl canvas::Program<Message> for Canvas<'_> {
         event: &iced::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
-    ) -> Option<Action<Message>> {
+    ) -> Option<Action<AppMessage>> {
         match event {
             iced::Event::Window(iced::window::Event::RedrawRequested(now)) => {
                 let resized = state.bounds != bounds;
@@ -674,11 +699,11 @@ impl canvas::Program<Message> for Canvas<'_> {
 
                 if resized || moving != state.animating {
                     state.animating = moving;
-                    return Some(Action::publish(Message::OrganizerFrame {
+                    return Some(Action::publish(AppMessage::Organizer(Message::Frame {
                         size: bounds.size(),
                         bounds,
                         animating: moving,
-                    }));
+                    })));
                 }
                 if moving {
                     return Some(Action::request_redraw());
@@ -730,7 +755,8 @@ impl canvas::Program<Message> for Canvas<'_> {
                         + (position.y - drag.position.y) * (content - bounds.height) / travel;
 
                     return Some(
-                        Action::publish(Message::OrganizerScrolledTo(offset)).and_capture(),
+                        Action::publish(AppMessage::Organizer(Message::ScrolledTo(offset)))
+                            .and_capture(),
                     );
                 }
 
@@ -761,13 +787,13 @@ impl canvas::Program<Message> for Canvas<'_> {
                     state.drag_target = Some(slot);
 
                     return Some(
-                        Action::publish(Message::OrganizerDrag {
+                        Action::publish(AppMessage::Organizer(Message::Drag {
                             source: pressed.source,
                             slot,
                             scroll,
                             clone,
                             commit: false,
-                        })
+                        }))
                         .and_capture(),
                     );
                 }
@@ -800,10 +826,10 @@ impl canvas::Program<Message> for Canvas<'_> {
                     let content = geometry.content_height(self.viewer.page_count());
                     let travel = (geometry.size.height - SCROLLBAR_INSET * 2.0 - 36.0).max(1.0);
 
-                    return Some(Action::publish(Message::OrganizerScrolledTo(
+                    return Some(Action::publish(AppMessage::Organizer(Message::ScrolledTo(
                         drag.offset
                             + (position.y - drag.position.y) * (content - bounds.height) / travel,
-                    )));
+                    ))));
                 }
 
                 let pressed = state.pressed.take()?;
@@ -812,13 +838,13 @@ impl canvas::Program<Message> for Canvas<'_> {
                 if pressed.position.distance(position) > DRAG_SLACK {
                     let clone = state.modifiers.alt();
                     let slot = state.drag_target.take().unwrap_or(pressed.slot);
-                    return Some(Action::publish(Message::OrganizerDrag {
+                    return Some(Action::publish(AppMessage::Organizer(Message::Drag {
                         source: pressed.source,
                         slot,
                         scroll: 0.0,
                         clone,
                         commit: true,
-                    }));
+                    })));
                 }
                 state.drag_target = None;
 
@@ -827,19 +853,21 @@ impl canvas::Program<Message> for Canvas<'_> {
                         iced::advanced::mouse::click::Click::new(position, *button, state.previous);
                     state.previous = Some(click);
 
-                    return Some(Action::publish(Message::OrganizerClicked {
+                    return Some(Action::publish(AppMessage::Organizer(Message::Clicked {
                         slot: pressed.slot,
                         modifiers: state.modifiers,
                         double_click: click.kind() == iced::advanced::mouse::click::Kind::Double,
-                    }));
+                    })));
                 }
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let message = match *delta {
-                    mouse::ScrollDelta::Lines { y, .. } => Message::OrganizerScrolled(
-                        -y * crate::ui::content_wheel_step(bounds.height),
+                    mouse::ScrollDelta::Lines { y, .. } => AppMessage::Organizer(
+                        Message::Scrolled(-y * crate::ui::content_wheel_step(bounds.height)),
                     ),
-                    mouse::ScrollDelta::Pixels { y, .. } => Message::OrganizerTrackpadWheel(-y),
+                    mouse::ScrollDelta::Pixels { y, .. } => {
+                        AppMessage::Organizer(Message::TrackpadWheel(-y))
+                    }
                 };
 
                 return Some(Action::publish(message).and_capture());
@@ -867,13 +895,13 @@ impl canvas::Program<Message> for Canvas<'_> {
                             .drop_slot(point, self.viewer.page_count())
                     };
                     state.drag_target = Some(slot);
-                    return Some(Action::publish(Message::OrganizerDrag {
+                    return Some(Action::publish(AppMessage::Organizer(Message::Drag {
                         source: pressed.source,
                         slot,
                         scroll: 0.0,
                         clone,
                         commit: false,
-                    }));
+                    })));
                 }
             }
             _ => {}
@@ -1455,18 +1483,18 @@ mod tests {
         order.move_slot(0, 2);
         assert!(matches!(
             redraw(&mut state, &order, now + Duration::from_millis(16)),
-            Some(Message::OrganizerFrame {
+            Some(AppMessage::Organizer(Message::Frame {
                 animating: true,
                 ..
-            })
+            }))
         ));
         state.slides.clear();
         assert!(matches!(
             redraw(&mut state, &order, now + Duration::from_millis(32)),
-            Some(Message::OrganizerFrame {
+            Some(AppMessage::Organizer(Message::Frame {
                 animating: false,
                 ..
-            })
+            }))
         ));
     }
 
@@ -1534,12 +1562,12 @@ mod tests {
         .into_inner();
         assert!(matches!(captured, iced::event::Status::Captured));
         let preview_slot = match message {
-            Some(Message::OrganizerDrag {
+            Some(AppMessage::Organizer(Message::Drag {
                 source,
                 slot,
                 commit,
                 ..
-            }) => {
+            })) => {
                 assert_eq!(source, 0);
                 assert!(!commit);
                 slot
@@ -1566,12 +1594,12 @@ mod tests {
         .into_inner();
         assert!(matches!(
             message,
-            Some(Message::OrganizerDrag {
+            Some(AppMessage::Organizer(Message::Drag{
                 source: 0,
                 slot,
                 commit: true,
                 ..
-            }) if slot == preview_slot
+            })) if slot == preview_slot
         ));
         assert!(
             update(
@@ -1707,12 +1735,12 @@ fn mid_drag_alt_toggle_switches_between_move_and_clone_immediately() {
     .into_inner();
     assert!(matches!(
         msg,
-        Some(Message::OrganizerDrag {
+        Some(AppMessage::Organizer(Message::Drag {
             source: 0,
             clone: false,
             commit: false,
             ..
-        })
+        }))
     ));
 
     // Press Alt mid-drag without moving mouse: immediately publishes clone=true.
@@ -1725,13 +1753,13 @@ fn mid_drag_alt_toggle_switches_between_move_and_clone_immediately() {
     .unwrap()
     .into_inner();
     let clone_slot = match msg {
-        Some(Message::OrganizerDrag {
+        Some(AppMessage::Organizer(Message::Drag {
             source: 0,
             slot,
             clone: true,
             commit: false,
             ..
-        }) => slot,
+        })) => slot,
         other => panic!("expected immediate clone drag preview, got {other:?}"),
     };
 
@@ -1746,12 +1774,12 @@ fn mid_drag_alt_toggle_switches_between_move_and_clone_immediately() {
     .into_inner();
     assert!(matches!(
         msg,
-        Some(Message::OrganizerDrag {
+        Some(AppMessage::Organizer(Message::Drag{
             source: 0,
             slot,
             clone: true,
             commit: true,
             ..
-        }) if slot == clone_slot
+        })) if slot == clone_slot
     ));
 }

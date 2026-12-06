@@ -16,7 +16,25 @@ use iced::{
     Border, Center, Color, Element, Fill, Length, Padding, Rectangle, Shadow, Vector, border,
 };
 
-use crate::app::{App, Message};
+#[derive(Debug, Clone)]
+pub enum Message {
+    /// Immediate switch. The bar sends [`Message::Press`] so a click can become a drag.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Select(crate::app::tabs::TabId),
+    Close(crate::app::tabs::TabId),
+    Step(i8),
+    Scroll(f32),
+    SelectNumbered(u8),
+    Hover {
+        id: crate::app::tabs::TabId,
+        hovered: bool,
+    },
+    Press(crate::app::tabs::TabId),
+    DragMove(iced::Point),
+    DragRelease,
+}
+
+use crate::app::{App, Message as AppMessage};
 use crate::ui::icon::Icon;
 use crate::ui::theme::{self, ChromeStyle};
 
@@ -236,7 +254,7 @@ pub fn view<'a>(
     app: &'a App,
     window_width: f32,
     top_layout: theme::TopChromeLayout,
-) -> Option<Element<'a, Message>> {
+) -> Option<Element<'a, AppMessage>> {
     if !app.should_show_tab_bar() {
         return None;
     }
@@ -290,8 +308,8 @@ pub fn view<'a>(
     let use_translated_stack = in_bar_drag.is_some() || has_slide;
 
     let mut row = Row::new().width(Fill).height(Fill).align_y(Center);
-    let mut stack_normal: Vec<Element<'a, Message>> = Vec::new();
-    let mut stack_top: Option<Element<'a, Message>> = None;
+    let mut stack_normal: Vec<Element<'a, AppMessage>> = Vec::new();
+    let mut stack_top: Option<Element<'a, AppMessage>> = None;
     let mut cursor_x = 0.0_f32;
     let stack_available = if use_translated_stack {
         inner_width
@@ -328,13 +346,13 @@ pub fn view<'a>(
             Element::from(tab_surface)
         } else {
             mouse_area(tab_surface)
-                .on_press(Message::TabPress(app.tab_slots[index].id))
+                .on_press(AppMessage::Tabs(Message::Press(app.tab_slots[index].id)))
                 .interaction(iced::mouse::Interaction::Pointer)
                 .into()
         };
 
         let show_close = hovered && slot_width >= 48.0;
-        let slot_content: Element<'a, Message> = if show_close {
+        let slot_content: Element<'a, AppMessage> = if show_close {
             let close_color = if active {
                 item_style.text_color
             } else {
@@ -345,7 +363,7 @@ pub fn view<'a>(
                     .width(CLOSE_BUTTON_SIZE)
                     .height(CLOSE_BUTTON_SIZE)
                     .padding(0)
-                    .on_press(Message::CloseTab(app.tab_slots[index].id))
+                    .on_press(AppMessage::Tabs(Message::Close(app.tab_slots[index].id)))
                     .style(move |_, status| {
                         let bg = match status {
                             button::Status::Pressed => Some(palette.pressed),
@@ -385,14 +403,14 @@ pub fn view<'a>(
         };
 
         let hover_tracked = mouse_area(slot_content)
-            .on_enter(Message::TabHover {
+            .on_enter(AppMessage::Tabs(Message::Hover {
                 id: app.tab_slots[index].id,
                 hovered: true,
-            })
-            .on_exit(Message::TabHover {
+            }))
+            .on_exit(AppMessage::Tabs(Message::Hover {
                 id: app.tab_slots[index].id,
                 hovered: false,
-            });
+            }));
 
         if use_translated_stack {
             let is_dragged_here =
@@ -406,7 +424,7 @@ pub fn view<'a>(
             } else {
                 (cursor_x + entry.slide_x).clamp(0.0, (inner_width - slot_width).max(0.0))
             };
-            let positioned: Element<'a, Message> = container(
+            let positioned: Element<'a, AppMessage> = container(
                 container(hover_tracked)
                     .width(Length::Fixed(slot_width))
                     .height(Fill),
@@ -476,7 +494,7 @@ pub fn view<'a>(
         }
     }
 
-    let track_content: Element<'a, Message> = if use_translated_stack {
+    let track_content: Element<'a, AppMessage> = if use_translated_stack {
         let mut layers = Stack::new().width(Fill).height(Fill);
         for item in stack_normal {
             layers = layers.push(item);
@@ -498,7 +516,7 @@ pub fn view<'a>(
     .height(theme::TAB_BAR_HEIGHT)
     .padding(theme::TAB_BAR_INSET);
 
-    let bar_layer: Element<'a, Message> = container(track)
+    let bar_layer: Element<'a, AppMessage> = container(track)
         .width(Fill)
         .height(Fill)
         .padding(Padding {
@@ -528,7 +546,7 @@ pub fn windows_inline_strip<'a>(
     app: &'a App,
     zone_width: f32,
     height: f32,
-) -> Element<'a, Message> {
+) -> Element<'a, AppMessage> {
     let entries = app.tab_entries();
     let visible: Vec<(usize, &TabEntry)> = entries
         .iter()
@@ -559,8 +577,8 @@ pub fn windows_inline_strip<'a>(
     let stack_width = track.content;
     let inner_x = track.origin;
     let mut row = Row::new().width(stack_width).height(height).align_y(Center);
-    let mut stack_normal: Vec<Element<'a, Message>> = Vec::new();
-    let mut stack_top: Option<Element<'a, Message>> = None;
+    let mut stack_normal: Vec<Element<'a, AppMessage>> = Vec::new();
+    let mut stack_top: Option<Element<'a, AppMessage>> = None;
     let mut cursor_x = 0.0_f32;
 
     for (pos, &(index, entry)) in visible.iter().enumerate() {
@@ -588,17 +606,17 @@ pub fn windows_inline_strip<'a>(
             fade_bg,
         );
 
-        let tab_pressable: Element<'a, Message> = if entry.closing {
+        let tab_pressable: Element<'a, AppMessage> = if entry.closing {
             tab_surface
         } else {
             mouse_area(tab_surface)
-                .on_press(Message::TabPress(app.tab_slots[index].id))
+                .on_press(AppMessage::Tabs(Message::Press(app.tab_slots[index].id)))
                 .interaction(iced::mouse::Interaction::Pointer)
                 .into()
         };
 
         let show_close = hovered && slot_width >= 48.0;
-        let slot_content: Element<'a, Message> = if show_close {
+        let slot_content: Element<'a, AppMessage> = if show_close {
             let close_color = if active {
                 item_style.text_color
             } else {
@@ -609,7 +627,7 @@ pub fn windows_inline_strip<'a>(
                     .width(CLOSE_BUTTON_SIZE)
                     .height(CLOSE_BUTTON_SIZE)
                     .padding(0)
-                    .on_press(Message::CloseTab(app.tab_slots[index].id))
+                    .on_press(AppMessage::Tabs(Message::Close(app.tab_slots[index].id)))
                     .style(move |_, status| {
                         let bg = match status {
                             button::Status::Pressed => Some(palette.pressed),
@@ -649,14 +667,14 @@ pub fn windows_inline_strip<'a>(
         };
 
         let hover_tracked = mouse_area(slot_content)
-            .on_enter(Message::TabHover {
+            .on_enter(AppMessage::Tabs(Message::Hover {
                 id: app.tab_slots[index].id,
                 hovered: true,
-            })
-            .on_exit(Message::TabHover {
+            }))
+            .on_exit(AppMessage::Tabs(Message::Hover {
                 id: app.tab_slots[index].id,
                 hovered: false,
-            });
+            }));
 
         if use_translated_stack {
             let is_dragged_here = drag.is_some_and(|drag| drag.id == app.tab_slots[index].id);
@@ -668,7 +686,7 @@ pub fn windows_inline_strip<'a>(
             } else {
                 (cursor_x + entry.slide_x).clamp(0.0, (stack_width - slot_width).max(0.0))
             };
-            let positioned: Element<'a, Message> = container(
+            let positioned: Element<'a, AppMessage> = container(
                 container(hover_tracked)
                     .width(Length::Fixed(slot_width))
                     .height(Fill),
@@ -738,7 +756,7 @@ pub fn windows_inline_strip<'a>(
         }
     }
 
-    let strip_content: Element<'a, Message> = if use_translated_stack {
+    let strip_content: Element<'a, AppMessage> = if use_translated_stack {
         let mut layers = Stack::new().width(stack_width).height(height);
         for item in stack_normal {
             layers = layers.push(item);
@@ -764,7 +782,7 @@ pub fn windows_inline_strip<'a>(
         .height(height)
         .padding(0)
         .style(move |_, status| theme::ghost_button(palette, status, false))
-        .on_press_maybe(enabled.then_some(Message::ScrollTabStrip(dx)))
+        .on_press_maybe(enabled.then_some(AppMessage::Tabs(Message::Scroll(dx))))
     };
     let viewport =
         super::wheel_gate::tab_viewport(strip_content, track.viewport, track.content, track.offset);
@@ -796,7 +814,7 @@ fn detach_ghost_layer<'a>(
     app: &'a App,
     entries: &[TabEntry],
     window_width: f32,
-) -> Option<Element<'a, Message>> {
+) -> Option<Element<'a, AppMessage>> {
     let drag = app.tab_drag?;
     if !drag.detached && drag.detach_morph.value <= 0.01 {
         return None;
@@ -865,7 +883,7 @@ fn detach_ghost_layer<'a>(
     })
     .clip(true);
 
-    let header: Element<'a, Message> = if ghost_overflows {
+    let header: Element<'a, AppMessage> = if ghost_overflows {
         let ghost_bg = palette.surface;
         let fade_bar =
             container(space().width(Length::Fixed(28.0)).height(Fill)).style(move |_| {
@@ -1033,7 +1051,7 @@ fn tab_label_surface<'a>(
     pad_x: f32,
     item_style: button::Style,
     fade_bg: Color,
-) -> Element<'a, Message> {
+) -> Element<'a, AppMessage> {
     let visible = slot_width >= min_visible_width;
     let display_label = if visible { full_label } else { String::new() };
     let inner = crate::ui::surface::fade_text(
@@ -1132,10 +1150,9 @@ mod tests {
         );
         ui.click("王宠《游包山集》(A4 打印) 2.pdf").unwrap();
         let msgs: Vec<_> = ui.into_messages().collect();
-        assert!(
-            msgs.iter()
-                .any(|m| matches!(m, Message::TabPress(id) if *id == app.tab_slots[1].id))
-        );
+        assert!(msgs.iter().any(
+            |m| matches!(m, AppMessage::Tabs(Message::Press(id)) if *id == app.tab_slots[1].id)
+        ));
     }
 
     #[test]

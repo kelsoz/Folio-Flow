@@ -846,7 +846,7 @@ fn navigation_capsule(app: &App) -> Element<'_, Message> {
     .padding([5, 6]);
 
     mouse_area(capsule)
-        .on_press(Message::DialogIgnore)
+        .on_press(Message::Dialog(crate::ui::dialog::Message::Ignore))
         .interaction(mouse::Interaction::Idle)
         .into()
 }
@@ -1005,7 +1005,11 @@ fn more_menu(app: &App, available_width: f32) -> Element<'_, Message> {
             primary_item(
                 lang.pick("查找…", "Find…"),
                 "Ctrl+F",
-                app.tab.viewer.document().is_some().then_some(Message::Find),
+                app.tab
+                    .viewer
+                    .document()
+                    .is_some()
+                    .then_some(Message::Find(crate::app::FindMessage::Open)),
             ),
             primary_item(
                 lang.pick("打印…", "Print…"),
@@ -1222,14 +1226,16 @@ fn find_bar(app: &App) -> Element<'_, Message> {
 
     let field = text_input(lang.pick("在文档中查找", "Find in document"), &find.query)
         .id(Find::FIELD)
-        .on_input(Message::FindInput)
-        .on_submit(Message::FindSubmit)
+        .on_input(|query| Message::Find(crate::app::FindMessage::Input(query)))
+        .on_submit(Message::Find(crate::app::FindMessage::Submit))
         .size(theme::TEXT_UI)
         .padding([4, 6])
         .width(210)
         .style(move |_, status| theme::input(palette, status));
 
-    let step = |direction: i8| (count > 0).then_some(Message::FindStep(direction));
+    let step = |direction: i8| {
+        (count > 0).then_some(Message::Find(crate::app::FindMessage::Step(direction)))
+    };
 
     let bar = container(
         row![
@@ -1449,7 +1455,12 @@ mod tests {
                 .count();
             let sidebar_scrolls = messages
                 .iter()
-                .filter(|message| matches!(message, Message::SidebarWheel(_)))
+                .filter(|message| {
+                    matches!(
+                        message,
+                        Message::Sidebar(crate::ui::sidebar::Message::Wheel(_))
+                    )
+                })
                 .count();
             let expected = if in_sidebar { (0, 1) } else { (1, 0) };
 
@@ -1497,15 +1508,19 @@ mod tests {
         })]);
         let messages: Vec<_> = ui.into_messages().collect();
         assert!(
-            messages
-                .iter()
-                .any(|m| matches!(m, Message::SidebarScrolled(_))),
+            messages.iter().any(|m| matches!(
+                m,
+                Message::Sidebar(crate::ui::sidebar::Message::Scrolled(_))
+            )),
             "{messages:?}"
         );
         assert_eq!(
             messages
                 .iter()
-                .filter(|m| matches!(m, Message::SidebarWheel(56.0)))
+                .filter(|m| matches!(
+                    m,
+                    Message::Sidebar(crate::ui::sidebar::Message::Wheel(56.0))
+                ))
                 .count(),
             1
         );
@@ -1663,15 +1678,16 @@ mod tests {
         ]);
         let messages: Vec<_> = ui.into_messages().collect();
         assert!(
-            messages
-                .iter()
-                .any(|m| matches!(m, Message::SidebarResize(sidebar::Resize::Begin))),
+            messages.iter().any(|m| matches!(
+                m,
+                Message::Sidebar(crate::ui::sidebar::Message::Resize(sidebar::Resize::Begin))
+            )),
             "{messages:?}"
         );
         assert!(
             messages.iter().any(|m| matches!(
                 m,
-                Message::SidebarResize(sidebar::Resize::Preview(w))
+                Message::Sidebar(crate::ui::sidebar::Message::Resize(sidebar::Resize::Preview(w)))
                     if (*w - (theme::SIDEBAR_WIDTH + 100.0)).abs() < 1.0
             )),
             "{messages:?}"
@@ -1679,15 +1695,16 @@ mod tests {
         assert!(
             messages.iter().any(|m| matches!(
                 m,
-                Message::SidebarResize(sidebar::Resize::Commit(w))
+                Message::Sidebar(crate::ui::sidebar::Message::Resize(sidebar::Resize::Commit(w)))
                     if (*w - (theme::SIDEBAR_WIDTH + 100.0)).abs() < 1.0
             )),
             "{messages:?}"
         );
         assert!(
-            !messages
-                .iter()
-                .any(|m| matches!(m, Message::SidebarPageDrag { .. })),
+            !messages.iter().any(|m| matches!(
+                m,
+                Message::Sidebar(crate::ui::sidebar::Message::PageDrag { .. })
+            )),
             "{messages:?}"
         );
 
@@ -1702,9 +1719,10 @@ mod tests {
         ]);
         let messages: Vec<_> = ui.into_messages().collect();
         assert!(
-            messages
-                .iter()
-                .any(|m| matches!(m, Message::SidebarResize(sidebar::Resize::Reset))),
+            messages.iter().any(|m| matches!(
+                m,
+                Message::Sidebar(crate::ui::sidebar::Message::Resize(sidebar::Resize::Reset))
+            )),
             "{messages:?}"
         );
 
@@ -1722,7 +1740,7 @@ mod tests {
         assert!(
             !messages
                 .iter()
-                .any(|m| matches!(m, Message::SidebarResize(_))),
+                .any(|m| matches!(m, Message::Sidebar(crate::ui::sidebar::Message::Resize(_)))),
             "{messages:?}"
         );
 
@@ -1737,7 +1755,7 @@ mod tests {
         assert!(
             !messages
                 .iter()
-                .any(|m| matches!(m, Message::SidebarResize(_))),
+                .any(|m| matches!(m, Message::Sidebar(crate::ui::sidebar::Message::Resize(_)))),
             "{messages:?}"
         );
     }
@@ -1808,7 +1826,7 @@ mod tests {
         let organizer_dy: Vec<f32> = ui
             .into_messages()
             .filter_map(|m| match m {
-                Message::OrganizerScrolled(dy) => Some(dy),
+                Message::Organizer(crate::ui::organizer::Message::Scrolled(dy)) => Some(dy),
                 _ => None,
             })
             .collect();
@@ -1825,7 +1843,7 @@ mod tests {
         let sidebar_dy: Vec<f32> = ui
             .into_messages()
             .filter_map(|m| match m {
-                Message::SidebarWheel(dy) => Some(dy),
+                Message::Sidebar(crate::ui::sidebar::Message::Wheel(dy)) => Some(dy),
                 _ => None,
             })
             .collect();

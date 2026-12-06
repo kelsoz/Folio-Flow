@@ -9,7 +9,17 @@ use iced::mouse;
 use iced::widget::{button, canvas, container, row, space, text};
 use iced::{Border, Center, Color, Element, Event, Fill, Length, Point, Rectangle, Size};
 
-use crate::app::{App, Message};
+#[derive(Debug, Clone)]
+pub enum Message {
+    Toggle,
+    Update(NormalizedCrop),
+    Scope(CropScope),
+    Reset,
+    Apply,
+    Cancel,
+}
+
+use crate::app::{App, Message as AppMessage};
 use crate::engine::NormalizedCrop;
 use crate::ui::theme::{self, Palette};
 
@@ -77,7 +87,7 @@ impl CropSession {
 }
 
 /// Renders the direct-manipulation crop overlay aligned with the Reader viewport.
-pub fn overlay_view(app: &App) -> Option<Element<'_, Message>> {
+pub fn overlay_view(app: &App) -> Option<Element<'_, AppMessage>> {
     let session = app.tab.crop.as_ref()?;
     if session.page >= app.tab.viewer.page_count() {
         return None;
@@ -94,7 +104,7 @@ pub fn overlay_view(app: &App) -> Option<Element<'_, Message>> {
 }
 
 /// Renders the floating bottom-center crop action capsule.
-pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
+pub fn action_bar(app: &App) -> Option<Element<'_, AppMessage>> {
     let session = app.tab.crop.as_ref()?;
     let doc = app.tab.viewer.document()?;
     let page_count = app.tab.viewer.page_count();
@@ -135,7 +145,7 @@ pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
                 palette.muted
             }))
             .padding([5, 10])
-            .on_press(Message::CropScope(scope))
+            .on_press(AppMessage::Crop(Message::Scope(scope)))
             .style(move |_, status| theme::ghost_button(palette, status, active)),
         )
     };
@@ -194,7 +204,7 @@ pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
                         }),
                 )
                 .padding([6, 10])
-                .on_press_maybe(can_reset.then_some(Message::CropReset))
+                .on_press_maybe(can_reset.then_some(AppMessage::Crop(Message::Reset)))
                 .style(move |_, status| theme::ghost_button(palette, status, false)),
             ),
             crate::ui::tactile::press_bounce(
@@ -204,7 +214,7 @@ pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
                         .color(palette.muted)
                 )
                 .padding([6, 10])
-                .on_press(Message::CropCancel)
+                .on_press(AppMessage::Crop(Message::Cancel))
                 .style(move |_, status| theme::ghost_button(palette, status, false)),
             ),
             crate::ui::tactile::press_bounce(
@@ -214,7 +224,7 @@ pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
                         .font(crate::ui::strong()),
                 )
                 .padding([6, 14])
-                .on_press_maybe(can_apply.then_some(Message::CropApply))
+                .on_press_maybe(can_apply.then_some(AppMessage::Crop(Message::Apply)))
                 .style(move |_, status| theme::primary_button(palette, status)),
             ),
         ]
@@ -396,7 +406,7 @@ impl CropOverlay {
     }
 }
 
-impl Widget<Message, iced::Theme, iced::Renderer> for CropOverlay {
+impl Widget<AppMessage, iced::Theme, iced::Renderer> for CropOverlay {
     fn tag(&self) -> widget::tree::Tag {
         widget::tree::Tag::of::<OverlayState>()
     }
@@ -426,7 +436,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for CropOverlay {
         cursor: mouse::Cursor,
         _renderer: &iced::Renderer,
         _clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Message>,
+        shell: &mut Shell<'_, AppMessage>,
         _viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<OverlayState>();
@@ -454,7 +464,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for CropOverlay {
                 {
                     let next = self.apply_drag(drag, pos);
                     if next != self.crop {
-                        shell.publish(Message::CropUpdate(next));
+                        shell.publish(AppMessage::Crop(Message::Update(next)));
                     }
                     shell.capture_event();
                 }

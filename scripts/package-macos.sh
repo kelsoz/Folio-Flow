@@ -90,6 +90,13 @@ cat > "$APP/Contents/Info.plist" <<EOF
             </array>
         </dict>
         <dict>
+            <key>CFBundleTypeName</key><string>Word Document</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key><array><string>docx</string></array>
+            <key>LSItemContentTypes</key><array><string>org.openxmlformats.wordprocessingml.document</string></array>
+        </dict>
+        <dict>
             <key>CFBundleTypeName</key><string>JPEG Image</string>
             <key>CFBundleTypeIconFile</key><string>ImageJpegIcon</string>
             <key>CFBundleTypeIconSystemGenerated</key><integer>0</integer>

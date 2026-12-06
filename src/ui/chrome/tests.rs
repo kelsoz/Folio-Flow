@@ -7,7 +7,7 @@ use crate::ui::icon::Icon;
 use crate::ui::viewer::{MAX_ZOOM, MIN_ZOOM};
 use iced::Fill;
 use iced::advanced::mouse;
-use iced::widget::{button, slider, text};
+use iced::widget::{button, mouse_area, slider, text};
 
 #[test]
 fn pin_button_toggles_without_an_open_document_in_both_toolbars() {
@@ -418,6 +418,91 @@ fn zoom_slider_drag_emits_continuous_values() {
         zooms
             .iter()
             .any(|zoom| !crate::ui::viewer::ZOOM_STEPS.contains(zoom))
+    );
+}
+
+#[test]
+fn zoom_readout_wheel_matches_the_page_and_ctrl_click_resets() {
+    let expected =
+        crate::ui::viewer::wheel_zoom_factor(mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 });
+    let readout: Element<'_, Message> = mouse_area(
+        button(text("125%"))
+            .on_press(Message::ZoomReset)
+            .width(SLIDER_LABEL_WIDTH)
+            .height(24),
+    )
+    .on_scroll(|delta| Message::ZoomBy(crate::ui::viewer::wheel_zoom_factor(delta)))
+    .into();
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(SLIDER_LABEL_WIDTH, 24.0),
+        readout,
+    );
+    ui.point_at(Point::new(SLIDER_LABEL_WIDTH / 2.0, 12.0));
+    ui.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 },
+    })]);
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        messages
+            .iter()
+            .any(|message| matches!(message, Message::ZoomBy(factor) if (*factor - expected).abs() < 1e-5)),
+        "{messages:?}"
+    );
+
+    let zoom_slider: Element<'_, Message> = mouse_area(
+        slider(MIN_ZOOM..=MAX_ZOOM, 1.25_f32, Message::ZoomTo)
+            .step(0.01_f32)
+            .default(1.0_f32)
+            .width(SLIDER_WIDTH)
+            .height(24),
+    )
+    .on_scroll(|delta| Message::ZoomBy(crate::ui::viewer::wheel_zoom_factor(delta)))
+    .into();
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(SLIDER_WIDTH, 24.0),
+        zoom_slider,
+    );
+    ui.point_at(Point::new(SLIDER_WIDTH / 2.0, 12.0));
+    ui.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+    })]);
+    let zoom_out =
+        crate::ui::viewer::wheel_zoom_factor(mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 });
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        messages
+            .iter()
+            .any(|message| matches!(message, Message::ZoomBy(factor) if (*factor - zoom_out).abs() < 1e-5)),
+        "{messages:?}"
+    );
+    assert!(messages.iter().all(|message| !matches!(message, Message::ZoomTo(_))));
+
+    let zoom_slider: Element<'_, Message> = slider(MIN_ZOOM..=MAX_ZOOM, 1.25_f32, Message::ZoomTo)
+        .step(0.01_f32)
+        .default(1.0_f32)
+        .width(SLIDER_WIDTH)
+        .height(24)
+        .into();
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(SLIDER_WIDTH, 24.0),
+        zoom_slider,
+    );
+    ui.point_at(Point::new(SLIDER_WIDTH / 2.0, 12.0));
+    ui.simulate([
+        Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+            iced::keyboard::Modifiers::CTRL,
+        )),
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+    ]);
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        messages
+            .iter()
+            .any(|message| matches!(message, Message::ZoomTo(zoom) if (*zoom - 1.0).abs() < 1e-4)),
+        "{messages:?}"
     );
 }
 

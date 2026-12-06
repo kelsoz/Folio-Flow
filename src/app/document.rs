@@ -1054,7 +1054,11 @@ impl App {
                 self.tab.engine.want(doc.id, wanted);
                 self.tab.last_wanted = Some((doc.id, last));
             }
-            self.sidebar.follow(Some(&doc), page);
+            self.sidebar.follow(
+                Some(&doc),
+                page,
+                self.tab.viewer.navigation_page(),
+            );
         } else {
             self.tab.last_wanted = None;
         }

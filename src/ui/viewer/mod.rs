@@ -59,8 +59,19 @@ const SCROLLBAR_MIN: f32 = 36.0;
 /// Distance from the viewer viewport's right edge to the right edge of a
 /// `Fit::Width` page (`MARGIN + SCROLLBAR_WIDTH / 2.0`), clearing the scrollbar.
 pub const FIT_WIDTH_RIGHT_INSET: f32 = MARGIN + SCROLLBAR_WIDTH * 0.5;
-/// Distance a mouse wheel notch scrolls.
+/// Distance a mouse wheel notch scrolls, and the zoom applied for one notch.
 const WHEEL_LINE: f32 = 56.0;
+const WHEEL_ZOOM_PER_LINE: f32 = 0.12;
+
+/// Multiplicative zoom for one wheel event, shared by the page and the toolbar
+/// zoom control so a notch feels the same in both places.
+pub(crate) fn wheel_zoom_factor(delta: iced::mouse::ScrollDelta) -> f32 {
+    let lines = match delta {
+        iced::mouse::ScrollDelta::Lines { y, .. } => y,
+        iced::mouse::ScrollDelta::Pixels { y, .. } => y / WHEEL_LINE,
+    };
+    (lines * WHEEL_ZOOM_PER_LINE).exp()
+}
 /// How far the cursor may stray between press and release for the two to
 /// count as a click.
 const CLICK_SLACK: f32 = 4.0;

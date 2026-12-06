@@ -172,6 +172,7 @@ impl App {
                 | Message::OrganizerScrolledTo(_)
                 | Message::OrganizerClicked { .. }
                 | Message::ZoomTo(_)
+                | Message::ZoomBy(_)
                 | Message::ZoomStep(_)
                 | Message::ZoomReset
                 | Message::Rotate(_)
@@ -347,6 +348,17 @@ impl App {
                 self.sidebar.toggle(doc.as_deref(), index);
                 Task::none()
             }
+            Message::OpenOutline(index) => {
+                self.sidebar.select_outline(index);
+                if let Some(page) = self
+                    .document()
+                    .and_then(|doc| doc.outline.get(index))
+                    .and_then(|item| item.page)
+                {
+                    self.jump(navigation::Destination::LoadedSlot { page, top: None });
+                }
+                Task::none()
+            }
             Message::GoTo(page) => {
                 self.jump(navigation::Destination::LoadedSlot { page, top: None });
                 Task::none()
@@ -371,6 +383,12 @@ impl App {
             Message::ZoomTo(zoom) => {
                 if self.tab.view_mode == ViewMode::Reader {
                     self.tab.viewer.zoom_to(zoom, None);
+                }
+                Task::none()
+            }
+            Message::ZoomBy(factor) => {
+                if self.tab.view_mode == ViewMode::Reader {
+                    self.tab.viewer.zoom_by(factor, None);
                 }
                 Task::none()
             }

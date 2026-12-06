@@ -705,7 +705,11 @@ pub(super) fn activate_foreground_task(target: window::Id) -> Task<Message> {
     if cfg!(test) {
         return Task::none();
     }
-    Task::done(target).then(window::gain_focus)
+    Task::done(target).then(|id| {
+        window::run(id, raise_to_front)
+            .discard()
+            .chain(window::gain_focus(id))
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -2619,6 +2623,10 @@ unsafe extern "system" fn frame_subclass(
         if !copy_data.is_null() {
             // SAFETY: Win32 guarantees `lparam` points to a valid `COPYDATASTRUCT` during `WM_COPYDATA`.
             let copy_data = unsafe { &*copy_data };
+            if copy_data.dwData == crate::instance::RAISE_WINDOW_MAGIC {
+                restore_and_focus_window(hwnd);
+                return LRESULT(1);
+            }
             if copy_data.dwData == crate::instance::ACTIVATE_DOCUMENT_MAGIC
                 && !copy_data.lpData.is_null()
                 && copy_data.cbData > 0

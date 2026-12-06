@@ -168,6 +168,10 @@ pub struct State {
     expanded: HashSet<usize>,
     rows: Vec<usize>,
     active: Option<usize>,
+    /// Bookmark the user clicked. Kept while the view is still on its page, or
+    /// still scrolling there, so a later sibling with the same page does not
+    /// take the highlight.
+    clicked: Option<usize>,
     followed_page: Option<u32>,
     /// Vector ink for the page thumbnails. Filled while the canvas draws, then
     /// painted in a later layer so it sits above the page bitmaps.
@@ -191,6 +195,7 @@ impl Default for State {
             expanded: HashSet::new(),
             rows: Vec::new(),
             active: None,
+            clicked: None,
             followed_page: None,
             ink_layer: RefCell::new(Vec::new()),
         }
@@ -224,6 +229,7 @@ impl State {
         self.expanded.clear();
         self.rows.clear();
         self.active = None;
+        self.clicked = None;
         self.followed_page = None;
     }
 
@@ -236,6 +242,7 @@ impl State {
         self.page_count = doc.pages.len();
         self.page_sizes = doc.pages.clone();
         self.active = None;
+        self.clicked = None;
         self.followed_page = None;
         self.rebuild(doc);
     }
@@ -327,7 +334,28 @@ impl State {
         }
     }
 
-    pub fn follow(&mut self, doc: Option<&DocInfo>, page: u32) {
+    pub fn select_outline(&mut self, index: usize) {
+        self.clicked = Some(index);
+        self.active = Some(index);
+    }
+
+    pub fn follow(&mut self, doc: Option<&DocInfo>, page: u32, pending: Option<u32>) {
+        if let Some(index) = self.clicked {
+            let target = doc
+                .and_then(|doc| doc.outline.get(index))
+                .and_then(|item| item.page);
+            if let Some(target) = target
+                && (page == target || pending == Some(target))
+            {
+                self.active = Some(index);
+                if page == target {
+                    self.followed_page = Some(page);
+                }
+                return;
+            }
+            self.clicked = None;
+        }
+
         if self.followed_page == Some(page) {
             return;
         }
@@ -1119,7 +1147,7 @@ fn outline_row<'a>(
     .padding([0, 6])
     .width(Fill)
     .height(OUTLINE_ROW)
-    .on_press_maybe(item.page.map(Message::GoTo))
+    .on_press_maybe(item.page.map(|_| Message::OpenOutline(index)))
     .style(move |_, status| theme::row_button(palette, status, active))
     .into()
 }
@@ -1951,6 +1979,53 @@ mod tests {
     use iced::widget::canvas::Program;
 
     use super::*;
+
+    fn outline_doc(pages: &[Option<u32>]) -> DocInfo {
+        DocInfo {
+            id: 1,
+            path: std::path::PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                };
+                4
+            ],
+            outline: pages
+                .iter()
+                .map(|page| crate::engine::OutlineItem {
+                    title: String::new(),
+                    depth: 0,
+                    page: *page,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn clicked_bookmark_stays_highlighted_when_siblings_share_its_page() {
+        let doc = outline_doc(&[Some(2), Some(2), Some(2)]);
+        let mut state = State::default();
+        state.update_document(&doc);
+
+        state.follow(Some(&doc), 0, None);
+        state.select_outline(0);
+        state.follow(Some(&doc), 1, Some(2));
+        assert_eq!(state.active, Some(0));
+
+        state.follow(Some(&doc), 2, None);
+        assert_eq!(state.active, Some(0));
+        state.follow(Some(&doc), 2, None);
+        assert_eq!(state.active, Some(0));
+
+        state.select_outline(1);
+        state.follow(Some(&doc), 2, None);
+        assert_eq!(state.active, Some(1));
+
+        state.follow(Some(&doc), 3, None);
+        assert_eq!(state.active, Some(2));
+    }
 
     #[test]
     fn sidebar_wheel_animates_and_direct_scroll_cancels_it() {

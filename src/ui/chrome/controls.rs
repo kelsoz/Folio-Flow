@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use iced::widget::{button, container, mouse_area, row, slider, space, text, tooltip};
-use iced::{Center, Color, Element, Fill, Length};
+use iced::{Center, Color, Element, Fill, Length, mouse};
 
 use crate::annotation::AnnotationMessage;
 use crate::app::{App, Message, ToolbarControl, ViewMode, WindowAction};
@@ -237,6 +237,7 @@ pub(super) fn read_tools_at(
             if show_slider {
                 let zoom_slider = slider(MIN_ZOOM..=MAX_ZOOM, zoom, Message::ZoomTo)
                     .step(0.01_f32)
+                    // Ctrl+click jumps here. On macOS the same gesture is Command+click.
                     .default(1.0_f32)
                     .width(SLIDER_WIDTH)
                     .height(24)
@@ -249,6 +250,7 @@ pub(super) fn read_tools_at(
                     Message::ZoomReset,
                     lang.pick("原始大小  Ctrl+0", "Actual size  Ctrl+0"),
                     zoom_slider.into(),
+                    Some(zoom_from_wheel),
                 ));
             } else {
                 tools = tools.push(compact_readout(
@@ -257,6 +259,7 @@ pub(super) fn read_tools_at(
                     readout,
                     Message::ZoomReset,
                     lang.pick("原始大小  Ctrl+0", "Actual size  Ctrl+0"),
+                    Some(zoom_from_wheel),
                 ));
             }
             if level == CenterLevel::Full {
@@ -302,6 +305,7 @@ pub(super) fn read_tools_at(
                     Message::GridSize(organizer::DEFAULT_TRACK),
                     lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
                     grid_slider.into(),
+                    None,
                 ));
             } else {
                 tools = tools.push(compact_readout(
@@ -310,6 +314,7 @@ pub(super) fn read_tools_at(
                     readout,
                     Message::GridSize(organizer::DEFAULT_TRACK),
                     lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
+                    None,
                 ));
             }
             if level == CenterLevel::Full {
@@ -520,6 +525,7 @@ pub(super) fn compact_readout<'a>(
     readout: String,
     reset: Message,
     tip: &'a str,
+    wheel: Option<fn(mouse::ScrollDelta) -> Message>,
 ) -> Element<'a, Message> {
     let palette = app.palette;
     let hover = app.toolbar_hover(control);
@@ -540,12 +546,13 @@ pub(super) fn compact_readout<'a>(
         .style(move |_, status| theme::ghost_button_motion(palette, status, false, hover)),
     );
 
-    crate::ui::tip(
-        palette,
-        hover_area(block_window_drag(label), control),
-        tip,
-        tooltip::Position::Bottom,
-    )
+    let area = hover_area(block_window_drag(label), control);
+    let area = match wheel {
+        Some(wheel) => mouse_area(area).on_scroll(wheel).into(),
+        None => area,
+    };
+
+    crate::ui::tip(palette, area, tip, tooltip::Position::Bottom)
 }
 
 pub(super) fn hover_area<'a>(
@@ -726,6 +733,7 @@ pub(super) fn labeled_slider<'a>(
     reset: Message,
     hint: &'a str,
     slider: Element<'a, Message>,
+    wheel: Option<fn(mouse::ScrollDelta) -> Message>,
 ) -> Element<'a, Message> {
     let palette = app.palette;
     let hover = app.toolbar_hover(control);
@@ -757,7 +765,23 @@ pub(super) fn labeled_slider<'a>(
     .align_y(Center)
     .into();
 
-    hover_area(group, control)
+    let mut area = mouse_area(group)
+        .on_enter(Message::ToolbarHover {
+            control,
+            hovered: true,
+        })
+        .on_exit(Message::ToolbarHover {
+            control,
+            hovered: false,
+        });
+    if let Some(wheel) = wheel {
+        area = area.on_scroll(wheel);
+    }
+    area.into()
+}
+
+fn zoom_from_wheel(delta: mouse::ScrollDelta) -> Message {
+    Message::ZoomBy(crate::ui::viewer::wheel_zoom_factor(delta))
 }
 
 pub(super) fn slider_style(palette: Palette, status: slider::Status) -> slider::Style {

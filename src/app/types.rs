@@ -272,6 +272,8 @@ pub enum Message {
     ToggleSidebar,
     ShowTab(sidebar::Tab),
     ToggleOutline(usize),
+    /// Open the outline entry at this index and keep its row highlighted.
+    OpenOutline(usize),
     GoTo(u32),
     NavigateBack,
     NavigateForward,
@@ -279,6 +281,9 @@ pub enum Message {
     PageInput(String),
     PageSubmit,
     ZoomTo(f32),
+    /// Multiply the current zoom by this factor. One wheel notch uses the same
+    /// factor as scrolling over the page.
+    ZoomBy(f32),
     ZoomStep(i8),
     ZoomReset,
     Fit(Fit),

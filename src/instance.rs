@@ -22,6 +22,10 @@ const PENDING_WINDOW_HANDLE: isize = -1;
 /// Identifies Folio Flow document-activation `WM_COPYDATA` payloads.
 #[cfg(windows)]
 pub const ACTIVATE_DOCUMENT_MAGIC: usize = 0x464F_4C31;
+/// Asks a live window to restore itself and take the foreground. Sent by a
+/// process the user just launched, which is allowed to grant that right.
+#[cfg(windows)]
+pub const RAISE_WINDOW_MAGIC: usize = 0x464F_4C32;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WindowRecord {
@@ -642,7 +646,14 @@ fn try_open_in_existing_window_in(
     let Some(target) = select_target_window_for_tab(&peers) else {
         return false;
     };
-    write_open_tab_request(dir, target.pid, paths).is_ok()
+    if write_open_tab_request(dir, target.pid, paths).is_err() {
+        return false;
+    }
+    // The launching process still holds the foreground right Explorer just
+    // granted. Ask the chosen window to restore now; a later self-focus from
+    // a minimized window is ignored by Windows.
+    request_foreground(target);
+    true
 }
 
 /// If another live Folio Flow window currently holds foreground focus, forwards
@@ -805,8 +816,24 @@ fn is_live_windows_hwnd(hwnd: isize, expected_pid: u32) -> bool {
     }
 }
 
+fn request_foreground(record: &WindowRecord) {
+    #[cfg(all(windows, not(test)))]
+    {
+        let _ = send_copy_data(record, RAISE_WINDOW_MAGIC, &[]);
+    }
+    #[cfg(not(all(windows, not(test))))]
+    {
+        let _ = record;
+    }
+}
+
 #[cfg(all(windows, not(test)))]
 fn send_activate_windows(record: &WindowRecord, payload: &[u8]) -> bool {
+    send_copy_data(record, ACTIVATE_DOCUMENT_MAGIC, payload)
+}
+
+#[cfg(all(windows, not(test)))]
+fn send_copy_data(record: &WindowRecord, magic: usize, payload: &[u8]) -> bool {
     use std::ffi::c_void;
 
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -821,13 +848,18 @@ fn send_activate_windows(record: &WindowRecord, payload: &[u8]) -> bool {
 
     let hwnd = HWND(record.hwnd as *mut c_void);
     let copy_data = COPYDATASTRUCT {
-        dwData: ACTIVATE_DOCUMENT_MAGIC,
+        dwData: magic,
         cbData: payload.len() as u32,
-        lpData: payload.as_ptr() as *mut c_void,
+        lpData: if payload.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            payload.as_ptr() as *mut c_void
+        },
     };
     let mut result = 0_usize;
 
     // SAFETY: `copy_data` points to `payload` for the duration of the synchronous call.
+    // An empty payload keeps `lpData` null and `cbData` at 0.
     unsafe {
         let _ = AllowSetForegroundWindow(record.pid);
         let sent = SendMessageTimeoutW(

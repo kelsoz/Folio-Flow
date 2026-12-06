@@ -418,11 +418,7 @@ impl App {
         self.open_in_tabs = open_in_tabs;
         if let Some(existing) = self.find_tab_by_path(&path) {
             let select = self.select_tab(existing);
-            let focus = if cfg!(test) {
-                Task::none()
-            } else {
-                Task::done(self.window_rt.id).then(window::gain_focus)
-            };
+            let focus = native_window::activate_foreground_task(self.window_rt.id);
             return Task::batch([select, focus]);
         }
         if !open_in_tabs && (self.document().is_some() || self.tab.opening.is_some()) {
@@ -465,11 +461,7 @@ impl App {
         } else {
             self.open_in_tab(path)
         };
-        let focus = if cfg!(test) {
-            Task::none()
-        } else {
-            Task::done(self.window_rt.id).then(window::gain_focus)
-        };
+        let focus = native_window::activate_foreground_task(self.window_rt.id);
         Task::batch([open_task, focus])
     }
 

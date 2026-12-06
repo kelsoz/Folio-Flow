@@ -555,6 +555,11 @@ impl Viewer {
         self.wheel.is_some() || self.page_scroll.is_some()
     }
 
+    /// Page a running jump is heading for. `None` once the jump has settled.
+    pub(crate) fn navigation_page(&self) -> Option<u32> {
+        self.page_scroll.as_ref().map(|navigation| navigation.page)
+    }
+
     pub fn advance_scroll(&mut self, now: std::time::Instant) {
         if let Some(navigation) = &mut self.page_scroll {
             let active = navigation.progress.advance(now);

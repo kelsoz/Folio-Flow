@@ -237,12 +237,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                     state.modifiers.command()
                 };
                 if should_zoom {
-                    let dy = match *delta {
-                        mouse::ScrollDelta::Lines { y, .. } => y * WHEEL_LINE,
-                        mouse::ScrollDelta::Pixels { y, .. } => y,
-                    };
                     publish(Interaction::Zoomed {
-                        factor: (dy / WHEEL_LINE * 0.12).exp(),
+                        factor: super::wheel_zoom_factor(*delta),
                         at: position,
                     });
                 } else {

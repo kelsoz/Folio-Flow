@@ -108,6 +108,8 @@ pub fn decode_image_file(path: &Path) -> Result<(u32, u32, ImageBytes), String> 
 }
 
 /// Decodes in-memory image bytes (PNG/BMP/etc.) into [`ImageBytes`].
+/// Clipboard paste is the only caller, and that path exists on Windows and macOS.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub fn decode_image_memory(bytes: &[u8]) -> Result<(u32, u32, ImageBytes), String> {
     let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
     encode_dynamic_image(img)

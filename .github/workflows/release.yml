@@ -162,6 +162,9 @@ jobs:
         with:
           shared-key: linux-release
 
+      - name: Download PDFium
+        run: bash ./scripts/fetch-pdfium.sh linux
+
       - name: Check formatting
         run: cargo fmt --check
 

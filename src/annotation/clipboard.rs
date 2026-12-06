@@ -4,11 +4,14 @@ use super::image_store::ImageBytes;
 
 #[derive(Debug, Clone)]
 pub enum ClipboardContent {
+    // Only Windows and macOS construct these. Linux still matches them when pasting.
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     Image {
         width: u32,
         height: u32,
         png: ImageBytes,
     },
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     Text(String),
 }
 

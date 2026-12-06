@@ -178,6 +178,7 @@ impl App {
                         width: self.window_size.width,
                         height: self.window_size.height,
                         maximized: false,
+                        ..self.window_rt.saved
                     }
                 }
                 .sanitized();

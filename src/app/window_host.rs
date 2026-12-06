@@ -9,6 +9,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
+/// Fixed logical offset from the top-left of a newly detached window so the
+/// cursor lands near the top-left document title / tab area on release.
+const DETACH_TITLE_OFFSET_X: f32 = 120.0;
+const DETACH_TITLE_OFFSET_Y: f32 = 22.0;
 
 #[derive(Debug, Clone)]
 enum HostMessage {
@@ -223,7 +227,16 @@ impl WindowHost {
                     (origin, OpenKind::Transfer { tab, generation }, options)
                 }
             };
-            let (id, open) = window::try_open(self.settings.clone());
+            let mut open_settings = self.settings.clone();
+            if matches!(kind, OpenKind::Transfer { .. })
+                && let Some(cursor) = screen_cursor_logical_position()
+            {
+                open_settings.position = window::Position::Specific(Point::new(
+                    (cursor.x - DETACH_TITLE_OFFSET_X).max(0.0),
+                    (cursor.y - DETACH_TITLE_OFFSET_Y).max(0.0),
+                ));
+            }
+            let (id, open) = window::try_open(open_settings);
             self.opening = Some(OpeningWindow {
                 id,
                 origin,
@@ -1071,7 +1084,24 @@ impl WindowHost {
             self.pending_hit = None;
         }
         self.refresh_siblings();
-        tasks.push(if self.windows.is_empty() {
+        let closing_last = self.windows.is_empty();
+        let saved_prefs = app.window_rt.saved;
+        let save_pos = !cfg!(test) && !app.window_maximized;
+        tasks.push(if save_pos {
+            window::position(id).then(move |pos| {
+                if let Some(point) = pos {
+                    let mut prefs = saved_prefs;
+                    prefs.x = Some(point.x);
+                    prefs.y = Some(point.y);
+                    let _ = crate::preferences::save_window_preferences(prefs);
+                }
+                if closing_last {
+                    iced::exit()
+                } else {
+                    window::close(id)
+                }
+            })
+        } else if closing_last {
             // Exit with the last native window still registered. Closing it
             // first can leave the daemon with no window to wake the loop.
             iced::exit()
@@ -1099,12 +1129,43 @@ impl WindowHost {
     }
 }
 
+fn screen_cursor_logical_position() -> Option<Point> {
+    #[cfg(all(windows, not(test)))]
+    {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+        use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut pt = POINT::default();
+        unsafe {
+            GetCursorPos(&mut pt).ok()?;
+            let monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            let mut dpi_x = 96u32;
+            let mut dpi_y = 96u32;
+            let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+            let scale = dpi_x.max(96) as f32 / 96.0;
+            Some(Point::new(pt.x as f32 / scale, pt.y as f32 / scale))
+        }
+    }
+    #[cfg(not(all(windows, not(test))))]
+    {
+        None
+    }
+}
+
 pub(super) fn run(options: Options) -> iced::Result {
     let saved = crate::preferences::load_window_preferences();
+    let position = match (saved.x, saved.y) {
+        (Some(x), Some(y)) if options.window_size.is_none() => {
+            window::Position::Specific(Point::new(x, y))
+        }
+        _ => window::Position::Default,
+    };
     let settings = window::Settings {
         size: options
             .window_size
             .unwrap_or_else(|| Size::new(saved.width, saved.height)),
+        position,
         min_size: Some(Size::new(560.0, 380.0)),
         visible: !cfg!(windows),
         decorations: cfg!(target_os = "macos"),

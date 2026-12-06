@@ -80,6 +80,8 @@ pub struct WindowPreferences {
     pub width: f32,
     pub height: f32,
     pub maximized: bool,
+    pub x: Option<f32>,
+    pub y: Option<f32>,
 }
 
 impl Default for WindowPreferences {
@@ -88,6 +90,8 @@ impl Default for WindowPreferences {
             width: DEFAULT_WINDOW_WIDTH,
             height: DEFAULT_WINDOW_HEIGHT,
             maximized: false,
+            x: None,
+            y: None,
         }
     }
 }
@@ -108,6 +112,10 @@ impl WindowPreferences {
             .height
             .round()
             .clamp(MIN_SAVED_WINDOW_HEIGHT, MAX_SAVED_WINDOW_HEIGHT);
+        if !matches!((self.x, self.y), (Some(x), Some(y)) if x.is_finite() && y.is_finite()) {
+            self.x = None;
+            self.y = None;
+        }
         self
     }
 }
@@ -846,16 +854,22 @@ mod tests {
             width: f32::NAN,
             height: f32::INFINITY,
             maximized: true,
+            x: Some(f32::NAN),
+            y: Some(100.0),
         }
         .sanitized();
         assert_eq!(bad.width, defaults.width);
         assert_eq!(bad.height, defaults.height);
         assert!(bad.maximized);
+        assert_eq!(bad.x, None);
+        assert_eq!(bad.y, None);
 
         let tiny = super::WindowPreferences {
             width: 100.0,
             height: 80.0,
             maximized: false,
+            x: None,
+            y: None,
         }
         .sanitized();
         assert_eq!(tiny.width, super::MIN_SAVED_WINDOW_WIDTH);
@@ -867,6 +881,8 @@ mod tests {
             width: 1440.0,
             height: 920.0,
             maximized: true,
+            x: Some(120.0),
+            y: Some(80.0),
         };
         super::write_json_file(&path, &saved).unwrap();
         let loaded = super::read_json_file::<super::WindowPreferences>(&path)

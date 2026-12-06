@@ -169,14 +169,8 @@ impl<'p> Session<'_, 'p> {
         dest: PathBuf,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
     ) -> Result<Arc<DocInfo>, String> {
-        if crate::formats::is_image(&self.info.path)
-            && (!crate::formats::is_pdf(&dest) || same_file(&dest, &self.info.path))
-        {
-            return Err(crate::i18n::pick(
-                "请选择新的 PDF 文件，原图不能被覆盖",
-                "Choose a new PDF file to preserve the source image",
-            )
-            .into());
+        if let Some(error) = refuse_derived_overwrite(&self.info.path, &dest) {
+            return Err(error);
         }
         let stamped = self.document_with_annotations(annotations.as_ref())?;
         let doc_to_save = stamped.as_ref().unwrap_or(&self.document);
@@ -415,7 +409,24 @@ impl<'p> Session<'_, 'p> {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_ascii_lowercase();
-                    if extension == "pdf" {
+                    if crate::formats::is_docx(path) {
+                        let pdf = crate::engine::docx::read_pdf_bytes(path)?;
+                        let incoming = self
+                            .pdfium
+                            .load_pdf_from_byte_vec(pdf, None)
+                            .map_err(|error| error.to_string())?;
+                        if first_source + incoming.pages().len() as u32 > u16::MAX as u32 {
+                            return Err(crate::i18n::pick(
+                                "合并后的 PDF 页数超出支持范围",
+                                "Combined PDF exceeds the maximum supported page count",
+                            )
+                            .into());
+                        }
+                        combined
+                            .pages_mut()
+                            .append(&incoming)
+                            .map_err(|error| error.to_string())?;
+                    } else if extension == "pdf" {
                         let incoming = self
                             .pdfium
                             .load_pdf_from_file(path, None)
@@ -674,6 +685,28 @@ pub(super) fn stage_save(document: &PdfDocument, dest: &Path) -> Result<PathBuf,
     }
 
     saved.map(|()| temp)
+}
+
+pub(super) fn refuse_derived_overwrite(source: &Path, dest: &Path) -> Option<String> {
+    if !crate::formats::is_derived(source) {
+        return None;
+    }
+    if crate::formats::is_pdf(dest) && !same_file(dest, source) {
+        return None;
+    }
+    Some(if crate::formats::is_docx(source) {
+        crate::i18n::pick(
+            "请选择新的 PDF 文件，Word 原件不能被覆盖",
+            "Choose a new PDF file to preserve the Word document",
+        )
+        .into()
+    } else {
+        crate::i18n::pick(
+            "请选择新的 PDF 文件，原图不能被覆盖",
+            "Choose a new PDF file to preserve the source image",
+        )
+        .into()
+    })
 }
 
 pub(super) fn publish_save(temp: &Path, dest: &Path) -> Result<(), String> {

@@ -536,7 +536,9 @@ fn property_slider<'a>(
     let header = row![
         text(label).size(theme::TEXT_CAPTION).color(palette.muted),
         space().width(Fill),
-        text(value_label).size(theme::TEXT_CAPTION).color(palette.text),
+        text(value_label)
+            .size(theme::TEXT_CAPTION)
+            .color(palette.text),
     ]
     .align_y(Center);
 

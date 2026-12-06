@@ -740,7 +740,9 @@ fn footer_bar(app: &App) -> Element<'_, Message> {
             .width(36)
             .align_x(Center)
             .style(move |_, status| theme::input(palette, status)),
-        text(total_label).size(theme::TEXT_CAPTION).color(palette.muted),
+        text(total_label)
+            .size(theme::TEXT_CAPTION)
+            .color(palette.muted),
     ]
     .spacing(5)
     .align_y(Center);
@@ -1129,9 +1131,13 @@ fn outline_row<'a>(
     .clip(true);
 
     let number = item.page.map(|page| {
-        container(text(page + 1).size(theme::TEXT_CAPTION).color(palette.faint))
-            .height(Fill)
-            .align_y(Center)
+        container(
+            text(page + 1)
+                .size(theme::TEXT_CAPTION)
+                .color(palette.faint),
+        )
+        .height(Fill)
+        .align_y(Center)
     });
 
     button(

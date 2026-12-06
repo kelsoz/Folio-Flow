@@ -274,6 +274,8 @@ pub enum Message {
     ToggleOutline(usize),
     /// Open the outline entry at this index and keep its row highlighted.
     OpenOutline(usize),
+    /// Page jump kept for tests. The outline sends [`OpenOutline`] instead.
+    #[cfg_attr(not(test), allow(dead_code))]
     GoTo(u32),
     NavigateBack,
     NavigateForward,

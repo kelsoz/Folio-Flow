@@ -12,11 +12,12 @@ impl App {
         Task::perform(
             async move {
                 rfd::AsyncFileDialog::new()
-                    .set_title(lang.pick("打开 PDF 或图片", "Open PDF or image"))
+                    .set_title(lang.pick("打开 PDF、图片或 Word", "Open PDF, image, or Word"))
                     .add_filter(
                         lang.pick("支持的文档", "Supported documents"),
-                        &[&["pdf"][..], crate::formats::IMAGES].concat(),
+                        &[&["pdf", "docx"][..], crate::formats::IMAGES].concat(),
                     )
+                    .add_filter(lang.pick("Word 文档", "Word document"), &["docx"])
                     .add_filter(lang.pick("图片", "Images"), crate::formats::IMAGES)
                     .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"])
                     .add_filter(lang.pick("所有文件", "All Files"), &["*"])
@@ -259,7 +260,7 @@ impl App {
         if self.tab.annotation.commit_text_edit() {
             self.record_annotation_undo();
         }
-        if crate::formats::is_image(&doc.path) {
+        if crate::formats::is_derived(&doc.path) {
             return if self.is_dirty() {
                 self.handle(Message::SaveAs)
             } else {
@@ -311,7 +312,7 @@ impl App {
             return Task::none();
         }
         self.close_more_menu();
-        let suggested = if crate::formats::is_image(&doc.path) {
+        let suggested = if crate::formats::is_derived(&doc.path) {
             doc.path.with_extension("pdf")
         } else {
             doc.path.clone()
@@ -637,8 +638,8 @@ impl App {
             } else {
                 self.notify(
                     self.language.pick(
-                        "不支持此文件格式，请打开 PDF 或常见图片",
-                        "Unsupported format. Open a PDF or supported image",
+                        "不支持此文件格式，请打开 PDF、常见图片或 Word 文档",
+                        "Unsupported format. Open a PDF, a supported image, or a Word document",
                     ),
                     Tone::Info,
                 );
@@ -664,8 +665,8 @@ impl App {
                 self.external_drop = file_drop::State::default();
                 self.notify(
                     self.language.pick(
-                        "支持拖入 PDF、PNG、JPG、WebP、BMP、GIF 和 TIFF 文件",
-                        "Supported drop formats: PDF, PNG, JPG, WebP, BMP, GIF, and TIFF",
+                        "支持拖入 PDF、Word、PNG、JPG、WebP、BMP、GIF 和 TIFF 文件",
+                        "Supported drop formats: PDF, Word, PNG, JPG, WebP, BMP, GIF, and TIFF",
                     ),
                     Tone::Error,
                 );
@@ -727,8 +728,8 @@ impl App {
             } else {
                 self.notify(
                     self.language.pick(
-                        "不支持此文件格式，请打开 PDF 或常见图片",
-                        "Unsupported format. Open a PDF or supported image",
+                        "不支持此文件格式，请打开 PDF、常见图片或 Word 文档",
+                        "Unsupported format. Open a PDF, a supported image, or a Word document",
                     ),
                     Tone::Info,
                 );

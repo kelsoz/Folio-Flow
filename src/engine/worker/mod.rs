@@ -100,6 +100,8 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
 
             let opened = if crate::formats::is_image(&path) {
                 open_image(pdfium, &path)
+            } else if crate::formats::is_docx(&path) {
+                open_docx(pdfium, &path)
             } else {
                 {
                     super::note_document_load();
@@ -297,6 +299,21 @@ fn next_open(shared: &Shared) -> Option<Open> {
 
         queue = shared.wake.wait(queue).ok()?;
     }
+}
+
+fn open_docx<'p>(
+    pdfium: &'p Pdfium,
+    path: &Path,
+) -> Result<(PdfDocument<'p>, Option<PdfDocument<'p>>), String> {
+    let pdf = super::docx::read_pdf_bytes(path)?;
+    let source = pdfium
+        .load_pdf_from_byte_vec(pdf, None)
+        .map_err(|error| error.to_string())?;
+    let bytes = source.save_to_bytes().map_err(|error| error.to_string())?;
+    let document = pdfium
+        .load_pdf_from_byte_vec(bytes, None)
+        .map_err(|error| error.to_string())?;
+    Ok((document, Some(source)))
 }
 
 fn open_image<'p>(

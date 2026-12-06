@@ -112,6 +112,18 @@ impl App {
         self.tab.last_wanted = None;
         self.close_more_menu();
         self.tab.load_generation = self.tab.load_generation.saturating_add(1);
+        if crate::formats::is_docx(&path) {
+            self.toast = Some(Toast {
+                text: self
+                    .language
+                    .pick("正在转换为 PDF…", "Converting to PDF…")
+                    .into(),
+                tone: Tone::Info,
+                expires: None,
+                progress: None,
+                action: None,
+            });
+        }
         let request = self.tab.engine.open(path.clone(), Some(self.plan()));
         self.tab.opening = Some(Opening { request, path });
         self.sync_active_tab_slot();
@@ -1054,11 +1066,8 @@ impl App {
                 self.tab.engine.want(doc.id, wanted);
                 self.tab.last_wanted = Some((doc.id, last));
             }
-            self.sidebar.follow(
-                Some(&doc),
-                page,
-                self.tab.viewer.navigation_page(),
-            );
+            self.sidebar
+                .follow(Some(&doc), page, self.tab.viewer.navigation_page());
         } else {
             self.tab.last_wanted = None;
         }

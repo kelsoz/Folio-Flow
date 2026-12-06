@@ -125,6 +125,14 @@ struct PageScroll {
     to: (f64, f64),
     page: u32,
     progress: crate::motion::Tween,
+    /// Zoom at the start and end. Equal values keep a pure scroll animation.
+    zoom_from: f32,
+    zoom_to: f32,
+    /// Screen position of the destination row's anchor while zoom and scroll move together.
+    anchor_from: (f64, f64),
+    anchor_to: (f64, f64),
+    /// Points down the destination page to the anchor.
+    anchor_top: f64,
 }
 
 pub struct Viewer {

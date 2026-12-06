@@ -54,6 +54,8 @@ pub fn repair_pdf_association_if_needed() {}
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 const PDF_PROGID: &str = "FolioFlow.PDF";
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const WORD_PROGID: &str = "FolioFlow.DOCX";
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 const LEGACY_IMAGE_PROGID: &str = "FolioFlow.Image";
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 const APP_DISPLAY_NAME: &str = "Folio Flow";
@@ -281,6 +283,49 @@ fn registration_entries(exe_path: &str) -> Vec<(String, String, String)> {
             ));
         }
     }
+
+    let word_key = format!(r"Software\Classes\{WORD_PROGID}");
+    entries.push((word_key.clone(), String::new(), "Word Document".into()));
+    entries.push((
+        format!(r"{word_key}\DefaultIcon"),
+        String::new(),
+        app_icon.clone(),
+    ));
+    entries.push((
+        format!(r"{word_key}\shell\open\command"),
+        String::new(),
+        command.clone(),
+    ));
+    entries.push((
+        format!(r"{word_key}\Application"),
+        "ApplicationName".into(),
+        APP_DISPLAY_NAME.into(),
+    ));
+    entries.push((
+        format!(r"{word_key}\Application"),
+        "ApplicationDescription".into(),
+        APP_DESCRIPTION.into(),
+    ));
+    entries.push((
+        format!(r"{word_key}\Application"),
+        "ApplicationIcon".into(),
+        app_icon.clone(),
+    ));
+    entries.push((
+        format!(r"{app_key}\SupportedTypes"),
+        ".docx".into(),
+        String::new(),
+    ));
+    entries.push((
+        format!(r"{CAPABILITIES_KEY}\FileAssociations"),
+        ".docx".into(),
+        WORD_PROGID.into(),
+    ));
+    entries.push((
+        r"Software\Classes\.docx\OpenWithProgids".into(),
+        WORD_PROGID.into(),
+        String::new(),
+    ));
 
     // Keep the legacy `FolioFlow.Image` ProgID valid with the generic macOS-style
     // image sheet icon (index 8) so existing Windows `UserChoice` associations
@@ -761,6 +806,17 @@ mod tests {
                 );
             }
         }
+        assert_eq!(
+            lookup(r"Software\Classes\.docx\OpenWithProgids", "FolioFlow.DOCX"),
+            Some("")
+        );
+        assert_eq!(
+            lookup(
+                r"Software\Folio Flow\Capabilities\FileAssociations",
+                ".docx"
+            ),
+            Some("FolioFlow.DOCX")
+        );
         for ext in crate::formats::IMAGES {
             assert!(
                 covered_exts.contains(ext),

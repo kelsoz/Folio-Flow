@@ -7,6 +7,7 @@
 //! change, which means work for content that has scrolled away is simply
 //! never started.
 
+pub mod docx;
 pub mod markdown;
 pub mod print;
 pub mod raster;

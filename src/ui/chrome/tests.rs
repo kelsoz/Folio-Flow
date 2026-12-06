@@ -477,7 +477,11 @@ fn zoom_readout_wheel_matches_the_page_and_ctrl_click_resets() {
             .any(|message| matches!(message, Message::ZoomBy(factor) if (*factor - zoom_out).abs() < 1e-5)),
         "{messages:?}"
     );
-    assert!(messages.iter().all(|message| !matches!(message, Message::ZoomTo(_))));
+    assert!(
+        messages
+            .iter()
+            .all(|message| !matches!(message, Message::ZoomTo(_)))
+    );
 
     let zoom_slider: Element<'_, Message> = slider(MIN_ZOOM..=MAX_ZOOM, 1.25_f32, Message::ZoomTo)
         .step(0.01_f32)

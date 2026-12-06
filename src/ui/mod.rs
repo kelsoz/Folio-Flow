@@ -1188,7 +1188,9 @@ fn menu_item<'a>(
         row![
             text(label).size(theme::TEXT_CHROME).color(color),
             space().width(Fill),
-            text(shortcut).size(theme::TEXT_CAPTION).color(palette.muted),
+            text(shortcut)
+                .size(theme::TEXT_CAPTION)
+                .color(palette.muted),
         ]
         .align_y(Center),
     )
@@ -1319,7 +1321,12 @@ fn toast_view<'a>(palette: Palette, toast: &'a crate::app::Toast) -> Element<'a,
         Tone::Error => palette.danger,
     };
 
-    let mut content = column![text(toast.text.as_str()).size(theme::TEXT_TOAST).color(color)].spacing(8);
+    let mut content = column![
+        text(toast.text.as_str())
+            .size(theme::TEXT_TOAST)
+            .color(color)
+    ]
+    .spacing(8);
 
     if let Some(progress) = toast.progress {
         content = content.push(

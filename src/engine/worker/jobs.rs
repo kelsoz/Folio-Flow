@@ -634,12 +634,10 @@ impl<'p> Session<'_, 'p> {
                 dest,
                 annotations,
             } => (|| {
-                if crate::formats::is_image(&self.info.path)
-                    && (!crate::formats::is_pdf(&dest) || same_file(&dest, &self.info.path))
+                if let Some(error) =
+                    super::document::refuse_derived_overwrite(&self.info.path, &dest)
                 {
-                    return Err(
-                        crate::i18n::pick("请选择新的 PDF 文件", "Choose a new PDF file").into(),
-                    );
+                    return Err(error);
                 }
                 let before = fs::metadata(&self.info.path)
                     .map(|meta| meta.len())

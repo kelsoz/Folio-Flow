@@ -12,6 +12,26 @@ use super::{
     Viewer, WheelMotion, ZOOM_STEPS,
 };
 
+enum FittedVertical {
+    /// The requested anchor, or the top of the page.
+    Target,
+    /// The top of the document.
+    Start,
+    /// The bottom of the document.
+    End,
+}
+
+fn zoom_moves(from: f32, to: f32) -> bool {
+    (from - to).abs() >= 0.0008
+}
+
+struct ZoomFlight {
+    zoom_to: f32,
+    anchor_top: f64,
+    screen_from: (f64, f64),
+    screen_to: (f64, f64),
+}
+
 impl Viewer {
     pub(super) fn columns(&self) -> u32 {
         if self.double_page { 2 } else { 1 }
@@ -138,7 +158,23 @@ impl Viewer {
     /// destination rather than an arbitrary mid-animation frame.
     pub fn navigation_position(&self) -> crate::reading::Position {
         if let Some(navigation) = &self.page_scroll {
-            self.reading_position_at(navigation.page, navigation.to.1)
+            if (navigation.zoom_to - self.zoom).abs() < 0.0008 {
+                self.reading_position_at(navigation.page, navigation.to.1)
+            } else {
+                let ppp = f64::from(navigation.zoom_to * POINT);
+                let page_top = self.page_top_for_zoom(navigation.page, navigation.zoom_to);
+                crate::reading::Position {
+                    page: navigation.page,
+                    top: ((navigation.to.1 - page_top + GAP.min(MARGIN) as f64) / ppp) as f32,
+                    zoom: navigation.zoom_to,
+                    fit: match self.fit {
+                        Fit::Width => 0,
+                        Fit::Page => 1,
+                        Fit::Manual => 2,
+                    },
+                    double: self.double_page,
+                }
+            }
         } else {
             self.reading_position()
         }
@@ -208,6 +244,38 @@ impl Viewer {
         MARGIN as f64
             + self.offsets[page as usize] * self.ppp()
             + (page / self.columns()) as f64 * GAP as f64
+    }
+
+    fn page_top_for_zoom(&self, page: u32, zoom: f32) -> f64 {
+        if self.single_page_canvas() {
+            return f64::from(self.viewport.height) / 2.0;
+        }
+        let ppp = f64::from(zoom * POINT);
+        if self.presenting {
+            let height = self.row_height(page) * ppp;
+            let slot = self.viewport.height as f64 + GAP as f64;
+            return (page / self.columns()) as f64 * slot
+                + (self.viewport.height as f64 - height).max(0.0) / 2.0;
+        }
+        MARGIN as f64
+            + self.offsets[page as usize] * ppp
+            + (page / self.columns()) as f64 * GAP as f64
+    }
+
+    /// Horizontal centre of the row, and a point `top_pt` down `page`, in content space.
+    fn row_anchor(&self, page: u32, top_pt: f64) -> (f64, f64) {
+        let page = page.min(self.page_count().saturating_sub(1));
+        let y = self.page_top(page) + top_pt * self.ppp();
+        if !self.double_page {
+            let centre = self.page_left(page) + self.size(page).width as f64 * self.ppp() / 2.0;
+            return (centre, y);
+        }
+        let first = page / self.columns() * self.columns();
+        let mut width = self.size(first).width as f64 * self.ppp();
+        if first + 1 < self.page_count() {
+            width += GAP as f64 + self.size(first + 1).width as f64 * self.ppp();
+        }
+        (self.page_left(first) + width / 2.0, y)
     }
 
     pub(super) fn content_height(&self) -> f64 {
@@ -561,17 +629,8 @@ impl Viewer {
     }
 
     pub fn advance_scroll(&mut self, now: std::time::Instant) {
-        if let Some(navigation) = &mut self.page_scroll {
-            let active = navigation.progress.advance(now);
-            let t = navigation.progress.value as f64;
-            self.scroll_x = navigation.from.0 + (navigation.to.0 - navigation.from.0) * t;
-            self.scroll_y = navigation.from.1 + (navigation.to.1 - navigation.from.1) * t;
-            if !active {
-                self.scroll_x = navigation.to.0;
-                self.scroll_y = navigation.to.1;
-                self.reading_page = Some(navigation.page);
-                self.page_scroll = None;
-            }
+        if self.page_scroll.is_some() {
+            self.advance_page_scroll(now);
             return;
         }
         let maximum = self.max_scroll();
@@ -666,8 +725,12 @@ impl Viewer {
         if self.presenting {
             self.go_to_page(target);
         } else {
-            let to = self.scroll_target(target, None);
-            self.start_page_scroll(target, to, crate::motion::duration::PAGE_STEP);
+            self.begin_fitted_scroll(
+                target,
+                None,
+                FittedVertical::Target,
+                crate::motion::duration::PAGE_STEP,
+            );
         }
     }
 
@@ -726,30 +789,45 @@ impl Viewer {
             return false;
         }
         let page = page.min(self.page_count() - 1);
-        let to = self.scroll_target(page, top);
-        self.start_page_scroll(page, to, crate::motion::duration::PAGE_JUMP)
+        self.begin_fitted_scroll(
+            page,
+            top,
+            FittedVertical::Target,
+            crate::motion::duration::PAGE_JUMP,
+        )
     }
 
     pub fn animate_to_start(&mut self) -> bool {
         if self.page_count() == 0 {
             return false;
         }
-        self.start_page_scroll(0, (self.scroll_x, 0.0), crate::motion::duration::PAGE_JUMP)
+        self.begin_fitted_scroll(
+            0,
+            None,
+            FittedVertical::Start,
+            crate::motion::duration::PAGE_JUMP,
+        )
     }
 
     pub fn animate_to_end(&mut self) -> bool {
         let Some(last) = self.page_count().checked_sub(1) else {
             return false;
         };
-        let to = (self.scroll_x, self.max_scroll().1);
-        self.start_page_scroll(last, to, crate::motion::duration::PAGE_JUMP)
+        self.begin_fitted_scroll(
+            last,
+            None,
+            FittedVertical::End,
+            crate::motion::duration::PAGE_JUMP,
+        )
     }
 
     pub(super) fn scroll_target(&self, page: u32, top: Option<f32>) -> (f64, f64) {
         let page = page.min(self.page_count().saturating_sub(1));
         let mut x = self.scroll_x;
         if self.double_page {
-            let centre = self.page_left(page) + self.size(page).width as f64 * self.ppp() / 2.0;
+            // Keep the whole spread together. Centering only the clicked page
+            // slides its partner off the screen when the two widths differ.
+            let centre = self.row_anchor(page, 0.0).0;
             x = centre - self.viewport.width as f64 / 2.0;
         }
         let down = top.map_or(0.0, |top| top.clamp(0.0, self.size(page).height) as f64);
@@ -764,46 +842,186 @@ impl Viewer {
         (x.clamp(0.0, max_x), y.clamp(0.0, max_y))
     }
 
-    pub(super) fn start_page_scroll(
+    fn fitted_zoom(&self, page: u32) -> f32 {
+        if self.presenting || self.fit == Fit::Manual {
+            return self.zoom;
+        }
+        self.fit_zoom(self.fit, page)
+            .map(|zoom| zoom.clamp(MIN_ZOOM, MAX_ZOOM))
+            .unwrap_or(self.zoom)
+    }
+
+    /// Scroll and, when the destination spread needs a different fit, zoom there together.
+    fn begin_fitted_scroll(
         &mut self,
         page: u32,
-        target: (f64, f64),
+        top: Option<f32>,
+        vertical: FittedVertical,
         duration: std::time::Duration,
     ) -> bool {
         if self.page_count() == 0 {
             return false;
         }
         let page = page.min(self.page_count() - 1);
+        let zoom_from = self.zoom;
+        let zoom_to = self.fitted_zoom(page);
+        let top_pt = top.map_or(0.0, |top| top.clamp(0.0, self.size(page).height) as f64);
+        if !zoom_moves(zoom_from, zoom_to) {
+            let mut to = self.scroll_target(page, top);
+            match vertical {
+                FittedVertical::Target => {}
+                FittedVertical::Start => to.1 = 0.0,
+                FittedVertical::End => to.1 = self.max_scroll().1,
+            }
+            return self.start_page_scroll(page, to, duration, None);
+        }
+
+        let anchor_top = match vertical {
+            FittedVertical::Target => top_pt,
+            FittedVertical::Start | FittedVertical::End => 0.0,
+        };
+        let content_from = self.row_anchor(page, anchor_top);
+        let screen_from = (
+            content_from.0 - self.scroll_x,
+            content_from.1 - self.scroll_y,
+        );
+
+        // Same final place as zooming around the viewport centre, then jumping.
+        // Measured here so the animation can start from the current zoom.
+        let anchor = Point::new(self.viewport.width / 2.0, self.viewport.height / 2.0);
+        let content_y = self.scroll_y + f64::from(anchor.y);
+        let held = self
+            .locate(anchor)
+            .map_or_else(|| self.page_at(content_y), |hit| hit.page);
+        let into_page = (content_y - self.page_top(held)) / self.ppp();
+        let from_left = (self.scroll_x + f64::from(anchor.x) - self.page_left(held)) / self.ppp();
+        let saved_scroll = (self.scroll_x, self.scroll_y);
+        self.zoom = zoom_to;
         let (max_x, max_y) = self.max_scroll();
-        let to = (target.0.clamp(0.0, max_x), target.1.clamp(0.0, max_y));
+        self.scroll_x =
+            (self.page_left(held) + from_left * self.ppp() - f64::from(anchor.x)).clamp(0.0, max_x);
+        self.scroll_y =
+            (self.page_top(held) + into_page * self.ppp() - f64::from(anchor.y)).clamp(0.0, max_y);
+        let mut to = self.scroll_target(page, top);
+        match vertical {
+            FittedVertical::Target => {}
+            FittedVertical::Start => to.1 = 0.0,
+            FittedVertical::End => to.1 = self.max_scroll().1,
+        }
+        let (max_x, max_y) = self.max_scroll();
+        to = (to.0.clamp(0.0, max_x), to.1.clamp(0.0, max_y));
+        let content_to = self.row_anchor(page, anchor_top);
+        let screen_to = (content_to.0 - to.0, content_to.1 - to.1);
+        self.zoom = zoom_from;
+        self.scroll_x = saved_scroll.0;
+        self.scroll_y = saved_scroll.1;
+
+        self.start_page_scroll(
+            page,
+            to,
+            duration,
+            Some(ZoomFlight {
+                zoom_to,
+                anchor_top,
+                screen_from,
+                screen_to,
+            }),
+        )
+    }
+
+    fn start_page_scroll(
+        &mut self,
+        page: u32,
+        target: (f64, f64),
+        duration: std::time::Duration,
+        flight: Option<ZoomFlight>,
+    ) -> bool {
+        if self.page_count() == 0 {
+            return false;
+        }
+        let page = page.min(self.page_count() - 1);
+        let zoom_from = self.zoom;
+        let zoom_to = flight.as_ref().map_or(zoom_from, |flight| flight.zoom_to);
+        let to = if flight.is_some() {
+            target
+        } else {
+            let (max_x, max_y) = self.max_scroll();
+            (target.0.clamp(0.0, max_x), target.1.clamp(0.0, max_y))
+        };
         let from = (self.scroll_x, self.scroll_y);
         if self.page_scroll.as_ref().is_some_and(|navigation| {
             navigation.page == page
+                && !zoom_moves(navigation.zoom_to, zoom_to)
                 && (navigation.to.0 - to.0).abs() < 0.5
                 && (navigation.to.1 - to.1).abs() < 0.5
         }) {
             return false;
         }
         self.wheel = None;
-        if (from.0 - to.0).abs() < 0.5 && (from.1 - to.1).abs() < 0.5 {
+        if flight.is_none() && (from.0 - to.0).abs() < 0.5 && (from.1 - to.1).abs() < 0.5 {
             self.page_scroll = None;
             self.reading_page = Some(page);
             self.scroll_x = to.0;
             self.scroll_y = to.1;
             return false;
         }
-        if from.1 != to.1 {
+        if zoom_moves(zoom_from, zoom_to) {
+            self.remember_stale_scale();
+            let current = self.current_page();
+            if page != current {
+                self.heading = if page > current { 1.0 } else { -1.0 };
+            }
+        } else if from.1 != to.1 {
             self.heading = (to.1 - from.1).signum();
         }
         let mut progress = crate::motion::Tween::new(0.0);
         progress.start(1.0, duration);
+        let (anchor_from, anchor_to, anchor_top) = flight
+            .map_or(((0.0, 0.0), (0.0, 0.0), 0.0), |flight| {
+                (flight.screen_from, flight.screen_to, flight.anchor_top)
+            });
         self.page_scroll = Some(PageScroll {
             from,
             to,
             page,
             progress,
+            zoom_from,
+            zoom_to,
+            anchor_from,
+            anchor_to,
+            anchor_top,
         });
         true
+    }
+
+    fn advance_page_scroll(&mut self, now: std::time::Instant) {
+        let Some(mut navigation) = self.page_scroll.take() else {
+            return;
+        };
+        let active = navigation.progress.advance(now);
+        let t = f64::from(navigation.progress.value);
+        if !zoom_moves(navigation.zoom_from, navigation.zoom_to) {
+            self.scroll_x = navigation.from.0 + (navigation.to.0 - navigation.from.0) * t;
+            self.scroll_y = navigation.from.1 + (navigation.to.1 - navigation.from.1) * t;
+        } else {
+            self.zoom =
+                navigation.zoom_from + (navigation.zoom_to - navigation.zoom_from) * t as f32;
+            let screen = (
+                navigation.anchor_from.0 + (navigation.anchor_to.0 - navigation.anchor_from.0) * t,
+                navigation.anchor_from.1 + (navigation.anchor_to.1 - navigation.anchor_from.1) * t,
+            );
+            let content = self.row_anchor(navigation.page, navigation.anchor_top);
+            self.scroll_x = content.0 - screen.0;
+            self.scroll_y = content.1 - screen.1;
+        }
+        if !active {
+            self.zoom = navigation.zoom_to;
+            self.scroll_x = navigation.to.0;
+            self.scroll_y = navigation.to.1;
+            self.reading_page = Some(navigation.page);
+            return;
+        }
+        self.page_scroll = Some(navigation);
     }
 
     /// Brings a place on a page, `top` points down it, to the top of the
@@ -814,6 +1032,7 @@ impl Viewer {
         }
 
         let page = page.min(self.page_count() - 1);
+        self.apply_fit_zoom(page);
         let (x, y) = self.scroll_target(page, top);
         self.reading_page = Some(page);
         self.scroll_x = x;
@@ -989,6 +1208,18 @@ impl Viewer {
             && self
                 .fit_zoom(fit, self.current_page())
                 .is_some_and(|target| (target.clamp(MIN_ZOOM, MAX_ZOOM) - self.zoom).abs() < 0.005)
+    }
+
+    /// Keeps Fit Width or Fit Page on a page jump. Wheel scrolling does not
+    /// call this, so mixed page sizes stay at the zoom already on screen.
+    fn apply_fit_zoom(&mut self, page: u32) {
+        if self.presenting || self.fit == Fit::Manual {
+            return;
+        }
+        let Some(zoom) = self.fit_zoom(self.fit, page) else {
+            return;
+        };
+        self.apply_zoom(zoom, None);
     }
 
     pub(super) fn refit(&mut self) {

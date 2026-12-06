@@ -184,11 +184,15 @@ pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
             scope_row,
             divider(),
             crate::ui::tactile::press_bounce(
-                button(text(reset_label).size(theme::TEXT_CHROME).color(if can_reset {
-                    palette.text
-                } else {
-                    palette.faint
-                }),)
+                button(
+                    text(reset_label)
+                        .size(theme::TEXT_CHROME)
+                        .color(if can_reset {
+                            palette.text
+                        } else {
+                            palette.faint
+                        }),
+                )
                 .padding([6, 10])
                 .on_press_maybe(can_reset.then_some(Message::CropReset))
                 .style(move |_, status| theme::ghost_button(palette, status, false)),

@@ -224,9 +224,15 @@ fn dimension_label<'a>(
     palette: theme::Palette,
 ) -> Element<'a, Message> {
     row![
-        text(label).size(theme::TEXT_CHROME).line_height(1.6).color(palette.muted),
+        text(label)
+            .size(theme::TEXT_CHROME)
+            .line_height(1.6)
+            .color(palette.muted),
         space().width(Fill),
-        text(value).size(theme::TEXT_CHROME).line_height(1.6).color(palette.muted)
+        text(value)
+            .size(theme::TEXT_CHROME)
+            .line_height(1.6)
+            .color(palette.muted)
     ]
     .align_y(Center)
     .into()
@@ -389,7 +395,8 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
         .push(
             row![
                 column![
-                    text(lang.pick("记住阅读位置", "Remember reading position")).size(theme::TEXT_UI),
+                    text(lang.pick("记住阅读位置", "Remember reading position"))
+                        .size(theme::TEXT_UI),
                     note(
                         lang.pick(
                             "再次打开 PDF 时继续阅读",
@@ -410,7 +417,8 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
         .push(
             row![
                 column![
-                    text(lang.pick("默认在标签中打开", "Open documents in tabs")).size(theme::TEXT_UI),
+                    text(lang.pick("默认在标签中打开", "Open documents in tabs"))
+                        .size(theme::TEXT_UI),
                     note(
                         lang.pick(
                             "双击新文档时合并到当前窗口标签页，关闭则在独立窗口打开",
@@ -1220,8 +1228,14 @@ fn format_card<'a>(
             .color(if active { p.text } else { p.faint }),
             space().height(12),
             column![
-                text(name).size(theme::TEXT_UI).line_height(1.6).font(super::strong()),
-                text(hint).size(theme::TEXT_CAPTION).line_height(1.6).color(p.muted)
+                text(name)
+                    .size(theme::TEXT_UI)
+                    .line_height(1.6)
+                    .font(super::strong()),
+                text(hint)
+                    .size(theme::TEXT_CAPTION)
+                    .line_height(1.6)
+                    .color(p.muted)
             ]
             .spacing(3),
         ]

@@ -2247,6 +2247,17 @@ fn offscreen_previous_page_annotations_do_not_corrupt_next_page_freehand_or_hand
     }
 }
 
+fn finish_page_step(viewer: &mut Viewer) {
+    let Some(start) = viewer
+        .page_scroll
+        .as_ref()
+        .map(|navigation| navigation.progress.started)
+    else {
+        return;
+    };
+    viewer.advance_scroll(start + std::time::Duration::from_millis(280));
+}
+
 #[test]
 fn fit_width_and_fit_page_use_current_page_dimensions_on_mixed_size_pdf() {
     let mut viewer = Viewer::default();
@@ -2280,11 +2291,38 @@ fn fit_width_and_fit_page_use_current_page_dimensions_on_mixed_size_pdf() {
         "page 0 should fill viewport width: {rect_p0:?}"
     );
 
-    // Move to page 1 (600pt wide): Fit::Width should fit page 1 (~2x zoom of page 0)
-    // and center page 1 horizontally inside the wider document canvas.
-    viewer.go_to_page(1);
-    assert!(!viewer.is_fitted_to_current(Fit::Width));
-    viewer.set_fit(Fit::Width);
+    // Wheel scrolling onto the narrower page keeps the zoom already on screen.
+    viewer.scroll_by(0.0, 20_000.0);
+    assert!(
+        (viewer.zoom() - zoom_p0_width).abs() < 0.001,
+        "wheel scrolling should keep the current zoom, got {}",
+        viewer.zoom()
+    );
+
+    // A whole-page jump zooms and scrolls together, then lands fitted to the destination.
+    let scroll_before = viewer.scroll_y;
+    viewer.animate_to_page(1);
+    assert!(
+        (viewer.zoom() - zoom_p0_width).abs() < 0.001,
+        "zoom should stay put until the jump animation advances"
+    );
+    let started = viewer
+        .page_scroll
+        .as_ref()
+        .expect("mixed-size jump animates")
+        .progress
+        .started;
+    viewer.advance_scroll(started + std::time::Duration::from_millis(210));
+    assert!(
+        viewer.zoom() > zoom_p0_width + 0.05 && viewer.zoom() < zoom_p0_width * 1.8,
+        "halfway zoom should be between the two page fits, got {}",
+        viewer.zoom()
+    );
+    assert!(
+        (viewer.scroll_y - scroll_before).abs() > 1.0,
+        "scroll should move during the same animation"
+    );
+    viewer.advance_scroll(started + std::time::Duration::from_millis(420));
     assert!(viewer.is_fitted_to_current(Fit::Width));
     assert!(
         viewer.zoom() > zoom_p0_width * 1.8,
@@ -2300,13 +2338,23 @@ fn fit_width_and_fit_page_use_current_page_dimensions_on_mixed_size_pdf() {
         (rect_p1.center().x - 500.0).abs() < 8.0,
         "page 1 should be horizontally centered in viewport: {rect_p1:?}"
     );
+    let fitted_narrow = viewer.zoom();
+    viewer.step_page(-1);
+    finish_page_step(&mut viewer);
+    assert!(viewer.is_fitted_to_current(Fit::Width));
+    assert!((viewer.zoom() - zoom_p0_width).abs() < 0.01);
+    viewer.step_page(1);
+    finish_page_step(&mut viewer);
+    assert!((viewer.zoom() - fitted_narrow).abs() < 0.01);
 
     // Fit::Page on page 0 vs page 1 also uses each page's own dimensions.
     viewer.go_to_page(0);
     viewer.set_fit(Fit::Page);
     let zoom_p0_page = viewer.zoom();
+    viewer.scroll_by(0.0, 20_000.0);
+    assert!((viewer.zoom() - zoom_p0_page).abs() < 0.001);
     viewer.go_to_page(1);
-    viewer.set_fit(Fit::Page);
+    assert!(viewer.is_fitted_to_current(Fit::Page));
     let zoom_p1_page = viewer.zoom();
     assert!(
         (zoom_p0_page - zoom_p1_page).abs() > 0.01,
@@ -2334,12 +2382,71 @@ fn fit_width_and_fit_page_use_current_page_dimensions_on_mixed_size_pdf() {
     odd.go_to_page(0);
     odd.set_fit(Fit::Width);
     let spread_zoom = odd.zoom();
+    odd.scroll_by(0.0, 20_000.0);
+    assert!((odd.zoom() - spread_zoom).abs() < 0.001);
     odd.go_to_page(2);
-    odd.set_fit(Fit::Width);
     assert!(
         (odd.zoom() - spread_zoom).abs() < 0.001,
         "odd last page in double-page mode should match normal spread zoom ({spread_zoom}), got {}",
         odd.zoom()
+    );
+
+    let mut mixed_spread = Viewer::default();
+    mixed_spread.set_viewport(Size::new(1200.0, 800.0));
+    mixed_spread.set_document(Arc::new(DocInfo {
+        id: 3,
+        path: PathBuf::from("mixed-spread.pdf"),
+        title: "Mixed spread".into(),
+        pages: vec![
+            PageSize {
+                width: 800.0,
+                height: 600.0,
+            },
+            PageSize {
+                width: 800.0,
+                height: 600.0,
+            },
+            PageSize {
+                width: 400.0,
+                height: 600.0,
+            },
+            PageSize {
+                width: 400.0,
+                height: 600.0,
+            },
+        ],
+        outline: Vec::new(),
+    }));
+    mixed_spread.set_double_page(true);
+    mixed_spread.set_fit(Fit::Width);
+    let wide_spread = mixed_spread.zoom();
+    mixed_spread.scroll_by(0.0, 20_000.0);
+    assert!((mixed_spread.zoom() - wide_spread).abs() < 0.001);
+    mixed_spread.step_page(1);
+    finish_page_step(&mut mixed_spread);
+    assert!(mixed_spread.is_fitted_to_current(Fit::Width));
+    assert!(
+        mixed_spread.zoom() > wide_spread * 1.5,
+        "a narrower spread should refit on a page step, wide {wide_spread}, got {}",
+        mixed_spread.zoom()
+    );
+
+    // Clicking either page of a spread keeps the pair together and centered.
+    mixed_spread.go_to_page(1);
+    let left = mixed_spread.page_rect(0);
+    let right = mixed_spread.page_rect(1);
+    assert!(
+        left.x >= -2.0 && right.x + right.width <= mixed_spread.viewport().width + 2.0,
+        "both pages of the spread should stay on screen: {left:?} {right:?}"
+    );
+    let spread_center = (left.x + right.x + right.width) / 2.0;
+    assert!(
+        (spread_center - mixed_spread.viewport().width / 2.0).abs() < 8.0,
+        "the spread should be centered, not page 1 alone: {left:?} {right:?}"
+    );
+    assert!(
+        (right.center().x - mixed_spread.viewport().width / 2.0).abs() > 40.0,
+        "page 1 should sit beside page 0, not in the middle: {right:?}"
     );
 }
 

@@ -52,6 +52,9 @@ impl App {
                     None
                 };
                 let opened_path = doc.path.clone();
+                if crate::formats::is_docx(&opened_path) {
+                    self.toast = None;
+                }
                 present(
                     &mut self.tab.viewer,
                     &mut self.sidebar,

@@ -301,7 +301,7 @@ pub(crate) fn page_ink_rgba(
 
 fn straight_rgba(premultiplied: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(premultiplied.len());
-    for px in premultiplied.chunks_exact(4) {
+    for px in premultiplied.as_chunks::<4>().0 {
         let alpha = px[3];
         if alpha == 0 {
             out.extend_from_slice(&[0, 0, 0, 0]);

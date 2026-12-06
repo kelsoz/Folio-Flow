@@ -6,6 +6,7 @@
 use iced::Task;
 use iced::window;
 
+#[cfg(windows)]
 use super::window_handle;
 use crate::app::Message;
 use crate::ui::theme::Palette;

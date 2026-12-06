@@ -845,11 +845,11 @@ fn detach_ghost_layer<'a>(
         app.window_size.height,
     );
     if crate::app::native_window::tab_drag_ghost_outside()
-        || (cfg!(windows) && !cfg!(test) && leaves)
+        || (cfg!(any(windows, target_os = "macos")) && !cfg!(test) && leaves)
     {
         return None;
     }
-    let (ghost_x, ghost_y) = if cfg!(windows) && !cfg!(test) {
+    let (ghost_x, ghost_y) = if cfg!(any(windows, target_os = "macos")) && !cfg!(test) {
         (raw_x, raw_y)
     } else {
         (

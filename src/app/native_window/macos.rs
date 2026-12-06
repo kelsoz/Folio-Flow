@@ -539,7 +539,7 @@ unsafe fn ns_view_from(window: &dyn window::Window) -> Option<*mut AnyObject> {
     (!ns_view.is_null()).then_some(ns_view)
 }
 
-unsafe fn ns_window_from(window: &dyn window::Window) -> Option<*mut AnyObject> {
+pub(super) unsafe fn ns_window_from(window: &dyn window::Window) -> Option<*mut AnyObject> {
     let ns_view = unsafe { ns_view_from(window)? };
     let ns_window: *mut AnyObject = unsafe { msg_send![ns_view, window] };
     (!ns_window.is_null()).then_some(ns_window)

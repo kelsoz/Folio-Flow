@@ -242,13 +242,23 @@ impl WindowHost {
                 self.begin_or_drop(id, tab, at)
             }
             HostMessage::Window(id, Message::MoveTab { tab, to }) => self.move_tab_now(id, tab, to),
-            HostMessage::Window(id, Message::MergeAllWindows) => {
-                let moved = self.merge_siblings(id);
-                let legacy = self.windows.get_mut(&id).map_or_else(Task::none, |app| {
-                    app.merge_all_windows()
-                        .map(move |message| HostMessage::Window(id, message))
-                });
-                Task::batch([moved, legacy])
+            HostMessage::Window(id, Message::MergeAllWindows) => self.merge_all_windows(id),
+            HostMessage::Window(id, Message::MenuCommand(command)) => {
+                let Some(target) = self.menu_target(id) else {
+                    return Task::none();
+                };
+                if command == macos_menu::MenuCommand::MergeAllWindows {
+                    return self.merge_all_windows(target);
+                }
+                let task = self
+                    .windows
+                    .get_mut(&target)
+                    .map_or_else(Task::none, |app| {
+                        app.update(Message::MenuCommand(command))
+                            .map(move |message| HostMessage::Window(target, message))
+                    });
+                self.sync_directory(target);
+                Task::batch([task, self.expire_transfers()])
             }
             HostMessage::DetachHit {
                 origin,
@@ -497,6 +507,24 @@ impl WindowHost {
     }
 
     /// Moves every tab from the other windows into `dest` in one commit.
+    fn menu_target(&self, fallback: window::Id) -> Option<window::Id> {
+        self.windows
+            .iter()
+            .find_map(|(&id, app)| app.window_rt.focused.then_some(id))
+            .or_else(|| self.windows.contains_key(&fallback).then_some(fallback))
+            .or_else(|| self.windows.keys().next().copied())
+    }
+
+    fn merge_all_windows(&mut self, id: window::Id) -> Task<HostMessage> {
+        let moved = self.merge_siblings(id);
+        let legacy = self.windows.get_mut(&id).map_or_else(Task::none, |app| {
+            let merge = app.merge_all_windows();
+            let menu_sync = app.sync_menu_task();
+            Task::batch([merge, menu_sync]).map(move |message| HostMessage::Window(id, message))
+        });
+        Task::batch([moved, legacy])
+    }
+
     /// A stale generation or a busy document moves nothing. Paths are not
     /// collapsed: two live sessions of the same file both stay.
     fn merge_siblings(&mut self, dest: window::Id) -> Task<HostMessage> {
@@ -1971,5 +1999,42 @@ mod tests {
             .map(|slot| slot.id)
             .collect();
         assert_eq!(ids, vec![moved, kept]);
+    }
+
+    #[test]
+    fn macos_menu_merge_all_windows_merges_into_focused_window() {
+        let (mut host, origin, dest) = two_windows();
+        let origin_tab = host
+            .windows
+            .get_mut(&origin)
+            .unwrap()
+            .bind_welcome_tab_for_test("origin.pdf");
+        let dest_tab = host
+            .windows
+            .get_mut(&dest)
+            .unwrap()
+            .bind_welcome_tab_for_test("dest.pdf");
+        host.windows.get_mut(&origin).unwrap().window_rt.focused = false;
+        host.windows.get_mut(&dest).unwrap().window_rt.focused = true;
+        host.sync_directory(origin);
+        host.sync_directory(dest);
+
+        // macOS native menu events arrive on the primary window's stream, but
+        // should still merge sibling windows into whichever window is focused.
+        let _ = host.update(HostMessage::Window(
+            origin,
+            Message::MenuCommand(macos_menu::MenuCommand::MergeAllWindows),
+        ));
+        assert!(!host.windows.contains_key(&origin));
+        assert!(host.windows.contains_key(&dest));
+        assert!(host.windows[&dest].toast.is_none());
+        assert_eq!(host.windows[&dest].active_tab_id, Some(dest_tab));
+        let ids: Vec<_> = host.windows[&dest]
+            .tab_slots
+            .iter()
+            .map(|slot| slot.id)
+            .collect();
+        assert_eq!(ids, vec![dest_tab, origin_tab]);
+        assert!(!host.windows[&dest].sibling_windows);
     }
 }

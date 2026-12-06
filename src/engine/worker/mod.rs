@@ -447,12 +447,14 @@ enum Task {
     SearchStep,
     Edit((u64, EditRequest)),
     Import((u64, ImportRequest)),
-    PageCopy((
-        u64,
-        u64,
-        Vec<u32>,
-        Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
-    )),
+    PageCopy(
+        (
+            u64,
+            u64,
+            Vec<u32>,
+            Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+        ),
+    ),
     Start(Job),
     Step,
 }

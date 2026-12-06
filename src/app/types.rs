@@ -210,6 +210,13 @@ pub enum Message {
         to: window::Id,
     },
     CloseHostedWindow,
+    PageDragCommit {
+        source: u32,
+        slot: u32,
+        clone: bool,
+        zone: crate::ui::file_drop::Zone,
+        pages: Vec<u32>,
+    },
     WindowInput {
         source: window::Id,
         message: Box<Message>,
@@ -321,6 +328,9 @@ pub enum Message {
     DefaultPdfResult(Result<(), String>),
     Escape,
     Key(keyboard::Event),
+    /// Ctrl/Cmd+C or V already captured by a text field, usually the page box.
+    /// Find and annotation text editing keep those chords for themselves.
+    CapturedKey(keyboard::Event),
     FileDropped(PathBuf),
     FileHovered(PathBuf),
     FileHoverLeft,

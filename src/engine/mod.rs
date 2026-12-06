@@ -168,6 +168,12 @@ pub enum Event {
         doc: u64,
         error: String,
     },
+    /// Pages copied out of a live document for pasting into this or another document.
+    PagesCopied {
+        request: u64,
+        pages: u32,
+        pdf: Result<Vec<u8>, String>,
+    },
     OpenFailed {
         request: u64,
         path: PathBuf,
@@ -386,8 +392,16 @@ pub(crate) struct EditRequest {
 #[derive(Debug, Clone)]
 pub(crate) enum ImportSource {
     File(PathBuf),
-    Blank { width_pt: f32, height_pt: f32 },
-    ClonePage { source: u32, rotation: u8 },
+    /// A PDF already reduced to the pages being inserted, such as a clipboard copy.
+    PdfBytes(Vec<u8>),
+    Blank {
+        width_pt: f32,
+        height_pt: f32,
+    },
+    ClonePage {
+        source: u32,
+        rotation: u8,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -445,6 +459,13 @@ pub(crate) struct Queue {
     pub close: bool,
     pub edit: Option<(u64, EditRequest)>,
     pub import: Option<(u64, ImportRequest)>,
+    /// `(request, document, display slots, annotations)` for a clipboard page copy.
+    pub page_copy: Option<(
+        u64,
+        u64,
+        Vec<u32>,
+        Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+    )>,
     /// The document `wanted` was drawn up for.
     pub doc: u64,
     pub wanted: Wanted,
@@ -542,6 +563,7 @@ impl Engine {
             queue.search = None;
             queue.edit = None;
             queue.import = None;
+            queue.page_copy = None;
             queue.jobs.clear();
         });
     }
@@ -573,6 +595,18 @@ impl Engine {
     /// search still running, and a blank query only does that.
     pub fn search(&self, id: u64, query: String, from: u32) {
         self.with_queue(|queue| queue.search = Some(SearchRequest { id, query, from }));
+    }
+
+    /// Copies the given display slots out of the open document into a standalone PDF.
+    pub fn copy_pages_pdf(
+        &self,
+        doc: u64,
+        pages: Vec<u32>,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+    ) -> u64 {
+        let request = next_request_id();
+        self.with_queue(|queue| queue.page_copy = Some((request, doc, pages, annotations)));
+        request
     }
 
     pub fn import_pages(&self, request: ImportRequest) -> u64 {

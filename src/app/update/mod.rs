@@ -61,6 +61,7 @@ impl App {
         if matches!(message, Message::Animate(_)) {
             if self.has_pending_engine_events() {
                 let produced = self.drain();
+                self.apply_page_copy_notice();
                 let task = self.handle(message);
                 return Task::batch([produced, task]);
             }
@@ -71,6 +72,7 @@ impl App {
         let focus_before = self.focus_source();
         let produced = self.drain();
         let task = self.handle(message);
+        self.apply_page_copy_notice();
 
         self.sync();
 
@@ -193,7 +195,8 @@ impl App {
             | Message::OpenHostedWindow(_)
             | Message::DetachTab { .. }
             | Message::MoveTab { .. }
-            | Message::CloseHostedWindow => Task::none(),
+            | Message::CloseHostedWindow
+            | Message::PageDragCommit { .. } => Task::none(),
             Message::Animate(now) => self.handle_animate(now),
             Message::ToolbarHover { control, hovered } => {
                 self.handle_toolbar_hover(control, hovered);
@@ -464,6 +467,13 @@ impl App {
             Message::Find(message) => self.handle_find(message),
             Message::Escape => self.handle_escape(),
             Message::Key(event) => self.handle_key_event(event),
+            Message::CapturedKey(event) => {
+                if self.tab.find.open || self.tab.annotation.is_text_editing() {
+                    Task::none()
+                } else {
+                    self.handle_key_event(event)
+                }
+            }
             Message::FileHovered(path) => self.handle_file_hovered(path),
             Message::FileHoverLeft => {
                 self.handle_file_hover_left();

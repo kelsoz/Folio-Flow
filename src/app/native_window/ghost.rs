@@ -16,7 +16,7 @@ pub(crate) fn cursor_over_window_task(id: window::Id) -> Task<bool> {
     window::run(id, cursor_over_window)
 }
 
-fn cursor_over_window(window: &dyn window::Window) -> bool {
+pub(crate) fn cursor_over_window(window: &dyn window::Window) -> bool {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::{HWND, POINT};

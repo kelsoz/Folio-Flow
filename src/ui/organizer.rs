@@ -815,8 +815,19 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
             }
             iced::Event::Mouse(mouse::Event::ButtonReleased(button)) => {
                 let Some(position) = cursor.position() else {
-                    state.pressed = None;
                     state.scroll_drag = None;
+                    state.last_cursor = None;
+                    if let Some(pressed) = state.pressed.take()
+                        && let Some(slot) = state.drag_target.take()
+                    {
+                        return Some(Action::publish(AppMessage::Organizer(Message::Drag {
+                            source: pressed.source,
+                            slot,
+                            scroll: 0.0,
+                            clone: state.modifiers.alt(),
+                            commit: true,
+                        })));
+                    }
                     state.drag_target = None;
                     return None;
                 };

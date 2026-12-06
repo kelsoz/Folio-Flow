@@ -98,6 +98,11 @@ pub(crate) struct TabSession {
 
     // --- 仅限 src/app/ 内部使用的协调字段（编译器禁止 UI 越界访问）---
     pub(super) pending_edit: Option<PendingEdit>,
+    /// In-flight clipboard copy of this session's pages. The result is stored
+    /// process-wide so another tab can paste it without this tab staying selected.
+    pub(super) page_copy: Option<(u64, bool)>,
+    /// Ctrl+V arrived before the copy finished. Paste once the bytes land.
+    pub(super) page_paste_waiting: bool,
     pub(super) pending_job: Option<PendingJob>,
     pub(super) engine: Engine,
     pub(super) events: mpsc::Receiver<engine::Event>,
@@ -197,7 +202,14 @@ pub(super) fn spawn_engine_for_tab(
         let pending = pending.clone();
         let waker = waker.clone();
         move |event| {
+            let page_copied = matches!(event, engine::Event::PagesCopied { .. });
+            super::page_clipboard::publish_event(&event);
             let _ = sender.send(event);
+            // A finished page copy has to wake the window even after the user
+            // has already switched to the tab they want to paste into.
+            if page_copied {
+                let _ = waker.unbounded_send(());
+            }
             if active_flag.load(Ordering::Acquire) && !pending.swap(true, Ordering::SeqCst) {
                 let _ = waker.unbounded_send(());
             }
@@ -233,6 +245,8 @@ impl TabSession {
             find: Find::default(),
             opening: None,
             pending_edit: None,
+            page_copy: None,
+            page_paste_waiting: false,
             pending_job: None,
             engine: runtime.engine,
             events: runtime.events,

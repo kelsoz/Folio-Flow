@@ -3799,6 +3799,133 @@ fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edi
 }
 
 #[test]
+fn copied_page_pastes_after_the_current_page_and_undoes() {
+    let (mut source, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut source, |app| {
+        app.tab.opening.is_none() && app.document().is_some()
+    });
+    let source_pages = source.tab.viewer.page_count();
+    assert!(source_pages >= 1);
+    source.tab.viewer.go_to_page(0);
+    source.copy_pages_to_clipboard();
+    settle(&mut source, |app| app.tab.page_copy.is_none());
+    assert!(super::page_clipboard::load().is_some());
+
+    let pasted = std::env::temp_dir().join(format!(
+        "folio-page-paste-{}.pdf",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::copy(fixture_path(), &pasted).unwrap();
+    let (mut dest, _) = App::boot(Options {
+        file: Some(pasted.clone()),
+        ..Options::default()
+    });
+    settle(&mut dest, |app| {
+        app.tab.opening.is_none() && app.document().is_some()
+    });
+    let dest_pages = dest.tab.viewer.page_count();
+    dest.tab.viewer.go_to_page(0);
+    dest.paste_pages_from_clipboard();
+    settle(&mut dest, |app| !app.document_busy());
+    assert_eq!(dest.tab.viewer.page_count(), dest_pages + 1);
+    assert_eq!(dest.current_page(), 1);
+    assert!(dest.is_dirty());
+    assert_eq!(source.tab.viewer.page_count(), source_pages);
+
+    let _ = dest.update(Message::Undo);
+    settle(&mut dest, |app| !app.document_busy());
+    assert_eq!(dest.tab.viewer.page_count(), dest_pages);
+    assert!(!dest.is_dirty());
+    let _ = std::fs::remove_file(pasted);
+}
+
+#[test]
+fn copied_pages_can_be_pasted_before_the_source_tab_drains() {
+    super::page_clipboard::clear();
+    let (mut source, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut source, |app| {
+        app.tab.opening.is_none() && app.document().is_some()
+    });
+    super::page_clipboard::clear();
+    source.tab.viewer.go_to_page(0);
+    source.copy_pages_to_clipboard();
+    let started = Instant::now();
+    while super::page_clipboard::load().is_none() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "copied pages never reached the clipboard"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    let pasted = std::env::temp_dir().join(format!(
+        "folio-page-paste-early-{}.pdf",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::copy(fixture_path(), &pasted).unwrap();
+    let (mut dest, _) = App::boot(Options {
+        file: Some(pasted.clone()),
+        ..Options::default()
+    });
+    settle(&mut dest, |app| {
+        app.tab.opening.is_none() && app.document().is_some()
+    });
+    let dest_pages = dest.tab.viewer.page_count();
+    dest.tab.viewer.go_to_page(0);
+    dest.paste_pages_from_clipboard();
+    settle(&mut dest, |app| !app.document_busy());
+    assert_eq!(dest.tab.viewer.page_count(), dest_pages + 1);
+    let _ = std::fs::remove_file(pasted);
+}
+
+#[test]
+fn copying_a_page_with_unsaved_annotations_warns_to_save_first() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |app| {
+        app.tab.opening.is_none() && app.document().is_some()
+    });
+    let rgba = image::RgbaImage::from_pixel(8, 8, image::Rgba([220, 60, 80, 255]));
+    let (_, _, png) = crate::annotation::image_store::encode_rgba_image(&rgba).unwrap();
+    let source = app.current_source();
+    let inserted = app.tab.annotation.insert_image_annotation(
+        source,
+        crate::annotation::geometry::PageView::new(
+            Rectangle::new(Point::ORIGIN, Size::new(400.0, 500.0)),
+            Size::new(400.0, 500.0),
+            0,
+            crate::engine::NormalizedCrop::FULL,
+        ),
+        Point::new(200.0, 250.0),
+        8,
+        8,
+        png,
+    );
+    assert!(inserted);
+    let _ = app.update(Message::Annotation(AnnotationMessage::ToggleMode));
+    assert!(app.tab.annotation.mode_open);
+    let _ = app.key_pressed(Key::Character("c".into()), keyboard::Modifiers::COMMAND);
+    settle(&mut app, |app| app.tab.page_copy.is_none());
+    let toast = app.toast.as_ref().expect("copy toast");
+    assert_eq!(toast.text, app.language.copied_pages(1));
+    assert!(super::page_clipboard::load().is_some());
+}
+
+#[test]
 fn insert_blank_page_adds_page_after_active_and_undoes_cleanly() {
     let (mut app, _) = App::boot(Options {
         file: Some(fixture_path()),

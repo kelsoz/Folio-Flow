@@ -156,6 +156,7 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
                 queue.search = None;
                 queue.edit = None;
                 queue.import = None;
+                queue.page_copy = None;
                 queue.jobs.clear();
                 false
             }
@@ -295,6 +296,7 @@ fn next_open(shared: &Shared) -> Option<Open> {
         queue.search = None;
         queue.edit = None;
         queue.import = None;
+        queue.page_copy = None;
         queue.jobs.clear();
 
         queue = shared.wake.wait(queue).ok()?;
@@ -445,6 +447,12 @@ enum Task {
     SearchStep,
     Edit((u64, EditRequest)),
     Import((u64, ImportRequest)),
+    PageCopy((
+        u64,
+        u64,
+        Vec<u32>,
+        Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+    )),
     Start(Job),
     Step,
 }
@@ -580,6 +588,12 @@ impl<'p> Session<'_, 'p> {
                         queue.wanted = Wanted::default();
                     }
 
+                    // Ctrl+C has to finish before the next key, even while the
+                    // visible page is still rendering tiles.
+                    if let Some(copy) = queue.page_copy.take() {
+                        break Task::PageCopy(copy);
+                    }
+
                     if !queue.wanted.tiles.is_empty() {
                         let first = queue.wanted.tiles.remove(0);
                         let received = queue.wanted.received;
@@ -624,7 +638,7 @@ impl<'p> Session<'_, 'p> {
                         break Task::Text(queue.wanted.texts.remove(0));
                     }
 
-                    // A copy is interactive, so it runs ahead of long jobs.
+                    // A text copy is interactive, so it runs ahead of long jobs.
                     if let Some(request) = queue.copy.take() {
                         break Task::Copy(request);
                     }
@@ -705,6 +719,7 @@ impl<'p> Session<'_, 'p> {
                 Task::SearchStep => self.search_step(),
                 Task::Edit(edit) => self.apply_edit(edit),
                 Task::Import(import) => self.import_pages(import),
+                Task::PageCopy(copy) => self.copy_pages_pdf(copy),
                 Task::Start(job) => self.start(job),
                 Task::Step => self.step(),
             }

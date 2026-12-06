@@ -108,6 +108,228 @@ impl App {
         self.commit_edit(next);
     }
 
+    pub(in crate::app) fn copy_pages_to_clipboard(&mut self) {
+        let Some(doc) = self.document().cloned() else {
+            return;
+        };
+        if self.tab.opening.is_some() || self.document_busy() {
+            self.notify(
+                self.language.pick(
+                    "请等待当前操作完成后再复制页面",
+                    "Please wait for the current operation to finish before copying pages",
+                ),
+                Tone::Info,
+            );
+            return;
+        }
+        let pages = self.target_slots();
+        if pages.is_empty() {
+            self.notify(
+                self.language
+                    .pick("请先选择要复制的页面", "Select pages to copy first"),
+                Tone::Info,
+            );
+            return;
+        }
+        let annotations = self.annotation_export_snapshot();
+        let request = self
+            .tab
+            .engine
+            .copy_pages_pdf(doc.id, pages, Some(annotations));
+        super::super::page_clipboard::begin(request);
+        self.tab.page_copy = Some((request, false));
+        self.notify(
+            self.language.pick("正在复制页面…", "Copying pages…"),
+            Tone::Info,
+        );
+    }
+
+    pub(in crate::app) fn apply_page_copy_notice(&mut self) {
+        let Some(notice) = super::super::page_clipboard::take_notice() else {
+            self.paste_ready_pages();
+            return;
+        };
+        if let Some(error) = notice.error {
+            self.tab.page_paste_waiting = false;
+            self.notify(self.language.cannot_edit(&error), Tone::Error);
+            return;
+        }
+        self.notify(self.language.copied_pages(notice.pages), Tone::Info);
+        self.paste_ready_pages();
+    }
+
+    fn paste_ready_pages(&mut self) {
+        if !self.tab.page_paste_waiting || super::super::page_clipboard::copying() {
+            return;
+        }
+        if super::super::page_clipboard::load().is_none() {
+            self.tab.page_paste_waiting = false;
+            self.notify(
+                self.language
+                    .pick("没有已复制的页面", "No copied pages to paste"),
+                Tone::Info,
+            );
+            return;
+        }
+        self.tab.page_paste_waiting = false;
+        self.paste_pages_from_clipboard();
+    }
+
+    pub(in crate::app) fn paste_pages_from_clipboard(&mut self) {
+        let Some(doc) = self.document().cloned() else {
+            return;
+        };
+        if self.tab.opening.is_some() || self.document_busy() || self.dialog.is_some() {
+            self.notify(
+                self.language.pick(
+                    "请等待当前操作完成后再粘贴页面",
+                    "Please wait for the current operation to finish before pasting pages",
+                ),
+                Tone::Info,
+            );
+            return;
+        }
+        if super::super::page_clipboard::copying() || super::super::page_clipboard::load().is_none()
+        {
+            if super::super::page_clipboard::copying() {
+                self.tab.page_paste_waiting = true;
+                self.notify(
+                    self.language.pick("正在复制页面…", "Copying pages…"),
+                    Tone::Info,
+                );
+            } else {
+                self.notify(
+                    self.language
+                        .pick("没有已复制的页面", "No copied pages to paste"),
+                    Tone::Info,
+                );
+            }
+            return;
+        }
+        let Some((bytes, _)) = super::super::page_clipboard::load() else {
+            return;
+        };
+        let order_len = self.tab.edits.current().order.as_sources().len() as u32;
+        let slot = self
+            .target_slots()
+            .last()
+            .copied()
+            .map(|page| page + 1)
+            .unwrap_or(0)
+            .min(order_len);
+        let request = self.tab.engine.import_pages(engine::ImportRequest {
+            edit: engine::EditRequest {
+                doc: doc.id,
+                sources: self.tab.edits.current().order.as_sources().to_vec(),
+                rotations: self.tab.edits.current().rotations().collect(),
+                crops: self.tab.edits.current().crops().collect(),
+            },
+            source: engine::ImportSource::PdfBytes(bytes),
+            slot,
+        });
+        self.tab.pending_edit = Some(PendingEdit {
+            request,
+            doc: doc.id,
+            imported: true,
+            previous: self.tab.edits.clone(),
+            animation: None,
+            focus: None,
+            selection: Vec::new(),
+        });
+        self.toast = Some(Toast {
+            text: self
+                .language
+                .pick("正在插入页面…", "Inserting pages…")
+                .into(),
+            tone: Tone::Info,
+            expires: None,
+            progress: None,
+            action: None,
+        });
+    }
+
+    pub(in crate::app) fn start_cross_window_page_copy(
+        &mut self,
+        pages: Vec<u32>,
+        target: window::Id,
+        point: Option<Point>,
+    ) {
+        let Some(doc) = self.document().cloned() else {
+            return;
+        };
+        if self.tab.opening.is_some() || self.document_busy() || pages.is_empty() {
+            return;
+        }
+        let annotations = self.annotation_export_snapshot();
+        let request = self
+            .tab
+            .engine
+            .copy_pages_pdf(doc.id, pages, Some(annotations));
+        super::super::page_clipboard::begin_drop(request, target, point);
+    }
+
+    pub(in crate::app) fn import_dropped_pdf_bytes(
+        &mut self,
+        bytes: Vec<u8>,
+        point: Option<Point>,
+    ) {
+        let Some(doc) = self.document().cloned() else {
+            self.external_drop = file_drop::State::default();
+            return;
+        };
+        if self.tab.opening.is_some() || self.document_busy() || self.dialog.is_some() {
+            self.external_drop = file_drop::State::default();
+            self.notify(
+                self.language.pick(
+                    "请等待当前操作完成后再插入页面",
+                    "Please wait for the current operation to finish before inserting pages",
+                ),
+                Tone::Info,
+            );
+            return;
+        }
+        self.update_drop_target(point, false);
+        let order_len = self.tab.edits.current().order.as_sources().len() as u32;
+        let slot = self
+            .external_drop
+            .target
+            .take()
+            .map(|target| target.slot.min(order_len))
+            .unwrap_or_else(|| (self.current_page() + 1).min(order_len));
+        self.external_drop = file_drop::State::default();
+        self.sidebar_animating = true;
+        self.organizer_animating = true;
+        let request = self.tab.engine.import_pages(engine::ImportRequest {
+            edit: engine::EditRequest {
+                doc: doc.id,
+                sources: self.tab.edits.current().order.as_sources().to_vec(),
+                rotations: self.tab.edits.current().rotations().collect(),
+                crops: self.tab.edits.current().crops().collect(),
+            },
+            source: engine::ImportSource::PdfBytes(bytes),
+            slot,
+        });
+        self.tab.pending_edit = Some(PendingEdit {
+            request,
+            doc: doc.id,
+            imported: true,
+            previous: self.tab.edits.clone(),
+            animation: None,
+            focus: None,
+            selection: Vec::new(),
+        });
+        self.toast = Some(Toast {
+            text: self
+                .language
+                .pick("正在插入页面…", "Inserting pages…")
+                .into(),
+            tone: Tone::Info,
+            expires: None,
+            progress: None,
+            action: None,
+        });
+    }
+
     pub(super) fn handle_insert_blank_page(&mut self) {
         let Some(doc) = self.document().cloned() else {
             return;

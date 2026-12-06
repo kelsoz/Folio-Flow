@@ -75,6 +75,23 @@ impl App {
         }
     }
 
+    pub(in crate::app) fn commit_local_page_drag(
+        &mut self,
+        source: u32,
+        slot: u32,
+        clone: bool,
+        zone: file_drop::Zone,
+    ) {
+        if clone {
+            let slot = slot.min(self.tab.viewer.page_count());
+            self.start_clone_page(source, slot, zone);
+        } else {
+            let mut next = self.tab.edits.current().clone();
+            next.order.move_source(source, slot);
+            self.commit_edit(next);
+        }
+    }
+
     pub(super) fn handle_organizer_drag(
         &mut self,
         source: u32,
@@ -82,7 +99,31 @@ impl App {
         scroll: f32,
         clone: bool,
         commit: bool,
-    ) {
+    ) -> Task<Message> {
+        let pages: Vec<u32> = if self.tab.organizer.selected.contains(&source)
+            && self.tab.organizer.selected.len() > 1
+        {
+            self.tab
+                .edits
+                .current()
+                .order
+                .as_sources()
+                .iter()
+                .filter(|s| self.tab.organizer.selected.contains(s))
+                .filter_map(|s| self.tab.viewer_order.slot_of(*s))
+                .collect()
+        } else {
+            self.tab.viewer_order.slot_of(source).into_iter().collect()
+        };
+        if commit && self.sibling_windows && !self.document_busy() && !pages.is_empty() {
+            return Task::done(Message::PageDragCommit {
+                source,
+                slot,
+                clone,
+                zone: file_drop::Zone::Organizer,
+                pages,
+            });
+        }
         if clone {
             let page_count = self.tab.viewer.page_count();
             let slot = slot.min(page_count);
@@ -107,6 +148,7 @@ impl App {
                 self.commit_edit(next);
             }
         }
+        Task::none()
     }
 
     pub(super) fn handle_sidebar_pages_frame(
@@ -139,7 +181,17 @@ impl App {
         scroll: f32,
         clone: bool,
         commit: bool,
-    ) {
+    ) -> Task<Message> {
+        let pages: Vec<u32> = self.tab.viewer_order.slot_of(source).into_iter().collect();
+        if commit && self.sibling_windows && !self.document_busy() && !pages.is_empty() {
+            return Task::done(Message::PageDragCommit {
+                source,
+                slot,
+                clone,
+                zone: file_drop::Zone::Sidebar,
+                pages,
+            });
+        }
         if clone {
             let page_count = self.tab.viewer.page_count();
             let slot = slot.min(page_count);
@@ -165,6 +217,7 @@ impl App {
                 self.commit_edit(next);
             }
         }
+        Task::none()
     }
 
     pub(super) fn handle_sidebar_resize(&mut self, resize: sidebar::Resize) {

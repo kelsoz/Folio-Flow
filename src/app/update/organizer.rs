@@ -49,10 +49,7 @@ impl super::super::App {
                 scroll,
                 clone,
                 commit,
-            } => {
-                self.handle_organizer_drag(source, slot, scroll, clone, commit);
-                Task::none()
-            }
+            } => self.handle_organizer_drag(source, slot, scroll, clone, commit),
             organizer::Message::GridSize(track) => {
                 self.handle_grid_size(track);
                 Task::none()

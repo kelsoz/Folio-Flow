@@ -306,6 +306,15 @@ impl App {
                     return iced::clipboard::write(text);
                 }
             }
+            engine::Event::PagesCopied { request, .. } => {
+                if self
+                    .tab
+                    .page_copy
+                    .is_some_and(|(pending, _)| pending == request)
+                {
+                    self.tab.page_copy = None;
+                }
+            }
             engine::Event::RasterEstimated {
                 doc,
                 request,
@@ -830,8 +839,12 @@ impl App {
             ShortcutAction::CopySelection => {
                 if let Some((from, to, granularity)) = self.tab.viewer.selection() {
                     self.tab.engine.copy(from, to, granularity);
+                } else {
+                    self.copy_pages_to_clipboard();
                 }
             }
+            ShortcutAction::CopyPages => self.copy_pages_to_clipboard(),
+            ShortcutAction::PastePages => self.paste_pages_from_clipboard(),
             ShortcutAction::ReaderSelectAll => self.tab.viewer.select_all(),
             ShortcutAction::StepPage(step) => self.tab.viewer.step_page(step),
             ShortcutAction::ScrollBy { dx, dy } => self.tab.viewer.scroll_by(dx, dy),

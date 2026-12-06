@@ -23,6 +23,11 @@ enum HostMessage {
         window: window::Id,
         over: bool,
     },
+    /// One sibling window reports whether the screen cursor is over it when a page drag commits.
+    PageDragHit {
+        window: window::Id,
+        point: Option<Point>,
+    },
     /// A native window call finished and has nothing else to route.
     Idle,
 }
@@ -82,6 +87,17 @@ struct PendingHit {
     waiting: usize,
 }
 
+struct PendingPageDrop {
+    origin: window::Id,
+    source: u32,
+    slot: u32,
+    clone: bool,
+    zone: file_drop::Zone,
+    pages: Vec<u32>,
+    target: Option<(window::Id, Point)>,
+    waiting: usize,
+}
+
 struct WindowHost {
     windows: HashMap<window::Id, App>,
     settings: window::Settings,
@@ -93,6 +109,8 @@ struct WindowHost {
     pending_transfer: Option<PendingTransfer>,
     /// Tear-off waiting for fresh screen positions before it picks a window.
     pending_hit: Option<PendingHit>,
+    /// Page drag release waiting for sibling window hit-tests.
+    pending_page_drop: Option<PendingPageDrop>,
     sessions: SessionDirectory,
     engine_waker: mpsc::UnboundedSender<()>,
 }
@@ -126,6 +144,7 @@ impl WindowHost {
             cancelled: HashSet::new(),
             pending_transfer: None,
             pending_hit: None,
+            pending_page_drop: None,
             sessions: SessionDirectory::default(),
             engine_waker,
         };
@@ -267,6 +286,89 @@ impl WindowHost {
                 over,
             } => self.collect_detach_hit(origin, tab, window, over),
             HostMessage::Window(id, Message::CloseHostedWindow) => self.close(id),
+            HostMessage::Window(
+                origin,
+                Message::PageDragCommit {
+                    source,
+                    slot,
+                    clone,
+                    zone,
+                    pages,
+                },
+            ) => {
+                let siblings: Vec<window::Id> = self
+                    .windows
+                    .keys()
+                    .copied()
+                    .filter(|&id| id != origin)
+                    .collect();
+                if siblings.is_empty() {
+                    if let Some(src) = self.windows.get_mut(&origin) {
+                        src.commit_local_page_drag(source, slot, clone, zone);
+                    }
+                    return Task::none();
+                }
+                self.pending_page_drop = Some(PendingPageDrop {
+                    origin,
+                    source,
+                    slot,
+                    clone,
+                    zone,
+                    pages,
+                    target: None,
+                    waiting: siblings.len(),
+                });
+                Task::batch(siblings.into_iter().map(|window| {
+                    super::cursor_if_over_window_task(window)
+                        .map(move |point| HostMessage::PageDragHit { window, point })
+                }))
+            }
+            HostMessage::PageDragHit { window, point } => {
+                let Some(pending) = self.pending_page_drop.as_mut() else {
+                    return Task::none();
+                };
+                if let Some(pt) = point
+                    && pending.target.is_none()
+                {
+                    pending.target = Some((window, pt));
+                }
+                pending.waiting = pending.waiting.saturating_sub(1);
+                if pending.waiting > 0 {
+                    return Task::none();
+                }
+                let pending = self.pending_page_drop.take().unwrap();
+                if let Some((target, pt)) = pending.target {
+                    if let Some(dest) = self.windows.get_mut(&target) {
+                        dest.external_drop = file_drop::State::default();
+                        dest.sidebar_animating = true;
+                        dest.organizer_animating = true;
+                    }
+                    if let Some(src) = self.windows.get_mut(&pending.origin) {
+                        src.tab.order = src.tab.edits.current().order.clone();
+                        src.clone_drag_slot = None;
+                        src.sidebar_animating = true;
+                        src.organizer_animating = true;
+                        src.start_cross_window_page_copy(pending.pages, target, Some(pt));
+                    }
+                } else {
+                    for (&id, app) in &mut self.windows {
+                        if id != pending.origin && app.external_drop.target.is_some() {
+                            app.external_drop = file_drop::State::default();
+                            app.sidebar_animating = true;
+                            app.organizer_animating = true;
+                        }
+                    }
+                    if let Some(src) = self.windows.get_mut(&pending.origin) {
+                        src.commit_local_page_drag(
+                            pending.source,
+                            pending.slot,
+                            pending.clone,
+                            pending.zone,
+                        );
+                    }
+                }
+                Task::none()
+            }
             HostMessage::SessionsReady => self.deliver_engine_wake(),
             HostMessage::Idle => Task::none(),
             HostMessage::Window(id, message) => {
@@ -289,6 +391,14 @@ impl WindowHost {
     /// Delivers queued worker and print results to the window that currently
     /// holds the pending session, not the window that originally spawned it.
     fn deliver_engine_wake(&mut self) -> Task<HostMessage> {
+        for drop in super::page_clipboard::take_ready_drops() {
+            if let Some(app) = self.windows.get_mut(&drop.target) {
+                match drop.pdf {
+                    Ok(bytes) => app.import_dropped_pdf_bytes(bytes, drop.point),
+                    Err(error) => app.notify(app.language.cannot_edit(&error), Tone::Error),
+                }
+            }
+        }
         let pending: Vec<window::Id> = self
             .windows
             .iter()
@@ -1062,6 +1172,7 @@ mod tests {
             cancelled: HashSet::new(),
             pending_transfer: None,
             pending_hit: None,
+            pending_page_drop: None,
             sessions: SessionDirectory::default(),
             engine_waker,
         };
@@ -1128,6 +1239,7 @@ mod tests {
             cancelled: HashSet::new(),
             pending_transfer: None,
             pending_hit: None,
+            pending_page_drop: None,
             sessions: SessionDirectory::default(),
             engine_waker,
         };
@@ -1215,6 +1327,7 @@ mod tests {
             cancelled: HashSet::new(),
             pending_transfer: None,
             pending_hit: None,
+            pending_page_drop: None,
             sessions: SessionDirectory::default(),
             engine_waker,
         };
@@ -1637,6 +1750,7 @@ mod tests {
             cancelled: HashSet::new(),
             pending_transfer: None,
             pending_hit: None,
+            pending_page_drop: None,
             sessions: SessionDirectory::default(),
             engine_waker,
         };

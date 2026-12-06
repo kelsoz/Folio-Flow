@@ -137,6 +137,15 @@ impl Language {
         }
     }
 
+    pub fn copied_pages(self, count: u32) -> String {
+        match self {
+            Self::Zh if count == 1 => "已复制 1 页".into(),
+            Self::Zh => format!("已复制 {count} 页"),
+            Self::En if count == 1 => "Copied 1 page".into(),
+            Self::En => format!("Copied {count} pages"),
+        }
+    }
+
     pub fn inserted_pages(self, count: u32) -> String {
         match self {
             Self::Zh => format!("已插入 {count} 页，可撤销；按 Ctrl+S 保存"),

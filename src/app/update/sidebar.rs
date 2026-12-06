@@ -27,10 +27,7 @@ impl super::super::App {
                 scroll,
                 clone,
                 commit,
-            } => {
-                self.handle_sidebar_page_drag(source, slot, scroll, clone, commit);
-                Task::none()
-            }
+            } => self.handle_sidebar_page_drag(source, slot, scroll, clone, commit),
             sidebar::Message::StopWheel => {
                 self.sidebar.stop_scroll();
                 Task::none()

@@ -75,6 +75,8 @@ pub(super) enum ShortcutAction {
 
     // Reader view
     CopySelection,
+    CopyPages,
+    PastePages,
     ReaderSelectAll,
     ZoomStep(i8),
     ZoomReset,
@@ -350,6 +352,22 @@ fn organizer_scope(ctx: ShortcutContext, key: &Key, modifiers: keyboard::Modifie
     }
     let command = modifiers.command();
     let action = match key.as_ref() {
+        Key::Character(ch)
+            if command
+                && !modifiers.shift()
+                && !modifiers.alt()
+                && ch.eq_ignore_ascii_case("c") =>
+        {
+            ShortcutAction::CopyPages
+        }
+        Key::Character(ch)
+            if command
+                && !modifiers.shift()
+                && !modifiers.alt()
+                && ch.eq_ignore_ascii_case("v") =>
+        {
+            ShortcutAction::PastePages
+        }
         Key::Character("a") if command => ShortcutAction::OrganizerSelectAll,
         Key::Character("1") if command => ShortcutAction::SetView(ViewMode::Reader),
         Key::Character("2") if command => ShortcutAction::SetView(ViewMode::Organizer),
@@ -440,7 +458,17 @@ fn annotation_scope(ctx: ShortcutContext, key: &Key, modifiers: keyboard::Modifi
 fn reader_scope(_ctx: ShortcutContext, key: &Key, modifiers: keyboard::Modifiers) -> KeyOutcome {
     let command = modifiers.command();
     let action = match key.as_ref() {
-        Key::Character("c") if command => ShortcutAction::CopySelection,
+        Key::Character(ch) if command && ch.eq_ignore_ascii_case("c") => {
+            ShortcutAction::CopySelection
+        }
+        Key::Character(ch)
+            if command
+                && !modifiers.shift()
+                && !modifiers.alt()
+                && ch.eq_ignore_ascii_case("v") =>
+        {
+            ShortcutAction::PastePages
+        }
         Key::Character("a") if command => ShortcutAction::ReaderSelectAll,
         Key::Character("=" | "+") if command => ShortcutAction::ZoomStep(1),
         Key::Character("-") if command => ShortcutAction::ZoomStep(-1),
@@ -646,6 +674,50 @@ mod tests {
         assert_eq!(
             resolve(reader_ctx(), &key, keyboard::Modifiers::COMMAND),
             Some(ShortcutAction::CopySelection)
+        );
+        assert_eq!(
+            resolve(
+                reader_ctx(),
+                &Key::Character("v".into()),
+                keyboard::Modifiers::COMMAND
+            ),
+            Some(ShortcutAction::PastePages)
+        );
+        assert_eq!(
+            resolve(
+                reader_ctx(),
+                &Key::Character("C".into()),
+                keyboard::Modifiers::COMMAND
+            ),
+            Some(ShortcutAction::CopySelection)
+        );
+        let organizer = ShortcutContext {
+            view_mode: ViewMode::Organizer,
+            ..reader_ctx()
+        };
+        assert_eq!(
+            resolve(organizer, &key, keyboard::Modifiers::COMMAND),
+            Some(ShortcutAction::CopyPages)
+        );
+        assert_eq!(
+            resolve(
+                organizer,
+                &Key::Character("v".into()),
+                keyboard::Modifiers::COMMAND
+            ),
+            Some(ShortcutAction::PastePages)
+        );
+        let annotating = ShortcutContext {
+            annotation_mode: true,
+            ..reader_ctx()
+        };
+        assert_eq!(
+            resolve(
+                annotating,
+                &Key::Character("v".into()),
+                keyboard::Modifiers::COMMAND
+            ),
+            Some(ShortcutAction::AnnotationPaste)
         );
     }
 

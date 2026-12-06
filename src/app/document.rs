@@ -534,6 +534,8 @@ impl App {
         self.jobs.leave_action = None;
         self.jobs.leave_after_save = false;
         self.tab.pending_edit = None;
+        self.tab.page_copy = None;
+        self.tab.page_paste_waiting = false;
         self.tab.pending_job = None;
         self.edit_animation = None;
         self.sidebar_animating = false;

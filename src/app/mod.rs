@@ -6,6 +6,7 @@ mod file_dialog;
 pub(crate) mod macos_menu;
 pub(crate) mod native_window;
 pub(crate) mod navigation;
+mod page_clipboard;
 mod presentation;
 mod shortcuts;
 pub(crate) mod tabs;
@@ -887,6 +888,11 @@ impl App {
                 iced::Event::Keyboard(event) if status == iced::event::Status::Ignored => {
                     window_input(source, Message::Key(event))
                 }
+                iced::Event::Keyboard(event)
+                    if status == iced::event::Status::Captured && page_chord(&event) =>
+                {
+                    window_input(source, Message::CapturedKey(event))
+                }
                 _ => None,
             }),
             iced::event::listen_with(escape),
@@ -951,12 +957,7 @@ impl App {
             }));
         }
         if self.needs_animation_frames(Instant::now()) {
-            subscriptions.push(iced::event::listen_raw(|event, _, source| match event {
-                iced::Event::Window(window::Event::RedrawRequested(now)) => {
-                    window_input(source, Message::Animate(now))
-                }
-                _ => None,
-            }));
+            subscriptions.push(iced::window::frames().map(Message::Animate));
         }
 
         if self.probe.scroll_test.is_some() {
@@ -978,7 +979,9 @@ impl App {
     }
 
     pub(crate) fn has_pending_engine_events(&self) -> bool {
-        self.tab.pending.load(Ordering::Acquire) || self.print_pending.load(Ordering::Acquire)
+        self.tab.pending.load(Ordering::Acquire)
+            || self.print_pending.load(Ordering::Acquire)
+            || page_clipboard::notice_pending()
     }
 
     pub fn view(&self) -> Element<'_, Message> {
@@ -1146,6 +1149,19 @@ fn escape(event: iced::Event, _status: iced::event::Status, source: window::Id) 
     .and_then(|message| window_input(source, message))
 }
 
+fn page_chord(event: &keyboard::Event) -> bool {
+    let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+        return false;
+    };
+    if !modifiers.command() || modifiers.shift() || modifiers.alt() {
+        return false;
+    }
+    matches!(
+        key.as_ref(),
+        Key::Character(ch) if ch.eq_ignore_ascii_case("c") || ch.eq_ignore_ascii_case("v")
+    )
+}
+
 fn window_input(source: window::Id, message: Message) -> Option<Message> {
     Some(Message::WindowInput {
         source,
@@ -1196,6 +1212,16 @@ fn window_event(
         _ => None,
     }
     .and_then(|message| window_input(source, message))
+}
+
+pub(super) fn cursor_if_over_window_task(id: window::Id) -> Task<Option<Point>> {
+    window::run(id, |window| {
+        if native_window::cursor_over_window(window) {
+            native_drop_position(window)
+        } else {
+            None
+        }
+    })
 }
 
 fn external_position_task(id: window::Id, drop: Option<PathBuf>) -> Task<Message> {

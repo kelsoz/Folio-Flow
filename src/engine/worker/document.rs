@@ -382,6 +382,91 @@ impl<'p> Session<'_, 'p> {
         Ok(output)
     }
 
+    pub(super) fn copy_pages_pdf(
+        &mut self,
+        (request, doc, pages, annotations): (
+            u64,
+            u64,
+            Vec<u32>,
+            Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+        ),
+    ) {
+        if doc != self.info.id {
+            (self.emit)(Event::PagesCopied {
+                request,
+                pages: 0,
+                pdf: Err(crate::i18n::pick(
+                    "要复制的页面已失效",
+                    "Pages to copy are no longer valid",
+                )
+                .into()),
+            });
+            return;
+        }
+        let page_count = self.info.pages.len() as u32;
+        let valid = !pages.is_empty()
+            && pages.iter().all(|page| *page < page_count)
+            && pages.iter().copied().collect::<HashSet<_>>().len() == pages.len();
+        let pdf = if valid {
+            (|| {
+                let mut output =
+                    self.pdfium
+                        .create_new_pdf()
+                        .map_err(|error| match crate::i18n::current() {
+                            crate::i18n::Language::Zh => format!("无法创建复制的 PDF：{error}"),
+                            crate::i18n::Language::En => {
+                                format!("Could not create copied PDF: {error}")
+                            }
+                        })?;
+                let range = pages
+                    .iter()
+                    .map(|page| (page + 1).to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                output
+                    .pages_mut()
+                    .copy_pages_from_document(&self.document, &range, 0)
+                    .map_err(|error| match crate::i18n::current() {
+                        crate::i18n::Language::Zh => format!("无法复制所选页面：{error}"),
+                        crate::i18n::Language::En => {
+                            format!("Could not copy selected pages: {error}")
+                        }
+                    })?;
+                if let Some(snapshot) = annotations.filter(|s| s.has_any_annotations()) {
+                    let mut copied_pages = std::collections::HashMap::new();
+                    for (new_slot, &old_slot) in pages.iter().enumerate() {
+                        if let Some(list) = snapshot.pages.get(&old_slot)
+                            && !list.is_empty()
+                        {
+                            copied_pages.insert(new_slot as u32, list.clone());
+                        }
+                    }
+                    if !copied_pages.is_empty() {
+                        let copied_snapshot =
+                            crate::annotation::rasterize::AnnotationExportSnapshot {
+                                visible: snapshot.visible,
+                                pages: copied_pages,
+                            };
+                        crate::annotation::pdf_sync::apply_annotations_to_document(
+                            &mut output,
+                            &copied_snapshot,
+                            crate::annotation::rasterize::STAMP_DPI,
+                        )?;
+                    }
+                }
+                output.save_to_bytes().map_err(|error| error.to_string())
+            })()
+        } else {
+            Err(crate::i18n::pick("要复制的页面已失效", "Pages to copy are no longer valid").into())
+        };
+        let copied = pdf.as_ref().map(|_| pages.len() as u32).unwrap_or(0);
+        (self.emit)(Event::PagesCopied {
+            request,
+            pages: copied,
+            pdf,
+        });
+    }
+
     pub(super) fn import_pages(&mut self, (id, request): (u64, ImportRequest)) {
         if request.edit.doc != self.info.id {
             return;
@@ -452,6 +537,23 @@ impl<'p> Session<'_, 'p> {
                         }
                         raster::append_image_file(&mut combined, path)?;
                     }
+                }
+                ImportSource::PdfBytes(bytes) => {
+                    let incoming = self
+                        .pdfium
+                        .load_pdf_from_byte_vec(bytes.clone(), None)
+                        .map_err(|error| error.to_string())?;
+                    if first_source + incoming.pages().len() as u32 > u16::MAX as u32 {
+                        return Err(crate::i18n::pick(
+                            "合并后的 PDF 页数超出支持范围",
+                            "Combined PDF exceeds the maximum supported page count",
+                        )
+                        .into());
+                    }
+                    combined
+                        .pages_mut()
+                        .append(&incoming)
+                        .map_err(|error| error.to_string())?;
                 }
                 ImportSource::Blank {
                     width_pt,

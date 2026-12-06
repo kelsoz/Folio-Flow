@@ -54,7 +54,7 @@ mod ghost;
 mod macos;
 mod windows;
 
-pub(crate) use ghost::cursor_over_window_task;
+pub(crate) use ghost::{cursor_over_window, cursor_over_window_task};
 pub(crate) use ghost::{sync_tab_drag_ghost_task, tab_drag_ghost_outside};
 
 pub(crate) use windows::{

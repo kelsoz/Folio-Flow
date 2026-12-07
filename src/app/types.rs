@@ -15,7 +15,7 @@ use crate::annotation::AnnotationMessage;
 use crate::engine::{JobKind, print};
 use crate::i18n::Language;
 use crate::motion::Tween;
-use crate::preferences::{AccentStyle, FontRendering, ThemeMode, WheelBehavior};
+use crate::preferences::{AccentStyle, FontRendering, LeftButtonHabit, ThemeMode, WheelBehavior};
 use crate::ui::order::EditHistory;
 use crate::ui::theme;
 use crate::ui::viewer::{Fit, Interaction, PageSnapshot};
@@ -316,6 +316,7 @@ pub enum Message {
     SetFontRendering(FontRendering),
     SetWheelBehavior(WheelBehavior),
     SetSinglePageWheel(WheelBehavior),
+    SetLeftButton(LeftButtonHabit),
     SetAccentStyle(AccentStyle),
     ToggleRemember,
     ToggleOpenInTabs,
@@ -702,6 +703,9 @@ impl AsyncJobs {
 pub(super) struct InteractionState {
     pub(super) annotation_consumed_press: bool,
     pub(super) annotation_space_held: bool,
+    /// Space is held in the reader, so the left button pans. Text fields never
+    /// set this: a focused input captures Space before the app sees the key.
+    pub(super) reader_space_held: bool,
     pub(super) trackpad_rotate_accum: f32,
     pub(super) pending_rotate_start_angle: Option<f32>,
     pub(super) sidebar_resize_origin: Option<Option<f32>>,
@@ -712,6 +716,7 @@ impl InteractionState {
     pub(super) fn reset_annotation_pointer(&mut self) {
         self.annotation_consumed_press = false;
         self.annotation_space_held = false;
+        self.reader_space_held = false;
     }
 }
 

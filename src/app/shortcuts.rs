@@ -44,7 +44,9 @@ pub(super) enum ShortcutAction {
 
     // Presentation mode
     PresentationStep(i32),
-    PresentationEdge { end: bool },
+    PresentationEdge {
+        end: bool,
+    },
 
     // Global document commands
     OpenDialog,
@@ -61,19 +63,29 @@ pub(super) enum ShortcutAction {
     SelectNumberedTab(u8),
     CopyDocumentPath,
     CloseTab,
-    StartPresentation { from_current: bool },
+    StartPresentation {
+        from_current: bool,
+    },
 
     // Find bar
-    FindStep { step: i8, switch_to_reader: bool },
+    FindStep {
+        step: i8,
+        switch_to_reader: bool,
+    },
 
     // Annotation mode (exclusive scope)
     AnnotationSpaceDown,
     AnnotationSelectTool(ToolId),
     AnnotationDeleteSelected,
-    AnnotationNudge { dx_px: f32, dy_px: f32 },
+    AnnotationNudge {
+        dx_px: f32,
+        dy_px: f32,
+    },
     AnnotationPaste,
 
     // Reader view
+    /// Hold Space to pan with the left button. Key repeat must not scroll.
+    ReaderHandDown,
     CopySelection,
     CopyPages,
     PastePages,
@@ -83,9 +95,14 @@ pub(super) enum ShortcutAction {
     NavigateBack,
     NavigateForward,
     StepPage(i32),
-    ScrollBy { dx: f32, dy: f32 },
+    ScrollBy {
+        dx: f32,
+        dy: f32,
+    },
     ScrollViewport(f32),
-    JumpEdge { end: bool },
+    JumpEdge {
+        end: bool,
+    },
 
     // Organizer view
     OrganizerSelectAll,
@@ -93,9 +110,14 @@ pub(super) enum ShortcutAction {
     OrganizerGridDelta(f32),
     OrganizerGridReset,
     DeletePages,
-    OrganizerMove { cols: i32, rows: i32 },
+    OrganizerMove {
+        cols: i32,
+        rows: i32,
+    },
     OrganizerScrollViewport(f32),
-    OrganizerEdge { end: bool },
+    OrganizerEdge {
+        end: bool,
+    },
     OrganizerOpenFocused,
 }
 
@@ -493,8 +515,15 @@ fn reader_scope(_ctx: ShortcutContext, key: &Key, modifiers: keyboard::Modifiers
         Key::Named(Named::ArrowLeft) => ShortcutAction::ScrollBy { dx: -56.0, dy: 0.0 },
         Key::Named(Named::PageDown) => ShortcutAction::ScrollViewport(1.0),
         Key::Named(Named::PageUp) => ShortcutAction::ScrollViewport(-1.0),
-        Key::Named(Named::Space) if modifiers.shift() => ShortcutAction::ScrollViewport(-1.0),
-        Key::Named(Named::Space) => ShortcutAction::ScrollViewport(1.0),
+        // Shift+Space still pages up. Plain Space is the hand tool, and only
+        // when no other modifier is held, so a text field that failed to capture
+        // a shortcut chord is not turned into a pan.
+        Key::Named(Named::Space)
+            if modifiers.shift() && !modifiers.command() && !modifiers.alt() =>
+        {
+            ShortcutAction::ScrollViewport(-1.0)
+        }
+        Key::Named(Named::Space) if modifiers.is_empty() => ShortcutAction::ReaderHandDown,
         Key::Named(Named::Home) => ShortcutAction::JumpEdge { end: false },
         Key::Named(Named::End) => ShortcutAction::JumpEdge { end: true },
         _ => return KeyOutcome::Pass,
@@ -518,14 +547,27 @@ mod tests {
         let space = Key::Named(Named::Space);
         let shift = keyboard::Modifiers::SHIFT;
 
-        // Outside annotation mode, Space / Shift+Space scroll the reader viewport.
+        // Outside annotation mode, Space arms the hand tool and Shift+Space pages up.
         assert_eq!(
             resolve(reader_ctx(), &space, keyboard::Modifiers::default()),
-            Some(ShortcutAction::ScrollViewport(1.0))
+            Some(ShortcutAction::ReaderHandDown)
         );
         assert_eq!(
             resolve(reader_ctx(), &space, shift),
             Some(ShortcutAction::ScrollViewport(-1.0))
+        );
+        assert_eq!(
+            resolve(reader_ctx(), &space, keyboard::Modifiers::COMMAND),
+            None
+        );
+        let typing = ShortcutContext {
+            annotation_text_editing: true,
+            ..reader_ctx()
+        };
+        assert_eq!(
+            resolve(typing, &space, keyboard::Modifiers::default()),
+            None,
+            "inline text editing keeps Space for the text field"
         );
 
         // Inside annotation mode, Space / Shift+Space are claimed by annotation mode

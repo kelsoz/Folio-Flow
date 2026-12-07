@@ -193,6 +193,20 @@ impl App {
         }
     }
 
+    /// Hand tool for the single-page and double-page reader. Annotation mode,
+    /// presentation, crop, and an open dialog keep the normal left button.
+    pub(crate) fn page_hand(&self) -> crate::ui::viewer::HandInput {
+        let enabled = self.tab.view_mode == ViewMode::Reader
+            && !self.presenting()
+            && !self.tab.annotation.mode_open
+            && self.tab.crop.is_none()
+            && self.dialog.is_none();
+        crate::ui::viewer::HandInput {
+            space: enabled && self.gesture.reader_space_held,
+            habit_pan: enabled && self.left_button == crate::preferences::LeftButtonHabit::Pan,
+        }
+    }
+
     pub(super) fn handle_viewer_interaction(&mut self, interaction: Interaction) -> Task<Message> {
         match interaction {
             Interaction::Resized(size) => {
@@ -371,6 +385,7 @@ impl App {
             if !self.tab.annotation.mode_open {
                 self.gesture.annotation_space_held = false;
             } else {
+                self.gesture.reader_space_held = false;
                 self.tab.crop = None;
                 // Entering annotation mode: snap popover spring to its initial
                 // expanded/hidden target so the whole cluster slides in together.
@@ -444,6 +459,7 @@ impl App {
             keyboard::Event::KeyReleased { key, .. } => {
                 if matches!(key.as_ref(), Key::Named(Named::Space)) {
                     self.gesture.annotation_space_held = false;
+                    self.gesture.reader_space_held = false;
                 }
                 Task::none()
             }

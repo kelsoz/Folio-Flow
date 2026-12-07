@@ -89,6 +89,7 @@ pub struct App {
     pub remember_reading: bool,
     pub open_in_tabs: bool,
     pub single_page_wheel: crate::preferences::WheelBehavior,
+    pub left_button: crate::preferences::LeftButtonHabit,
     reading_store: crate::reading::Store,
     reading_path: Option<PathBuf>,
     export_prefs: Option<crate::preferences::ExportPreferences>,
@@ -290,6 +291,11 @@ impl App {
                 crate::preferences::WheelBehavior::Scroll
             } else {
                 crate::preferences::load_single_page_wheel()
+            },
+            left_button: if cfg!(test) {
+                crate::preferences::LeftButtonHabit::Select
+            } else {
+                crate::preferences::load_left_button()
             },
             reading_store: crate::reading::Store::default(),
             reading_path: if cfg!(test) {

@@ -392,6 +392,10 @@ impl App {
                 self.handle_set_single_page_wheel(behavior);
                 Task::none()
             }
+            Message::SetLeftButton(habit) => {
+                self.handle_set_left_button(habit);
+                Task::none()
+            }
             Message::SetAccentStyle(accent) => {
                 self.handle_set_accent_style(accent);
                 Task::none()

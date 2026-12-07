@@ -72,6 +72,15 @@ pub struct AnnotationOverlay<'a> {
     pub edits: &'a EditState,
 }
 
+/// How the left button pans in the reader. Both are off in annotation mode.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HandInput {
+    /// Space is held: the cursor is a hand before the button goes down.
+    pub space: bool,
+    /// The left button pans by default. The cursor stays normal until it is pressed.
+    pub habit_pan: bool,
+}
+
 #[cfg(test)]
 pub fn view<'a, Message: 'a>(
     viewer: &'a Viewer,
@@ -79,7 +88,14 @@ pub fn view<'a, Message: 'a>(
     animation: Option<&'a EditAnimation>,
     on_interaction: impl Fn(Interaction) -> Message + 'a,
 ) -> Element<'a, Message> {
-    view_with_annotations(viewer, palette, animation, None, on_interaction)
+    view_with_annotations(
+        viewer,
+        palette,
+        animation,
+        None,
+        HandInput::default(),
+        on_interaction,
+    )
 }
 
 pub fn view_with_annotations<'a, Message: 'a>(
@@ -87,6 +103,7 @@ pub fn view_with_annotations<'a, Message: 'a>(
     palette: Palette,
     animation: Option<&'a EditAnimation>,
     annotations: Option<AnnotationOverlay<'a>>,
+    hand: HandInput,
     on_interaction: impl Fn(Interaction) -> Message + 'a,
 ) -> Element<'a, Message> {
     Element::new(View {
@@ -94,6 +111,7 @@ pub fn view_with_annotations<'a, Message: 'a>(
         palette,
         animation,
         annotations,
+        hand,
         on_interaction: Box::new(on_interaction),
     })
 }
@@ -103,6 +121,7 @@ struct View<'a, Message> {
     palette: Palette,
     animation: Option<&'a EditAnimation>,
     annotations: Option<AnnotationOverlay<'a>>,
+    hand: HandInput,
     on_interaction: Box<dyn Fn(Interaction) -> Message + 'a>,
 }
 
@@ -121,6 +140,14 @@ enum Drag {
     },
     Pan {
         last: Point,
+        button: mouse::Button,
+    },
+    /// Left button may still be a click on text or a link. Movement turns it into a pan.
+    Hand {
+        origin: Point,
+        last: Point,
+        granularity: Granularity,
+        extend: bool,
     },
 }
 
@@ -130,9 +157,19 @@ struct State {
     modifiers: keyboard::Modifiers,
     drag: Drag,
     last_click: Option<click::Click>,
+    /// Click record from before a hand-press, restored if that press becomes a pan.
+    hand_click_before: Option<click::Click>,
 }
 
 impl<Message> View<'_, Message> {
+    fn hand_ready(&self) -> bool {
+        (self.hand.space || self.hand.habit_pan)
+            && !self.viewer.presenting
+            && !self
+                .annotations
+                .is_some_and(|overlay| overlay.state.mode_open)
+    }
+
     fn scroll_fraction(&self, thumb: Rectangle, y: f32, grab: f32) -> f32 {
         let track = self.viewer.viewport.height - 2.0 * SCROLLBAR_INSET - thumb.height;
 
@@ -192,7 +229,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 }
             }
             Event::Window(window::Event::Unfocused) => {
-                if matches!(state.drag, Drag::Pan { .. }) {
+                if matches!(state.drag, Drag::Pan { .. } | Drag::Hand { .. }) {
                     crate::app::native_window::set_grabbing_cursor(false);
                 }
                 if state.drag != Drag::None {
@@ -222,7 +259,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                if matches!(state.drag, Drag::Pan { .. }) {
+                if matches!(state.drag, Drag::Pan { .. } | Drag::Hand { .. }) {
                     shell.capture_event();
                     return;
                 }
@@ -287,7 +324,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 let Some(position) = cursor.position_over(bounds) else {
                     return;
                 };
-                state.drag = Drag::Pan { last: position };
+                state.drag = Drag::Pan {
+                    last: position,
+                    button: mouse::Button::Middle,
+                };
                 state.last_click = None;
                 crate::app::native_window::set_grabbing_cursor(true);
                 publish(Interaction::Panned { dx: 0.0, dy: 0.0 });
@@ -301,7 +341,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle))
-                if matches!(state.drag, Drag::Pan { .. }) =>
+                if matches!(
+                    state.drag,
+                    Drag::Pan {
+                        button: mouse::Button::Middle,
+                        ..
+                    }
+                ) =>
             {
                 state.drag = Drag::None;
                 crate::app::native_window::set_grabbing_cursor(false);
@@ -309,7 +355,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                if matches!(state.drag, Drag::Pan { .. }) {
+                if matches!(state.drag, Drag::Pan { .. } | Drag::Hand { .. }) {
                     shell.capture_event();
                     return;
                 }
@@ -337,6 +383,41 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
 
                         state.drag = Drag::Scrollbar { grab };
                     }
+                    // Pan habit keeps drag-selection on text. Space is an explicit hand
+                    // and still pans, including when the press starts on a word.
+                    _ if self.hand_ready()
+                        && !(self.hand.habit_pan
+                            && !self.hand.space
+                            && self.viewer.is_over_text(position)) =>
+                    {
+                        let window_at = cursor.position_over(bounds).unwrap_or(position);
+                        let on_text_or_link = self.viewer.link_at(position).is_some()
+                            || self.viewer.is_over_text(position);
+                        if on_text_or_link {
+                            let click =
+                                click::Click::new(position, mouse::Button::Left, state.last_click);
+                            state.hand_click_before = state.last_click;
+                            state.last_click = Some(click);
+                            state.drag = Drag::Hand {
+                                origin: position,
+                                last: window_at,
+                                granularity: match click.kind() {
+                                    click::Kind::Single => Granularity::Char,
+                                    click::Kind::Double => Granularity::Word,
+                                    click::Kind::Triple => Granularity::Line,
+                                },
+                                extend: state.modifiers.shift(),
+                            };
+                        } else {
+                            state.drag = Drag::Pan {
+                                last: window_at,
+                                button: mouse::Button::Left,
+                            };
+                            state.last_click = None;
+                            crate::app::native_window::set_grabbing_cursor(true);
+                            publish(Interaction::Panned { dx: 0.0, dy: 0.0 });
+                        }
+                    }
                     _ => {
                         let click =
                             click::Click::new(position, mouse::Button::Left, state.last_click);
@@ -362,42 +443,103 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
 
                 shell.capture_event();
             }
-            Event::Mouse(mouse::Event::CursorMoved { position }) => match &mut state.drag {
-                Drag::Pan { last } => {
-                    publish(Interaction::Panned {
-                        dx: last.x - position.x,
-                        dy: last.y - position.y,
-                    });
-                    *last = *position;
-                    shell.capture_event();
-                }
-                Drag::Select { click } => {
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if let Drag::Hand { origin, last, .. } = state.drag {
                     let at = local(*position);
-
-                    if click.is_some_and(|from| from.distance(at) > CLICK_SLACK) {
-                        *click = None;
-                    }
-
-                    publish(Interaction::Dragged { at });
-                }
-                Drag::Scrollbar { grab } => {
-                    if let Some(thumb) = self.viewer.scrollbar() {
-                        publish(Interaction::ScrolledTo {
-                            fraction: self.scroll_fraction(thumb, local(*position).y, *grab),
+                    if origin.distance(at) > CLICK_SLACK {
+                        state.last_click = state.hand_click_before;
+                        state.hand_click_before = None;
+                        state.drag = Drag::Pan {
+                            last: *position,
+                            button: mouse::Button::Left,
+                        };
+                        crate::app::native_window::set_grabbing_cursor(true);
+                        publish(Interaction::Panned {
+                            dx: last.x - position.x,
+                            dy: last.y - position.y,
                         });
                     }
+                    shell.capture_event();
+                } else {
+                    match &mut state.drag {
+                        Drag::Pan { last, .. } => {
+                            publish(Interaction::Panned {
+                                dx: last.x - position.x,
+                                dy: last.y - position.y,
+                            });
+                            *last = *position;
+                            shell.capture_event();
+                        }
+                        Drag::Hand { .. } => {}
+                        Drag::Select { click } => {
+                            let at = local(*position);
+
+                            if click.is_some_and(|from| from.distance(at) > CLICK_SLACK) {
+                                *click = None;
+                            }
+
+                            publish(Interaction::Dragged { at });
+                        }
+                        Drag::Scrollbar { grab } => {
+                            if let Some(thumb) = self.viewer.scrollbar() {
+                                publish(Interaction::ScrolledTo {
+                                    fraction: self.scroll_fraction(
+                                        thumb,
+                                        local(*position).y,
+                                        *grab,
+                                    ),
+                                });
+                            }
+                        }
+                        Drag::None => {}
+                    }
                 }
-                Drag::None => {}
-            },
+            }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                if matches!(state.drag, Drag::Select { .. } | Drag::Scrollbar { .. }) =>
+                if matches!(
+                    state.drag,
+                    Drag::Select { .. }
+                        | Drag::Scrollbar { .. }
+                        | Drag::Hand { .. }
+                        | Drag::Pan {
+                            button: mouse::Button::Left,
+                            ..
+                        }
+                ) =>
             {
                 let drag = std::mem::take(&mut state.drag);
+                state.hand_click_before = None;
+                if matches!(
+                    drag,
+                    Drag::Pan {
+                        button: mouse::Button::Left,
+                        ..
+                    }
+                ) {
+                    crate::app::native_window::set_grabbing_cursor(false);
+                    shell.request_redraw();
+                    shell.capture_event();
+                } else if let Drag::Hand {
+                    origin,
+                    granularity,
+                    extend,
+                    ..
+                } = drag
+                {
+                    publish(Interaction::Pressed {
+                        at: origin,
+                        granularity,
+                        extend,
+                    });
+                    publish(Interaction::Released);
+                    publish(Interaction::Clicked { at: origin });
+                    shell.request_redraw();
+                } else {
+                    publish(Interaction::Released);
 
-                publish(Interaction::Released);
-
-                if let Drag::Select { click: Some(at) } = drag {
-                    publish(Interaction::Clicked { at });
+                    if let Drag::Select { click: Some(at) } = drag {
+                        publish(Interaction::Clicked { at });
+                    }
                 }
             }
             _ => {}
@@ -419,7 +561,12 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
         let bounds = layout.bounds();
 
         match state.drag {
-            Drag::Pan { .. } => return mouse::Interaction::Grabbing,
+            Drag::Pan { .. } | Drag::Hand { .. } => {
+                crate::app::native_window::request_tool_cursor(
+                    crate::app::native_window::CustomCursor::Grabbing,
+                );
+                return mouse::Interaction::Grabbing;
+            }
             Drag::Select { click: None } => {
                 if let Some(overlay) = self.annotations
                     && !self.viewer.presenting
@@ -446,6 +593,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
 
         if in_gutter {
             return mouse::Interaction::Idle;
+        }
+
+        if self.hand.space && self.hand_ready() && matches!(state.drag, Drag::None) {
+            crate::app::native_window::request_tool_cursor(
+                crate::app::native_window::CustomCursor::Grabbing,
+            );
+            return mouse::Interaction::Grabbing;
         }
 
         if let Some(overlay) = self.annotations

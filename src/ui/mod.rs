@@ -237,6 +237,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                     order: &app.tab.viewer_order,
                     edits: app.tab.edits.current(),
                 }),
+                app.page_hand(),
                 Message::Viewer,
             ),
             ViewMode::Organizer => organizer::view(app),

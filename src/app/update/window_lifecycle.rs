@@ -211,6 +211,11 @@ impl App {
 
     pub(super) fn handle_window_focus(&mut self, focused: bool) {
         self.window_rt.focused = focused;
+        if !focused {
+            self.gesture.reader_space_held = false;
+            self.gesture.annotation_space_held = false;
+            crate::app::native_window::set_grabbing_cursor(false);
+        }
         if self.window_rt.process_entry && !cfg!(test) {
             crate::instance::set_window_focused(focused);
         }

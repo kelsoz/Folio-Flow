@@ -26,6 +26,17 @@ pub enum FontRendering {
     Sharp,
 }
 
+/// What a left click does in the single-page and double-page reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LeftButtonHabit {
+    /// Drag selects text. Hold Space to pan with the left button instead.
+    #[default]
+    Select,
+    /// Drag pans. A click on text or a link still selects and follows it.
+    Pan,
+}
+
 /// Default mouse wheel action in the reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -343,6 +354,29 @@ pub fn load_single_page_wheel() -> WheelBehavior {
         "zoom" => WheelBehavior::Zoom,
         _ => WheelBehavior::Scroll,
     }
+}
+
+pub fn load_left_button() -> LeftButtonHabit {
+    let Some(raw) =
+        directory().and_then(|dir| std::fs::read_to_string(dir.join("left-button.txt")).ok())
+    else {
+        return LeftButtonHabit::Select;
+    };
+    match raw.trim() {
+        "pan" => LeftButtonHabit::Pan,
+        _ => LeftButtonHabit::Select,
+    }
+}
+
+pub fn save_left_button(habit: LeftButtonHabit) -> io::Result<()> {
+    let code = match habit {
+        LeftButtonHabit::Select => "select",
+        LeftButtonHabit::Pan => "pan",
+    };
+    write_bytes_atomic(
+        &config_path("left-button.txt")?,
+        format!("{code}\n").as_bytes(),
+    )
 }
 
 pub fn save_single_page_wheel(behavior: WheelBehavior) -> io::Result<()> {

@@ -214,6 +214,122 @@ fn middle_drag_pans_without_selecting_or_clicking_in_both_layouts() {
 }
 
 #[test]
+fn left_hand_pans_empty_space_but_a_click_on_text_still_clicks() {
+    for hand in [
+        HandInput {
+            space: true,
+            habit_pan: false,
+        },
+        HandInput {
+            space: false,
+            habit_pan: true,
+        },
+    ] {
+        let mut document = viewer(2);
+        document.insert_text(0, hello());
+        let text_at = on_screen(&document, 0, 120.0, 106.0);
+        let empty_at = on_screen(&document, 0, 400.0, 400.0);
+        let play = |start: Point, events: Vec<Event>| {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                Size::new(800.0, 600.0),
+                view_with_annotations(&document, Palette::DARK, None, None, hand, |i| i),
+            );
+            ui.point_at(start);
+            ui.simulate(events);
+            ui.into_messages().collect::<Vec<_>>()
+        };
+        let press = Event::Mouse(mouse::Event::ButtonPressed(Button::Left));
+        let release = Event::Mouse(mouse::Event::ButtonReleased(Button::Left));
+        let move_to = |point: Point| Event::Mouse(mouse::Event::CursorMoved { position: point });
+
+        let empty_drag = play(
+            empty_at,
+            vec![
+                press.clone(),
+                move_to(Point::new(empty_at.x - 30.0, empty_at.y - 20.0)),
+                release.clone(),
+            ],
+        );
+        assert!(
+            empty_drag
+                .iter()
+                .any(|message| matches!(message, Interaction::Panned { .. })),
+            "{empty_drag:?}"
+        );
+        assert!(
+            !empty_drag.iter().any(|message| {
+                matches!(
+                    message,
+                    Interaction::Pressed { .. } | Interaction::Clicked { .. }
+                )
+            }),
+            "{empty_drag:?}"
+        );
+
+        let text_click = play(
+            text_at,
+            vec![
+                press.clone(),
+                move_to(Point::new(text_at.x + 1.0, text_at.y)),
+                release.clone(),
+            ],
+        );
+        assert!(
+            text_click
+                .iter()
+                .any(|message| matches!(message, Interaction::Clicked { .. })),
+            "{text_click:?}"
+        );
+        assert!(
+            !text_click
+                .iter()
+                .any(|message| matches!(message, Interaction::Panned { .. })),
+            "{text_click:?}"
+        );
+
+        let text_drag = play(
+            text_at,
+            vec![
+                press.clone(),
+                move_to(Point::new(text_at.x + 40.0, text_at.y + 30.0)),
+                release.clone(),
+            ],
+        );
+        if hand.habit_pan && !hand.space {
+            assert!(
+                text_drag
+                    .iter()
+                    .any(|message| matches!(message, Interaction::Dragged { .. })),
+                "{text_drag:?}"
+            );
+            assert!(
+                !text_drag
+                    .iter()
+                    .any(|message| matches!(message, Interaction::Panned { .. })),
+                "{text_drag:?}"
+            );
+        } else {
+            assert!(
+                text_drag
+                    .iter()
+                    .any(|message| matches!(message, Interaction::Panned { .. })),
+                "{text_drag:?}"
+            );
+            assert!(
+                !text_drag.iter().any(|message| {
+                    matches!(
+                        message,
+                        Interaction::Pressed { .. } | Interaction::Clicked { .. }
+                    )
+                }),
+                "{text_drag:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn focus_loss_stops_middle_drag_and_empty_view_does_not_pan() {
     for pages in [0, 30] {
         let v = viewer(pages);
@@ -2145,7 +2261,14 @@ fn offscreen_previous_page_annotations_do_not_corrupt_next_page_freehand_or_hand
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             Size::new(900.0, 600.0),
-            view_with_annotations(&viewer, Palette::DARK, None, Some(overlay), |i| i),
+            view_with_annotations(
+                &viewer,
+                Palette::DARK,
+                None,
+                Some(overlay),
+                HandInput::default(),
+                |i| i,
+            ),
         );
         let snap = ui.snapshot(&iced::Theme::Dark).expect("viewer snapshot");
 

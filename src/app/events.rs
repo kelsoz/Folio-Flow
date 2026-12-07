@@ -803,6 +803,10 @@ impl App {
             }
             ShortcutAction::AnnotationSpaceDown => {
                 self.gesture.annotation_space_held = true;
+                self.gesture.reader_space_held = false;
+            }
+            ShortcutAction::ReaderHandDown => {
+                self.gesture.reader_space_held = true;
             }
             ShortcutAction::AnnotationSelectTool(tool) => {
                 let effect = self

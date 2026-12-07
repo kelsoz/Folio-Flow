@@ -86,6 +86,16 @@ impl App {
         }
     }
 
+    pub(super) fn handle_set_left_button(&mut self, habit: crate::preferences::LeftButtonHabit) {
+        if self.left_button == habit {
+            return;
+        }
+        self.left_button = habit;
+        if !cfg!(test) {
+            let _ = crate::preferences::save_left_button(habit);
+        }
+    }
+
     pub(super) fn handle_set_single_page_wheel(&mut self, behavior: WheelBehavior) {
         if self.single_page_wheel == behavior {
             return;

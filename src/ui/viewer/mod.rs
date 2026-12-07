@@ -16,7 +16,7 @@ mod widget;
 pub use cache::ResidentCache;
 #[cfg(test)]
 pub use widget::view;
-pub use widget::{AnnotationOverlay, Interaction, view_with_annotations};
+pub use widget::{AnnotationOverlay, HandInput, Interaction, view_with_annotations};
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;

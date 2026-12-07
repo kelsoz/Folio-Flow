@@ -40,6 +40,35 @@ pub(super) fn wheel_options(
     )
 }
 
+pub(super) fn left_button_options(app: &App) -> Element<'_, AppMessage> {
+    use crate::preferences::LeftButtonHabit;
+
+    let p = app.palette;
+    let lang = app.language;
+    let selected = app.left_button;
+    let choice_for = |label: &'static str, habit: LeftButtonHabit| {
+        let active = selected == habit;
+        choice(
+            label,
+            active,
+            true,
+            if active {
+                AppMessage::Dialog(super::Message::Ignore)
+            } else {
+                AppMessage::SetLeftButton(habit)
+            },
+            p,
+        )
+    };
+    segment(
+        vec![
+            choice_for(lang.pick("选择", "Select"), LeftButtonHabit::Select),
+            choice_for(lang.pick("平移", "Pan"), LeftButtonHabit::Pan),
+        ],
+        p,
+    )
+}
+
 pub(super) fn view_settings<'a>(
     app: &'a App,
     mut content: Column<'a, AppMessage>,
@@ -118,19 +147,9 @@ pub(super) fn view_settings<'a>(
         .push(rule(p))
         .push(
             row![
-                column![
-                    text(lang.pick("记住阅读位置", "Remember reading position"))
-                        .size(theme::TEXT_UI),
-                    note(
-                        lang.pick(
-                            "再次打开 PDF 时继续阅读",
-                            "Resume where you left off when reopening a PDF",
-                        ),
-                        p,
-                    )
-                ]
-                .spacing(4)
-                .width(Fill),
+                text(lang.pick("记住阅读位置", "Remember reading position"))
+                    .size(theme::TEXT_UI)
+                    .width(Fill),
                 super::super::tactile::spring_toggle(app.remember_reading, 21.0, p, |_| {
                     AppMessage::ToggleRemember
                 },)
@@ -140,19 +159,9 @@ pub(super) fn view_settings<'a>(
         .push(rule(p))
         .push(
             row![
-                column![
-                    text(lang.pick("默认在标签中打开", "Open documents in tabs"))
-                        .size(theme::TEXT_UI),
-                    note(
-                        lang.pick(
-                            "双击新文档时合并到当前窗口标签页，关闭则在独立窗口打开",
-                            "Open double-clicked documents in a tab; turn off for separate windows",
-                        ),
-                        p,
-                    )
-                ]
-                .spacing(4)
-                .width(Fill),
+                text(lang.pick("默认在标签中打开", "Open documents in tabs"))
+                    .size(theme::TEXT_UI)
+                    .width(Fill),
                 super::super::tactile::spring_toggle(app.open_in_tabs, 21.0, p, |_| {
                     AppMessage::ToggleOpenInTabs
                 },)
@@ -162,18 +171,9 @@ pub(super) fn view_settings<'a>(
         .push(rule(p))
         .push(
             row![
-                column![
-                    text(lang.pick("单页滚轮行为", "Single-page wheel")).size(theme::TEXT_UI),
-                    note(
-                        lang.pick(
-                            "在单张图片或单页 PDF 上滚动鼠标滚轮时",
-                            "Mouse wheel action for an image or a one-page PDF",
-                        ),
-                        p,
-                    )
-                ]
-                .spacing(4)
-                .width(Fill),
+                text(lang.pick("单页滚轮行为", "Single-page wheel"))
+                    .size(theme::TEXT_UI)
+                    .width(Fill),
                 container(wheel_options(
                     app,
                     app.single_page_wheel,
@@ -183,19 +183,24 @@ pub(super) fn view_settings<'a>(
             ]
             .spacing(12)
             .align_y(Center),
+        )
+        .push(rule(p))
+        .push(
+            row![
+                text(lang.pick("左键习惯", "Left button"))
+                    .size(theme::TEXT_UI)
+                    .width(Fill),
+                container(left_button_options(app)).width(148)
+            ]
+            .spacing(12)
+            .align_y(Center),
         );
     if cfg!(windows) && app.chrome_style == theme::ChromeStyle::Windows {
         content = content.push(rule(p)).push(
             row![
-                column![
-                    text(lang.pick("默认 PDF 阅读器", "Default PDF reader")).size(theme::TEXT_UI),
-                    note(
-                        lang.pick("在 Windows 设置中确认", "Confirm in Windows Settings"),
-                        p,
-                    )
-                ]
-                .spacing(4)
-                .width(Fill),
+                text(lang.pick("默认 PDF 阅读器", "Default PDF reader"))
+                    .size(theme::TEXT_UI)
+                    .width(Fill),
                 secondary_button(
                     p,
                     lang.pick("设为默认…", "Set default…"),
@@ -415,18 +420,9 @@ pub(super) fn view_hidden_options<'a>(
         )
         .push(
             row![
-                column![
-                    text(lang.pick("UI 风格", "UI style")).size(theme::TEXT_UI),
-                    note(
-                        lang.pick(
-                            "切换 Windows 与 macOS 工具栏与圆角风格",
-                            "Switch between Windows and macOS chrome & radii",
-                        ),
-                        p,
-                    )
-                ]
-                .spacing(4)
-                .width(Fill),
+                text(lang.pick("UI 风格", "UI style"))
+                    .size(theme::TEXT_UI)
+                    .width(Fill),
                 container(chrome_options).width(168)
             ]
             .spacing(12)
@@ -435,18 +431,9 @@ pub(super) fn view_hidden_options<'a>(
         .push(rule(p))
         .push(
             row![
-                column![
-                    text(lang.pick("字体渲染偏好", "Font rendering")).size(theme::TEXT_UI),
-                    note(
-                        lang.pick(
-                            "默认饱满柔和；锐利启用 LCD 次像素渲染",
-                            "Rich grayscale by default; Sharp uses LCD subpixel text",
-                        ),
-                        p,
-                    )
-                ]
-                .spacing(4)
-                .width(Fill),
+                text(lang.pick("字体渲染偏好", "Font rendering"))
+                    .size(theme::TEXT_UI)
+                    .width(Fill),
                 container(font_options).width(140)
             ]
             .spacing(12)
@@ -455,18 +442,9 @@ pub(super) fn view_hidden_options<'a>(
         .push(rule(p))
         .push(
             row![
-                column![
-                    text(lang.pick("多页滚轮行为", "Multi-page wheel")).size(theme::TEXT_UI),
-                    note(
-                        lang.pick(
-                            "在多页 PDF 上滚动鼠标滚轮时",
-                            "Mouse wheel action for a multi-page PDF",
-                        ),
-                        p,
-                    )
-                ]
-                .spacing(4)
-                .width(Fill),
+                text(lang.pick("多页滚轮行为", "Multi-page wheel"))
+                    .size(theme::TEXT_UI)
+                    .width(Fill),
                 container(wheel_options(
                     app,
                     app.hidden.wheel_behavior,
@@ -480,18 +458,9 @@ pub(super) fn view_hidden_options<'a>(
         .push(rule(p))
         .push(
             row![
-                column![
-                    text(lang.pick("高亮颜色", "Accent color")).size(theme::TEXT_UI),
-                    note(
-                        lang.pick(
-                            "同步按钮、滑块与缩略图选中高亮色",
-                            "Applies to active buttons, sliders, and thumbnail selection",
-                        ),
-                        p,
-                    )
-                ]
-                .spacing(4)
-                .width(Fill),
+                text(lang.pick("高亮颜色", "Accent color"))
+                    .size(theme::TEXT_UI)
+                    .width(Fill),
                 container(accent_options).width(140)
             ]
             .spacing(12)

@@ -304,7 +304,15 @@ mod settings;
 pub fn view(app: &App, size: iced::Size) -> Element<'_, AppMessage> {
     let state = app.dialog.as_ref().expect("visible dialog");
     let header = dialog_title(state.kind, app.language);
-    let content = column![title(header, app.palette)].spacing(20).width(Fill);
+    // Settings, About, and hidden options share one stack. 16 and 21 are 80% of
+    // the 20pt row gap and 26pt dialog padding, rounded.
+    let compact = matches!(
+        state.kind,
+        Kind::Settings | Kind::About | Kind::HiddenOptions
+    );
+    let content = column![title(header, app.palette)]
+        .spacing(if compact { 16 } else { 20 })
+        .width(Fill);
     let content = match state.kind {
         Kind::Settings => settings::view_settings(app, content),
         Kind::About => settings::view_about(app, content),
@@ -312,7 +320,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, AppMessage> {
         Kind::Leave => export::view_leave(app, content),
         Kind::Export | Kind::Compress => export::view_export_or_compress(app, state, content),
     };
-    shell(app, size, content.into())
+    shell(app, size, content.into(), compact)
 }
 
 const DIALOG_PADDING: f32 = 26.0;
@@ -472,6 +480,7 @@ fn shell<'a>(
     app: &'a App,
     size: iced::Size,
     content: Element<'a, AppMessage>,
+    compact: bool,
 ) -> Element<'a, AppMessage> {
     let palette = app.palette;
     let progress = app.dialog_motion.value.clamp(0.0, 1.0);
@@ -491,8 +500,8 @@ fn shell<'a>(
         .style(move |_, status| theme::scroller(palette, status)),
     )
     .padding(Padding {
-        top: DIALOG_PADDING,
-        bottom: DIALOG_PADDING,
+        top: if compact { 21.0 } else { DIALOG_PADDING },
+        bottom: if compact { 21.0 } else { DIALOG_PADDING },
         ..Padding::ZERO
     })
     .width(480)

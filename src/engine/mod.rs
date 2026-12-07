@@ -1066,6 +1066,209 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn delete_and_reorder_save_preserves_remaining_bookmarks() {
+        let path = disposable_fixture();
+        let fixture = open_path(path.clone());
+        let original = fixture.doc.clone();
+        let introduction = page_text(&fixture, &original, 0);
+
+        fixture.engine.apply_edit(EditRequest {
+            doc: original.id,
+            sources: vec![2, 0],
+            rotations: Vec::new(),
+            crops: Vec::new(),
+        });
+        let edited = fixture.wait(|event| match event {
+            Event::Edited { info: doc, .. } => Some(doc),
+            _ => None,
+        });
+        let edited_outline: Vec<_> = edited
+            .outline
+            .iter()
+            .map(|item| (item.title.as_str(), item.depth, item.page))
+            .collect();
+        assert_eq!(edited_outline, [("Introduction", 0, Some(1))]);
+
+        fixture.engine.save(path.clone());
+        fixture.wait(|event| match event {
+            Event::Saved { .. } => Some(()),
+            _ => None,
+        });
+        drop(fixture);
+
+        let reopened = open_path(path);
+        let outline: Vec<_> = reopened
+            .doc
+            .outline
+            .iter()
+            .map(|item| (item.title.as_str(), item.depth, item.page))
+            .collect();
+        assert_eq!(outline, edited_outline);
+        assert_eq!(page_text(&reopened, &reopened.doc, 1), introduction);
+    }
+
+    #[test]
+    fn reorder_only_save_keeps_bookmarks_on_original_pages() {
+        let path = disposable_fixture();
+        let fixture = open_path(path.clone());
+        let original = fixture.doc.clone();
+        let introduction = page_text(&fixture, &original, 0);
+        let results = page_text(&fixture, &original, 1);
+
+        fixture.engine.apply_edit(EditRequest {
+            doc: original.id,
+            sources: vec![2, 1, 0],
+            rotations: Vec::new(),
+            crops: Vec::new(),
+        });
+        fixture.wait(|event| match event {
+            Event::Edited { .. } => Some(()),
+            _ => None,
+        });
+        fixture.engine.save(path.clone());
+        fixture.wait(|event| match event {
+            Event::Saved { .. } => Some(()),
+            _ => None,
+        });
+        drop(fixture);
+
+        let reopened = open_path(path);
+        assert_eq!(reopened.doc.title, "Sample Document");
+        let outline: Vec<_> = reopened
+            .doc
+            .outline
+            .iter()
+            .map(|item| (item.title.as_str(), item.depth, item.page))
+            .collect();
+        assert_eq!(
+            outline,
+            [("Introduction", 0, Some(2)), ("Results", 0, Some(1))]
+        );
+        assert_eq!(page_text(&reopened, &reopened.doc, 2), introduction);
+        assert_eq!(page_text(&reopened, &reopened.doc, 1), results);
+    }
+
+    #[test]
+    fn insert_pdf_save_shifts_original_bookmarks() {
+        let path = disposable_fixture();
+        let import_path = {
+            static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let import = std::env::temp_dir().join(format!(
+                "folio-insert-src-{}-{sequence}.pdf",
+                std::process::id()
+            ));
+            std::fs::write(&import, include_bytes!("../../tests/fixtures/sample.pdf"))
+                .expect("write insert source");
+            import
+        };
+        let fixture = open_path(path.clone());
+        let original = fixture.doc.clone();
+        let introduction = page_text(&fixture, &original, 0);
+        let results = page_text(&fixture, &original, 1);
+
+        fixture.engine.import_pages(ImportRequest {
+            edit: EditRequest {
+                doc: original.id,
+                sources: vec![0, 1, 2],
+                rotations: Vec::new(),
+                crops: Vec::new(),
+            },
+            source: ImportSource::File(import_path),
+            slot: 1,
+        });
+        let imported = fixture.wait(|event| match event {
+            Event::Imported { info: doc, .. } => Some(doc),
+            _ => None,
+        });
+        let imported_outline: Vec<_> = imported
+            .outline
+            .iter()
+            .map(|item| (item.title.as_str(), item.depth, item.page))
+            .collect();
+        assert_eq!(
+            imported_outline,
+            [("Introduction", 0, Some(0)), ("Results", 0, Some(4))]
+        );
+
+        fixture.engine.save(path.clone());
+        fixture.wait(|event| match event {
+            Event::Saved { .. } => Some(()),
+            _ => None,
+        });
+        drop(fixture);
+
+        let reopened = open_path(path);
+        let outline: Vec<_> = reopened
+            .doc
+            .outline
+            .iter()
+            .map(|item| (item.title.as_str(), item.depth, item.page))
+            .collect();
+        assert_eq!(outline, imported_outline);
+        assert_eq!(page_text(&reopened, &reopened.doc, 0), introduction);
+        assert_eq!(page_text(&reopened, &reopened.doc, 4), results);
+    }
+
+    #[test]
+    fn opening_hides_empty_leaf_bookmarks_but_keeps_empty_parents() {
+        let path = {
+            static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "folio-empty-outline-{}-{sequence}.pdf",
+                std::process::id()
+            ));
+            std::fs::write(&path, nested_outline_pdf()).expect("write outline fixture");
+            path
+        };
+        let fixture = open_path(path);
+        let outline: Vec<_> = fixture
+            .doc
+            .outline
+            .iter()
+            .map(|item| (item.title.as_str(), item.depth, item.page))
+            .collect();
+        assert_eq!(outline, [("Chapter", 0, None), ("Section", 1, Some(0))]);
+    }
+
+    fn nested_outline_pdf() -> Vec<u8> {
+        assemble_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>".as_slice(),
+            b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            b"<< /Type /Outlines /First 5 0 R /Last 7 0 R /Count 2 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            b"<< /Title (Chapter) /Parent 3 0 R /First 6 0 R /Last 6 0 R /Next 7 0 R /Count 1 >>",
+            b"<< /Title (Section) /Parent 5 0 R /Dest [4 0 R /Fit] >>",
+            b"<< /Title (Orphan) /Parent 3 0 R /Prev 5 0 R >>",
+        ])
+    }
+
+    fn assemble_pdf(objects: &[&[u8]]) -> Vec<u8> {
+        let mut out = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
+        let mut offsets = Vec::with_capacity(objects.len());
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            let number = index + 1;
+            out.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        let size = objects.len() + 1;
+        out.extend_from_slice(format!("xref\n0 {size}\n").as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n").as_bytes(),
+        );
+        out.extend_from_slice(b"%%EOF\n");
+        out
+    }
+
+    #[test]
     #[cfg(windows)]
     fn save_as_to_the_current_path_alias_replaces_the_open_document() {
         static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);

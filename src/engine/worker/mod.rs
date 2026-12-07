@@ -375,6 +375,7 @@ fn describe(document: &PdfDocument, id: u64, path: &Path) -> DocInfo {
 
     if let Some(root) = document.bookmarks().root() {
         collect_outline(root, 0, &mut outline);
+        hide_empty_leaf_outline(&mut outline);
     }
 
     DocInfo {
@@ -412,6 +413,25 @@ fn collect_outline(first: PdfBookmark, depth: u16, out: &mut Vec<OutlineItem>) {
 
         next = bookmark.next_sibling();
     }
+}
+
+fn hide_empty_leaf_outline(outline: &mut Vec<OutlineItem>) {
+    let keep: Vec<bool> = outline
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            item.page.is_some()
+                || outline
+                    .get(index + 1)
+                    .is_some_and(|next| next.depth > item.depth)
+        })
+        .collect();
+    let mut index = 0;
+    outline.retain(|_| {
+        let keep_item = keep[index];
+        index += 1;
+        keep_item
+    });
 }
 
 #[derive(PartialEq)]

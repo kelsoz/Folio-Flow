@@ -85,6 +85,8 @@ iced_test = "0.14"
 [patch.crates-io]
 # Iced 0.14 window creation with recoverable native and surface errors.
 iced_graphics = { path = "vendor/iced-window-host/iced_graphics" }
+# pdfium-render 0.9.4 plus PdfPages::move_pages (FPDF_MovePages is not wrapped upstream).
+pdfium-render = { path = "vendor/pdfium-render" }
 iced_runtime = { path = "vendor/iced-window-host/iced_runtime" }
 iced_renderer = { path = "vendor/iced-window-host/iced_renderer" }
 iced_tiny_skia = { path = "vendor/iced-window-host/iced_tiny_skia" }

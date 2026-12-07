@@ -319,25 +319,23 @@ impl<'p> Session<'_, 'p> {
             return Ok(output);
         }
 
-        let mut output =
-            self.pdfium
-                .create_new_pdf()
-                .map_err(|error| match crate::i18n::current() {
-                    crate::i18n::Language::Zh => format!("无法创建编辑后的 PDF：{error}"),
-                    crate::i18n::Language::En => format!("Could not create edited PDF: {error}"),
-                })?;
+        let mut output = baseline;
+        delete_unselected_pages(&mut output, sources, page_count)?;
+        reorder_kept_pages(&mut output, sources)?;
 
-        let range = sources
-            .iter()
-            .map(|source| (source + 1).to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        output
-            .pages_mut()
-            .copy_pages_from_document(&baseline, &range, 0)
+        let bytes = output
+            .save_to_bytes()
             .map_err(|error| match crate::i18n::current() {
-                crate::i18n::Language::Zh => format!("无法复制所选页面：{error}"),
-                crate::i18n::Language::En => format!("Could not copy selected pages: {error}"),
+                crate::i18n::Language::Zh => format!("无法保存编辑后的 PDF：{error}"),
+                crate::i18n::Language::En => format!("Could not save edited PDF: {error}"),
+            })?;
+        drop(output);
+        let mut output = self
+            .pdfium
+            .load_pdf_from_byte_vec(bytes, None)
+            .map_err(|error| match crate::i18n::current() {
+                crate::i18n::Language::Zh => format!("无法重新加载编辑后的 PDF：{error}"),
+                crate::i18n::Language::En => format!("Could not reload edited PDF: {error}"),
             })?;
 
         for (slot, source) in sources.iter().copied().enumerate() {
@@ -472,7 +470,7 @@ impl<'p> Session<'_, 'p> {
             return;
         }
         let result = (|| {
-            let baseline = if let Some(source) = &self.source_baseline {
+            let mut combined = if let Some(source) = &self.source_baseline {
                 self.pdfium.load_pdf_from_byte_vec(
                     source.save_to_bytes().map_err(|e| e.to_string())?,
                     None,
@@ -481,12 +479,7 @@ impl<'p> Session<'_, 'p> {
                 self.pdfium.load_pdf_from_file(&self.info.path, None)
             }
             .map_err(|e| e.to_string())?;
-            let mut combined = self.pdfium.create_new_pdf().map_err(|e| e.to_string())?;
-            let first_source = baseline.pages().len() as u32;
-            combined
-                .pages_mut()
-                .append(&baseline)
-                .map_err(|e| e.to_string())?;
+            let first_source = combined.pages().len() as u32;
             match &request.source {
                 ImportSource::File(path) => {
                     let extension = path
@@ -589,13 +582,14 @@ impl<'p> Session<'_, 'p> {
                         )
                         .into());
                     }
+                    let mut scratch = self.pdfium.create_new_pdf().map_err(|e| e.to_string())?;
+                    scratch
+                        .pages_mut()
+                        .copy_pages_from_document(&combined, &(source + 1).to_string(), 0)
+                        .map_err(|e| e.to_string())?;
                     combined
                         .pages_mut()
-                        .copy_pages_from_document(
-                            &baseline,
-                            &(source + 1).to_string(),
-                            first_source as PdfPageIndex,
-                        )
+                        .append(&scratch)
                         .map_err(|e| e.to_string())?;
                     let turns = rotation % 4;
                     if turns != 0 {
@@ -709,6 +703,67 @@ pub(super) fn remap_outline(outline: &[OutlineItem], sources: &[u32]) -> Vec<Out
             })
         })
         .collect()
+}
+
+fn delete_unselected_pages(
+    document: &mut PdfDocument<'_>,
+    sources: &[u32],
+    page_count: u32,
+) -> Result<(), String> {
+    let keep: HashSet<u32> = sources.iter().copied().collect();
+    for index in (0..page_count).rev() {
+        if keep.contains(&index) {
+            continue;
+        }
+        document
+            .pages_mut()
+            .get(index as PdfPageIndex)
+            .map_err(|error| match crate::i18n::current() {
+                crate::i18n::Language::Zh => {
+                    format!("无法删除第 {} 页：{error}", index + 1)
+                }
+                crate::i18n::Language::En => {
+                    format!("Could not delete page {}: {error}", index + 1)
+                }
+            })?
+            .delete()
+            .map_err(|error| match crate::i18n::current() {
+                crate::i18n::Language::Zh => {
+                    format!("无法删除第 {} 页：{error}", index + 1)
+                }
+                crate::i18n::Language::En => {
+                    format!("Could not delete page {}: {error}", index + 1)
+                }
+            })?;
+    }
+    Ok(())
+}
+
+fn reorder_kept_pages(document: &mut PdfDocument<'_>, sources: &[u32]) -> Result<(), String> {
+    let keep: HashSet<u32> = sources.iter().copied().collect();
+    let desired: Vec<usize> = sources
+        .iter()
+        .map(|source| (0..*source).filter(|index| keep.contains(index)).count())
+        .collect();
+    let mut arrangement: Vec<usize> = (0..desired.len()).collect();
+    for (dest, &want) in desired.iter().enumerate() {
+        let Some(from) = arrangement.iter().position(|&id| id == want) else {
+            return Err(crate::i18n::pick("无法调整页面顺序。", "Could not reorder pages.").into());
+        };
+        if from == dest {
+            continue;
+        }
+        document
+            .pages_mut()
+            .move_pages(&[from as PdfPageIndex], dest as PdfPageIndex)
+            .map_err(|error| match crate::i18n::current() {
+                crate::i18n::Language::Zh => format!("无法调整页面顺序：{error}"),
+                crate::i18n::Language::En => format!("Could not reorder pages: {error}"),
+            })?;
+        let id = arrangement.remove(from);
+        arrangement.insert(dest, id);
+    }
+    Ok(())
 }
 
 pub(super) fn temporary_path(dest: &Path, sequence: &AtomicU64) -> PathBuf {

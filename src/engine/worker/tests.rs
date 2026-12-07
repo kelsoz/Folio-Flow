@@ -238,3 +238,42 @@ fn recycling_an_edited_document_keeps_its_content_and_returns_to_idle() {
         expected
     );
 }
+
+#[test]
+fn hide_empty_leaf_outline_keeps_parents_and_drops_empty_leaves() {
+    let mut outline = vec![
+        OutlineItem {
+            title: "Chapter".into(),
+            depth: 0,
+            page: None,
+        },
+        OutlineItem {
+            title: "Section".into(),
+            depth: 1,
+            page: Some(0),
+        },
+        OutlineItem {
+            title: "Orphan".into(),
+            depth: 0,
+            page: None,
+        },
+        OutlineItem {
+            title: "Kept".into(),
+            depth: 0,
+            page: Some(2),
+        },
+    ];
+    hide_empty_leaf_outline(&mut outline);
+    let got: Vec<_> = outline
+        .iter()
+        .map(|item| (item.title.as_str(), item.depth, item.page))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("Chapter", 0, None),
+            ("Section", 1, Some(0)),
+            ("Kept", 0, Some(2)),
+        ]
+    );
+}

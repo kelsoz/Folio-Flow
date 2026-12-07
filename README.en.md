@@ -24,7 +24,7 @@ A lightweight interface, direct controls, and carefully tuned animations. Open d
 - **Fluid multi-tab workspace.** Inline tab strip with progressive chrome collapse on Windows, floating capsule tab bar on macOS; supports FLIP drag-to-reorder animations, tear-off into standalone windows, one-click **Merge All Windows**, and Chrome-style right-edge title fading (no `...` clutter).
 - **Vector annotation suite.** Context-aware floating rail and property popover with freehand pen, highlighter / text highlight, line, arrow, rectangle, ellipse, point/area text, and callout bubbles—sharing a unified undo/redo timeline with page edits and lossless PDF persistence.
 - **Tuned interaction motion & native gestures.** Critically damped spring scrolling, macOS native trackpad pinch-to-zoom, 1:1 two-finger page rotation with snap-to-90°, NSScrollView-style rubber-band overscroll, matched-page view transitions, FLIP tab/page reordering, and flash-free edit tile caching.
-- **Reading to organizing, connected.** Switch smoothly between single-page, two-page, and organizer grid views; reorder, rotate, delete, insert blank pages, drop images or PDFs inline, and export to Markdown, JPG, or PNG.
+- **Reading to organizing, connected.** Switch smoothly between single-page, two-page, and organizer grid views; reorder, rotate, delete, insert blank pages, drop images, PDFs, or Word files inline, and export to Markdown, JPG, or PNG.
 
 ### Light theme · Clear, airy, focused
 
@@ -50,7 +50,8 @@ Screenshots show the running application. Sample document content and trademarks
 - **Vector annotations:** Select, scale, move (including cross-page), freehand pen, highlighter & text highlight, line, arrow, rectangle, ellipse, point/area text, and callout bubbles (with `[tag]` and `[[emphasis]]` badges). Supports `Alt`-drag cloning, temporary `Ctrl`/`Cmd` select mode, visibility toggle, unified undo/redo, and lossless saving into PDFs.
 - **Reading, navigation & presentation:** Single-page and two-page continuous scrolling, 10%–800% zoom, fit width or page, middle-button grab panning, in-document links & navigation history, and web/email links. Resizable sidebar with page thumbnails, outline, and a pinned footer bar for page jump, blank-page insertion, and page deletion. Includes `Tab` immersive mode and `F5` / `Shift+F5` fullscreen presentation with exact-scale adjacent-slide prefetching.
 - **Fast rendering pipeline:** Single-pass whole-page rendering with in-memory tile slicing and thumbnail downsampling at normal zoom levels—dramatically speeding up massive scanned PDFs (50+ MP pages) while falling back to per-tile rendering at high zoom to bound peak memory.
-- **Page organizer & drag-and-drop insertion:** Grid overview with drag reordering, rotation, deletion, blank-page insertion, and undo/redo; drop images or PDFs into the sidebar or organizer with live insertion previews.
+- **Page organizer & drag-and-drop insertion:** Grid overview with drag reordering, rotation, deletion, blank-page insertion, and undo/redo; drop images, PDFs, or Word files into the sidebar or organizer with live insertion previews.
+- **Open Word directly:** `.docx` and legacy `.doc` files convert to PDF automatically when opened, with no manual export. Closing an unedited document leaves the Word file untouched. After an edit, Save writes a new PDF.
 - **Direct image viewing:** Opens PNG, JPG, WebP, BMP, GIF, and TIFF directly with EXIF orientation support and no extra lossy JPEG recompression on import.
 - **Search & text selection:** Live highlighted search ignoring case and accents across line wraps and hyphens; drag to select, double-click for word, triple-click for line, or copy all.
 - **Export, compression, save & print:**

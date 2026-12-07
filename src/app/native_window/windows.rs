@@ -112,45 +112,9 @@ fn shape_window(
 ) {
     #[cfg(windows)]
     {
-        use std::ffi::c_void;
-        use std::sync::atomic::Ordering;
-
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::Graphics::Dwm::{
-            DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
-            DwmSetWindowAttribute,
-        };
-        use windows::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
-
-        let hwnd = HWND(window_handle(window) as *mut c_void);
-        let border_thickness = 1_u32;
-        let dark_mode = u32::from(dark);
-
-        CANVAS_COLOR.store(canvas_color, Ordering::Release);
-        APP_BORDER_COLOR.store(border_color, Ordering::Release);
-        install_frame_subclass(hwnd);
-        if _process_entry {
-            crate::instance::set_window_handle(hwnd.0 as isize);
-        }
-
-        // SAFETY: the handle belongs to the live window passed by Iced.
-        unsafe {
-            if let Some(brush) = canvas_brush_for(canvas_color) {
-                let _ = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush.0 as isize);
-            }
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                (&dark_mode as *const u32).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
-            apply_frame_border(hwnd);
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
-                (&border_thickness as *const u32).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
+        let hwnd = window_handle(window);
+        if hwnd != 0 {
+            shape_hwnd(hwnd, border_color, canvas_color, dark, _process_entry);
         }
     }
 
@@ -163,6 +127,154 @@ fn shape_window(
 
     #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (window, border_color, canvas_color, dark);
+}
+
+#[cfg(windows)]
+static STARTUP_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+#[cfg(windows)]
+static ENTRY_ACKNOWLEDGED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Remembers the frame colors before the first OS window exists.
+#[cfg(windows)]
+pub(crate) fn arm_startup_frame(border: u32, canvas: u32, dark: bool) {
+    use std::sync::atomic::Ordering;
+
+    APP_BORDER_COLOR.store(border, Ordering::Release);
+    CANVAS_COLOR.store(canvas, Ordering::Release);
+    STARTUP_DARK.store(dark, Ordering::Release);
+}
+
+/// Shapes a just-created window and hides it from DWM until [`reveal_native_window`].
+#[cfg(windows)]
+pub(crate) fn acknowledge_native_window(hwnd: isize) {
+    use std::sync::atomic::Ordering;
+
+    if hwnd == 0 {
+        return;
+    }
+    let entry = !ENTRY_ACKNOWLEDGED.swap(true, Ordering::AcqRel);
+    shape_hwnd(
+        hwnd,
+        APP_BORDER_COLOR.load(Ordering::Acquire),
+        CANVAS_COLOR.load(Ordering::Acquire),
+        STARTUP_DARK.load(Ordering::Acquire),
+        entry,
+    );
+    set_cloaked(hwnd, true);
+}
+
+/// Paints the canvas, then lets DWM show the window. The first visible frame is
+/// the theme color: a newly shown window is otherwise white for one frame.
+#[cfg(windows)]
+pub(crate) fn reveal_native_window(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    paint_client(hwnd);
+    set_cloaked(hwnd, false);
+    crate::trace::mark("window acknowledged");
+}
+
+#[cfg(windows)]
+fn set_cloaked(hwnd_bits: isize, cloaked: bool) {
+    use std::ffi::c_void;
+
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmFlush, DwmSetWindowAttribute};
+
+    let hwnd = HWND(hwnd_bits as *mut c_void);
+    let value = u32::from(cloaked);
+    // SAFETY: `hwnd` is the live window, and `value` is the BOOL DWM expects.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            (&value as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        if cloaked {
+            let _ = DwmFlush();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn paint_client(hwnd_bits: isize) {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{FillRect, GetDC, ReleaseDC};
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+    let hwnd = HWND(hwnd_bits as *mut c_void);
+    let Some(brush) = canvas_brush_for(CANVAS_COLOR.load(Ordering::Acquire)) else {
+        return;
+    };
+    // SAFETY: `hwnd` is the live window. The DC is released before return.
+    // The window is still cloaked, so this color is what DWM shows on uncloak.
+    unsafe {
+        let hdc = GetDC(Some(hwnd));
+        if !hdc.is_invalid() {
+            let mut rect = windows::Win32::Foundation::RECT::default();
+            if GetClientRect(hwnd, &mut rect).is_ok() {
+                let _ = FillRect(hdc, &rect, brush);
+            }
+            let _ = ReleaseDC(Some(hwnd), hdc);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn shape_hwnd(
+    hwnd_bits: isize,
+    border_color: u32,
+    canvas_color: u32,
+    dark: bool,
+    process_entry: bool,
+) {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, DwmSetWindowAttribute,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
+
+    let hwnd = HWND(hwnd_bits as *mut c_void);
+    let border_thickness = 1_u32;
+    let dark_mode = u32::from(dark);
+
+    CANVAS_COLOR.store(canvas_color, Ordering::Release);
+    APP_BORDER_COLOR.store(border_color, Ordering::Release);
+    STARTUP_DARK.store(dark, Ordering::Release);
+    install_frame_subclass(hwnd);
+    if process_entry {
+        crate::instance::set_window_handle(hwnd.0 as isize);
+    }
+
+    // SAFETY: `hwnd` is the live window just created by winit, or the one Iced
+    // passed into `shape_window`.
+    unsafe {
+        if let Some(brush) = canvas_brush_for(canvas_color) {
+            let _ = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush.0 as isize);
+        }
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark_mode as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        apply_frame_border(hwnd);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
+            (&border_thickness as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
 }
 
 #[cfg(windows)]

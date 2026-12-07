@@ -64,6 +64,7 @@ impl Compositor {
             },
         )
         .await;
+        folio_startup_mark("wgpu instance ready");
 
         log::info!("{settings:#?}");
 
@@ -80,6 +81,7 @@ impl Compositor {
         #[allow(unsafe_code)]
         let compatible_surface = compatible_window
             .and_then(|window| instance.create_surface(window).ok());
+        folio_startup_mark("wgpu probe surface");
 
         let adapter_options = wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::from_env()
@@ -92,6 +94,7 @@ impl Compositor {
             instance.request_adapter(&adapter_options).await.map_err(
                 |_error| Error::NoAdapterFound(format!("{adapter_options:?}")),
             )?;
+        folio_startup_mark("wgpu adapter ready");
 
         log::info!("Selected: {:#?}", adapter.get_info());
 
@@ -177,6 +180,7 @@ impl Compositor {
 
             match result {
                 Ok((device, queue)) => {
+                    folio_startup_mark("wgpu device ready");
                     let engine = Engine::new(
                         &adapter,
                         device,
@@ -185,6 +189,7 @@ impl Compositor {
                         settings.antialiasing,
                         shell,
                     );
+                    folio_startup_mark("wgpu engine ready");
 
                     return Ok(Compositor {
                         instance,
@@ -318,6 +323,7 @@ impl graphics::Compositor for Compositor {
             .instance
             .create_surface(window)
             .map_err(|error| error.to_string())?;
+        folio_startup_mark("wgpu surface created");
 
         if width > 0 && height > 0 {
             let capabilities = surface.get_capabilities(&self.adapter);
@@ -333,6 +339,7 @@ impl graphics::Compositor for Compositor {
                 return Err("Window surface exceeds the GPU size limit".into());
             }
             self.configure_surface(&mut surface, width, height);
+            folio_startup_mark("wgpu surface configured");
         }
 
         Ok(surface)
@@ -392,5 +399,76 @@ impl graphics::Compositor for Compositor {
         background_color: Color,
     ) -> Vec<u8> {
         renderer.screenshot(viewport, background_color)
+    }
+}
+
+fn folio_startup_mark(label: &'static str) {
+    let Some(path) = std::env::var_os("FOLIO_TRACE") else {
+        return;
+    };
+
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+    let Ok(mut seen) = SEEN.lock() else {
+        return;
+    };
+    if !seen.get_or_insert_with(HashSet::new).insert(label) {
+        return;
+    }
+    drop(seen);
+
+    let Ok(mut file) = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(path)
+    else {
+        return;
+    };
+    use std::io::Write;
+    let _ = writeln!(file, "{:9.1} {label}", ms_since_process_creation());
+}
+
+#[allow(unsafe_code)]
+fn ms_since_process_creation() -> f64 {
+    #[cfg(windows)]
+    unsafe {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn GetProcessTimes(
+                process: *mut std::ffi::c_void,
+                created: *mut u64,
+                exited: *mut u64,
+                kernel: *mut u64,
+                user: *mut u64,
+            ) -> i32;
+            fn GetSystemTimeAsFileTime(now: *mut u64);
+        }
+
+        let mut created = 0u64;
+        let mut exited = 0u64;
+        let mut kernel = 0u64;
+        let mut user = 0u64;
+        if GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        ) == 0
+        {
+            return 0.0;
+        }
+        let mut now = 0u64;
+        GetSystemTimeAsFileTime(&mut now);
+        now.saturating_sub(created) as f64 / 10_000.0
+    }
+    #[cfg(not(windows))]
+    {
+        use std::sync::OnceLock;
+        use std::time::Instant;
+        static START: OnceLock<Instant> = OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
     }
 }

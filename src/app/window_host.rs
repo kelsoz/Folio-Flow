@@ -1154,6 +1154,7 @@ fn screen_cursor_logical_position() -> Option<Point> {
 }
 
 pub(super) fn run(options: Options) -> iced::Result {
+    crate::trace::mark("host starting");
     let saved = crate::preferences::load_window_preferences();
     let position = match (saved.x, saved.y) {
         (Some(x), Some(y)) if options.window_size.is_none() => {
@@ -1161,6 +1162,35 @@ pub(super) fn run(options: Options) -> iced::Result {
         }
         _ => window::Position::Default,
     };
+    #[cfg(windows)]
+    {
+        let hidden = crate::preferences::load_hidden_preferences();
+        let theme_mode = if options.light {
+            crate::preferences::ThemeMode::Light
+        } else {
+            crate::preferences::load_theme()
+        };
+        let chrome = options
+            .chrome
+            .or(hidden.chrome)
+            .unwrap_or_else(crate::ui::theme::ChromeStyle::platform_default);
+        let palette = resolve_palette(
+            theme_mode,
+            crate::preferences::system_is_light(),
+            chrome,
+            hidden.accent,
+        );
+        native_window::arm_startup_frame(
+            native_window::window_border_color(palette),
+            native_window::window_canvas_color(palette),
+            palette.is_dark,
+        );
+        iced_winit::on_native_window_created(
+            native_window::acknowledge_native_window,
+            native_window::reveal_native_window,
+        );
+    }
+
     let settings = window::Settings {
         size: options
             .window_size

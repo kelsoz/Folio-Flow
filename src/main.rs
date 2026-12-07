@@ -68,6 +68,7 @@ fn main() -> iced::Result {
     trace::init();
     app::macos_menu::init_process_name();
     i18n::set_current(preferences::load_language());
+    trace::mark("preferences loaded");
 
     let mut options = app::Options::default();
     let mut args = std::env::args().skip(1);
@@ -166,6 +167,7 @@ fn main() -> iced::Result {
     options.scale_factor = display_scale_factor();
 
     graphics::select();
+    trace::mark("graphics ready");
     discover_fonts(repair_assoc);
 
     app::run(options)

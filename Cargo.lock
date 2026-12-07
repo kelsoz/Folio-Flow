@@ -1108,6 +1108,7 @@ dependencies = [
  "dxpdf",
  "iced",
  "iced_test",
+ "iced_winit",
  "image",
  "kamadak-exif",
  "libloading 0.8.9",

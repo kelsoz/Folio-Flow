@@ -347,8 +347,12 @@ where
                                 let position =
                                     window_attributes.position.take();
 
+                                folio_startup_mark("winit creating window");
                                 let window = match event_loop.create_window(window_attributes) {
-                                    Ok(window) => window,
+                                    Ok(window) => {
+                                        folio_startup_mark("winit window created");
+                                        window
+                                    }
                                     Err(error) => {
                                         match on_open {
                                             runtime::window::OpenReply::Legacy(_) => panic!("Create window: {error}"),
@@ -366,6 +370,32 @@ where
                                 #[cfg(target_os = "macos")]
                                 if let Some(position) = position {
                                     window.set_outer_position(position);
+                                }
+
+                                // The GPU setup below blocks this thread. Paint and
+                                // show the native window first so a launch is visible
+                                // before the first real frame exists.
+                                #[cfg(windows)]
+                                if let Some(early) = NATIVE_WINDOW_CREATED
+                                    .lock()
+                                    .ok()
+                                    .and_then(|early| *early)
+                                {
+                                    use winit::raw_window_handle::{
+                                        HasWindowHandle, RawWindowHandle,
+                                    };
+
+                                    if let Ok(handle) = window.window_handle()
+                                        && let RawWindowHandle::Win32(win32) =
+                                            handle.as_raw()
+                                    {
+                                        let hwnd = win32.hwnd.get() as isize;
+                                        // Cloak first. Showing a new window gives Windows
+                                        // one white frame before the client is painted.
+                                        (early.prepare)(hwnd);
+                                        window.set_visible(true);
+                                        (early.reveal)(hwnd);
+                                    }
                                 }
 
                                 #[cfg(target_arch = "wasm32")]
@@ -599,6 +629,7 @@ async fn run_instance<P>(
                 make_visible,
                 on_open,
             } => {
+                folio_startup_mark("window created event");
                 if compositor.is_none() {
                     let (compositor_sender, compositor_receiver) =
                         oneshot::channel();
@@ -611,6 +642,7 @@ async fn run_instance<P>(
 
                         async move {
                             let shell = Shell::new(proxy.clone());
+                            folio_startup_mark("wgpu requesting");
 
                             let mut compositor =
                                 <P::Renderer as compositor::Default>::Compositor::new(
@@ -655,6 +687,7 @@ async fn run_instance<P>(
                         .expect("Wait for compositor")
                     {
                         Ok(new_compositor) => {
+                            folio_startup_mark("compositor ready");
                             compositor = Some(new_compositor);
                         }
                         Err(error) => {
@@ -1329,6 +1362,7 @@ where
     P::Theme: theme::Base,
 {
     let view_span = debug::view(id);
+    folio_startup_mark("program view");
     let view = program.view(id);
     view_span.finish();
 
@@ -1945,5 +1979,91 @@ fn system_information(
         memory_used,
         graphics_adapter: graphics.adapter,
         graphics_backend: graphics.backend,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NativeWindowCreated {
+    prepare: fn(isize),
+    reveal: fn(isize),
+}
+
+static NATIVE_WINDOW_CREATED: std::sync::Mutex<Option<NativeWindowCreated>> =
+    std::sync::Mutex::new(None);
+
+/// `prepare` runs before the window is shown and `reveal` runs after.
+/// On Windows the argument is an `HWND`.
+pub fn on_native_window_created(prepare: fn(isize), reveal: fn(isize)) {
+    if let Ok(mut slot) = NATIVE_WINDOW_CREATED.lock() {
+        *slot = Some(NativeWindowCreated { prepare, reveal });
+    }
+}
+
+/// Appends one startup mark to `FOLIO_TRACE`, on the same process-creation
+/// clock as `folio::trace`. The first sighting of each label wins.
+pub(crate) fn folio_startup_mark(label: &'static str) {
+    let Some(path) = std::env::var_os("FOLIO_TRACE") else {
+        return;
+    };
+
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+    let Ok(mut seen) = SEEN.lock() else {
+        return;
+    };
+    if !seen.get_or_insert_with(HashSet::new).insert(label) {
+        return;
+    }
+    drop(seen);
+
+    let Ok(mut file) = std::fs::File::options().create(true).append(true).open(path) else {
+        return;
+    };
+    use std::io::Write;
+    let _ = writeln!(file, "{:9.1} {label}", ms_since_process_creation());
+}
+
+#[allow(unsafe_code)]
+fn ms_since_process_creation() -> f64 {
+    #[cfg(windows)]
+    unsafe {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn GetProcessTimes(
+                process: *mut std::ffi::c_void,
+                created: *mut u64,
+                exited: *mut u64,
+                kernel: *mut u64,
+                user: *mut u64,
+            ) -> i32;
+            fn GetSystemTimeAsFileTime(now: *mut u64);
+        }
+
+        let mut created = 0u64;
+        let mut exited = 0u64;
+        let mut kernel = 0u64;
+        let mut user = 0u64;
+        if GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        ) == 0
+        {
+            return 0.0;
+        }
+        let mut now = 0u64;
+        GetSystemTimeAsFileTime(&mut now);
+        now.saturating_sub(created) as f64 / 10_000.0
+    }
+    #[cfg(not(windows))]
+    {
+        use std::sync::OnceLock;
+        use std::time::Instant;
+        static START: OnceLock<Instant> = OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
     }
 }

@@ -60,12 +60,15 @@ where
         let state = State::new(program, id, &window, system_theme);
         let surface_size = state.physical_size();
         let surface_version = state.surface_version();
+        crate::folio_startup_mark("surface creating");
         let surface = compositor.try_create_surface(
             window.clone(),
             surface_size.width,
             surface_size.height,
         )?;
+        crate::folio_startup_mark("surface created");
         let renderer = compositor.create_renderer();
+        crate::folio_startup_mark("renderer created");
 
         let _ = self.aliases.insert(window.id(), id);
 

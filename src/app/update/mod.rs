@@ -206,6 +206,7 @@ impl App {
                 let _ = self.focus_open_document(&command.document);
                 Task::none()
             }
+            Message::ExternalInbox => self.drain_external_inbox(),
             Message::MenuCommand(command) => self.handle_menu_command(command),
             Message::TrackpadGesture(gesture) => {
                 self.handle_trackpad_gesture(gesture);

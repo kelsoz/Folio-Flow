@@ -221,26 +221,31 @@ impl App {
         }
     }
 
-    pub(super) fn handle_tick(&mut self, now: Instant) -> Task<Message> {
-        if self.window_rt.process_entry && !cfg!(test) {
-            if crate::instance::take_merge_close_request() {
-                return self.request_leave(LeaveAction::Close);
-            }
-            let pending_opens = crate::instance::take_pending_open_requests();
-            if !pending_opens.is_empty() {
-                let mut tasks = Vec::new();
-                for (idx, path) in pending_opens.into_iter().enumerate() {
-                    if idx == 0 && !self.tab_transition_blocked() {
-                        tasks.push(self.open_in_tab(path));
-                    } else {
-                        self.open_in_background_tab(path);
-                    }
-                }
-                tasks.push(native_window::activate_foreground_task(self.window_rt.id));
-                return Task::batch(tasks);
+    /// Opens files or closes this process after another process signals the inbox.
+    pub(super) fn drain_external_inbox(&mut self) -> Task<Message> {
+        if !self.window_rt.process_entry || cfg!(test) {
+            return Task::none();
+        }
+        if crate::instance::take_merge_close_request() {
+            return self.request_leave(LeaveAction::Close);
+        }
+        let pending_opens = crate::instance::take_pending_open_requests();
+        if pending_opens.is_empty() {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for (idx, path) in pending_opens.into_iter().enumerate() {
+            if idx == 0 && !self.tab_transition_blocked() {
+                tasks.push(self.open_in_tab(path));
+            } else {
+                self.open_in_background_tab(path);
             }
         }
+        tasks.push(native_window::activate_foreground_task(self.window_rt.id));
+        Task::batch(tasks)
+    }
 
+    pub(super) fn handle_tick(&mut self, now: Instant) -> Task<Message> {
         self.presentation_cursor_tick(now);
 
         if self

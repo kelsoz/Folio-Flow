@@ -383,6 +383,15 @@ impl App {
             }));
         }
         let activations = Task::stream(activate_rx.map(Message::ExternalActivate));
+        let inbox = if process_entry && !cfg!(test) {
+            let (inbox_tx, inbox_rx) = mpsc::unbounded();
+            crate::instance::install_inbox_listener(Box::new(move || {
+                let _ = inbox_tx.unbounded_send(());
+            }));
+            Task::stream(inbox_rx.map(|_| Message::ExternalInbox))
+        } else {
+            Task::none()
+        };
         let menu_events = if process_entry && cfg!(target_os = "macos") && !cfg!(test) {
             let (menu_tx, menu_rx) = mpsc::unbounded();
             macos_menu::install_sink(Box::new(move |command| {
@@ -445,6 +454,7 @@ impl App {
             Task::batch([
                 engine_stream,
                 activations,
+                inbox,
                 menu_events,
                 open_file_events,
                 trackpad_events,
@@ -936,6 +946,7 @@ impl App {
             || self.probe.screenshot_countdown.is_some()
             || self.probe.resting_since.is_some()
             || self.presentation_cursor_visible()
+            || self.window_rt.prefs_save_at.is_some()
         {
             let interval = if self.presentation_cursor_visible() {
                 100
@@ -944,11 +955,6 @@ impl App {
             };
             subscriptions
                 .push(iced::time::every(Duration::from_millis(interval)).map(Message::Tick));
-        } else if !cfg!(test)
-            && self.options.screenshot.is_none()
-            && self.options.scroll_test.is_none()
-        {
-            subscriptions.push(iced::time::every(Duration::from_millis(300)).map(Message::Tick));
         }
 
         if self.external_drop.hovering {

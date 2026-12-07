@@ -223,6 +223,8 @@ pub enum Message {
     },
     /// Another launch asked this window to focus an already-open document.
     ExternalActivate(crate::instance::ActivationCommand),
+    /// Another process left an open-tab request or a merge-close signal.
+    ExternalInbox,
     /// Native macOS application menu bar action.
     MenuCommand(macos_menu::MenuCommand),
     /// Native macOS trackpad gesture (pinch-to-zoom, two-finger smart zoom).

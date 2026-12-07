@@ -8,6 +8,7 @@
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -65,6 +66,7 @@ pub struct ActivationCommand {
 }
 
 type ActivationSink = Box<dyn Fn(ActivationCommand) + Send + Sync>;
+type InboxSink = Box<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 struct LocalWindow {
@@ -83,6 +85,8 @@ fn now_epoch_ms() -> u64 {
 
 static LOCAL: LazyLock<Mutex<LocalWindow>> = LazyLock::new(Default::default);
 static ACTIVATION_SINK: LazyLock<Mutex<Option<ActivationSink>>> = LazyLock::new(Default::default);
+static INBOX_SINK: LazyLock<Mutex<Option<InboxSink>>> = LazyLock::new(Default::default);
+static INBOX_LISTENER_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Produces a stable comparison key for a document path across relative paths,
 /// symlinks, slash styles, verbatim `\\?\` prefixes, and Windows case folding.
@@ -191,6 +195,207 @@ fn sync_local_record(state: &LocalWindow) {
 pub fn install_activation_sink(sink: ActivationSink) {
     if let Ok(mut guard) = ACTIVATION_SINK.lock() {
         *guard = Some(sink);
+    }
+}
+
+/// Wakes this process when another process drops an open-tab or merge-close file.
+///
+/// The files stay the record of what to do. This listener replaces the idle
+/// poll: the sender signals once, and the app drains the directory then.
+pub fn install_inbox_listener(sink: InboxSink) {
+    if let Ok(mut guard) = INBOX_SINK.lock() {
+        *guard = Some(sink);
+    }
+    ensure_inbox_endpoint();
+    if INBOX_LISTENER_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    spawn_inbox_listener();
+}
+
+fn signal_inbox() {
+    if let Ok(guard) = INBOX_SINK.lock()
+        && let Some(sink) = guard.as_ref()
+    {
+        sink();
+    }
+}
+
+fn notify_inbox(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(windows)]
+    notify_inbox_windows(pid);
+    #[cfg(unix)]
+    notify_inbox_unix(pid);
+}
+
+fn ensure_inbox_endpoint() {
+    #[cfg(windows)]
+    ensure_inbox_event();
+    #[cfg(unix)]
+    ensure_inbox_socket();
+}
+
+fn spawn_inbox_listener() {
+    #[cfg(windows)]
+    spawn_inbox_windows();
+    #[cfg(unix)]
+    spawn_inbox_unix();
+}
+
+#[cfg(windows)]
+fn inbox_event_name(pid: u32) -> String {
+    format!("Local\\FolioFlow-Inbox-{pid}")
+}
+
+#[cfg(windows)]
+fn wide_name(name: &str) -> Vec<u16> {
+    name.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Raw event handle. `HANDLE` itself is not `Send`.
+#[cfg(windows)]
+static INBOX_EVENT: LazyLock<Mutex<Option<isize>>> = LazyLock::new(|| Mutex::new(None));
+
+#[cfg(windows)]
+fn ensure_inbox_event() {
+    use windows::Win32::System::Threading::CreateEventW;
+    use windows::core::PCWSTR;
+
+    let Ok(mut slot) = INBOX_EVENT.lock() else {
+        return;
+    };
+    if slot.is_some() {
+        return;
+    }
+    let wide = wide_name(&inbox_event_name(std::process::id()));
+    // SAFETY: `wide` is a null-terminated UTF-16 name living for this call.
+    // The returned handle is kept for the process lifetime so the name stays published.
+    let created = unsafe { CreateEventW(None, false, false, PCWSTR(wide.as_ptr())) };
+    match created {
+        Ok(handle) if !handle.0.is_null() => *slot = Some(handle.0 as isize),
+        Ok(_) => log::warn!("inbox event was not created"),
+        Err(error) => log::warn!("could not create inbox event: {error}"),
+    }
+}
+
+#[cfg(windows)]
+fn spawn_inbox_windows() {
+    use std::ffi::c_void;
+
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::WaitForSingleObject;
+
+    let Ok(slot) = INBOX_EVENT.lock() else {
+        return;
+    };
+    let Some(raw) = *slot else {
+        return;
+    };
+    drop(slot);
+    let _ = std::thread::Builder::new()
+        .name("folio-inbox".into())
+        .spawn(move || {
+            let handle = HANDLE(raw as *mut c_void);
+            loop {
+                // SAFETY: `handle` is the process-lifetime inbox event.
+                let wait = unsafe { WaitForSingleObject(handle, u32::MAX) };
+                if wait != WAIT_OBJECT_0 {
+                    log::warn!("inbox wait ended ({wait:?})");
+                    break;
+                }
+                signal_inbox();
+            }
+        });
+}
+
+#[cfg(windows)]
+fn notify_inbox_windows(pid: u32) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    use windows::core::PCWSTR;
+
+    let wide = wide_name(&inbox_event_name(pid));
+    // SAFETY: `wide` is null-terminated and outlives `OpenEventW`. The opened
+    // handle is closed before this function returns.
+    unsafe {
+        let Ok(handle) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wide.as_ptr())) else {
+            return;
+        };
+        let _ = SetEvent(handle);
+        let _ = CloseHandle(handle);
+    }
+}
+
+#[cfg(unix)]
+fn inbox_socket_path(pid: u32) -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        Some(std::env::temp_dir().join(format!("folio-inbox-{pid}.sock")))
+    }
+    #[cfg(not(test))]
+    {
+        instances_dir().map(|dir| dir.join(format!("inbox-{pid}.sock")))
+    }
+}
+
+#[cfg(unix)]
+static INBOX_SOCKET: LazyLock<Mutex<Option<std::os::unix::net::UnixListener>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+#[cfg(unix)]
+fn ensure_inbox_socket() {
+    use std::os::unix::net::UnixListener;
+
+    let Ok(mut slot) = INBOX_SOCKET.lock() else {
+        return;
+    };
+    if slot.is_some() {
+        return;
+    }
+    let Some(path) = inbox_socket_path(std::process::id()) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::remove_file(&path);
+    match UnixListener::bind(&path) {
+        Ok(listener) => *slot = Some(listener),
+        Err(error) => log::warn!("could not bind inbox socket: {error}"),
+    }
+}
+
+#[cfg(unix)]
+fn spawn_inbox_unix() {
+    let Ok(mut slot) = INBOX_SOCKET.lock() else {
+        return;
+    };
+    let Some(listener) = slot.take() else {
+        return;
+    };
+    drop(slot);
+    let _ = std::thread::Builder::new()
+        .name("folio-inbox".into())
+        .spawn(move || {
+            for _stream in listener.incoming().flatten() {
+                signal_inbox();
+            }
+        });
+}
+
+#[cfg(unix)]
+fn notify_inbox_unix(pid: u32) {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    let Some(path) = inbox_socket_path(pid) else {
+        return;
+    };
+    if let Ok(mut stream) = UnixStream::connect(path) {
+        let _ = stream.write_all(&[1]);
     }
 }
 
@@ -498,6 +703,7 @@ fn collect_merge_in(
             }
         }
         let _ = fs::write(merge_close_signal_path(dir, peer.pid), b"merge");
+        notify_inbox(peer.pid);
     }
     merged
 }
@@ -598,6 +804,7 @@ pub fn coordinate_startup_handoff(paths: &[PathBuf], open_in_tabs: bool) -> bool
 
 #[cfg(not(test))]
 fn claim_startup_leader(paths: &[PathBuf]) {
+    ensure_inbox_endpoint();
     let mut keys = Vec::new();
     let mut raw_paths = Vec::new();
     for path in paths {
@@ -649,6 +856,7 @@ fn try_open_in_existing_window_in(
     if write_open_tab_request(dir, target.pid, paths).is_err() {
         return false;
     }
+    notify_inbox(target.pid);
     // The launching process still holds the foreground right Explorer just
     // granted. Ask the chosen window to restore now; a later self-focus from
     // a minimized window is ignored by Windows.
@@ -677,7 +885,11 @@ pub fn try_handoff_to_focused_peer(path: &Path) -> bool {
         else {
             return false;
         };
-        write_open_tab_request(&dir, target.pid, &[path.to_path_buf()]).is_ok()
+        let delivered = write_open_tab_request(&dir, target.pid, &[path.to_path_buf()]).is_ok();
+        if delivered {
+            notify_inbox(target.pid);
+        }
+        delivered
     }
 }
 
@@ -1118,6 +1330,60 @@ mod tests {
             vec![PathBuf::from("/docs/incoming.pdf")]
         );
         assert!(take_pending_open_requests_in(&dir, 2200).is_empty());
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn inbox_signal_wakes_the_listener_and_the_open_request_is_still_consumed_once() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!(
+            "folio-inbox-wake-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let incoming = PathBuf::from("/docs/from-another-process.pdf");
+        write_open_tab_request(&dir, std::process::id(), std::slice::from_ref(&incoming)).unwrap();
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen_sink = seen.clone();
+        let hits_sink = hits.clone();
+        let request_dir = dir.clone();
+        install_inbox_listener(Box::new(move || {
+            hits_sink.fetch_add(1, Ordering::SeqCst);
+            let got = take_pending_open_requests_in(&request_dir, std::process::id());
+            seen_sink.lock().expect("seen").extend(got);
+        }));
+
+        notify_inbox(std::process::id());
+        let started = Instant::now();
+        while hits.load(Ordering::SeqCst) == 0 && started.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            hits.load(Ordering::SeqCst) >= 1,
+            "the inbox signal did not wake the listener"
+        );
+        assert_eq!(seen.lock().expect("seen").as_slice(), &[incoming]);
+        assert!(take_pending_open_requests_in(&dir, std::process::id()).is_empty());
+
+        notify_inbox(std::process::id());
+        let started = Instant::now();
+        while hits.load(Ordering::SeqCst) < 2 && started.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            hits.load(Ordering::SeqCst) >= 2,
+            "a second signal should wake the listener again"
+        );
 
         fs::remove_dir_all(&dir).unwrap();
     }

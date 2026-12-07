@@ -494,7 +494,7 @@ impl<'p> Session<'_, 'p> {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_ascii_lowercase();
-                    if crate::formats::is_docx(path) {
+                    if crate::formats::is_word(path) {
                         let pdf = crate::engine::docx::read_pdf_bytes(path)?;
                         let incoming = self
                             .pdfium
@@ -796,7 +796,7 @@ pub(super) fn refuse_derived_overwrite(source: &Path, dest: &Path) -> Option<Str
     if crate::formats::is_pdf(dest) && !same_file(dest, source) {
         return None;
     }
-    Some(if crate::formats::is_docx(source) {
+    Some(if crate::formats::is_word(source) {
         crate::i18n::pick(
             "请选择新的 PDF 文件，Word 原件不能被覆盖",
             "Choose a new PDF file to preserve the Word document",

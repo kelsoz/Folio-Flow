@@ -150,13 +150,15 @@ fn embed_macos_info_plist(pkg_version: &str, display_version: &str) {
 
 /// Links `assets/icon/folio.ico` (app icon, index 0), `assets/icon/pdf-doc.ico`
 /// (associated PDF document icon, index 1), per-format macOS-style image icons
-/// (indices 2..=8), and `VERSIONINFO` into the Windows executable as resources.
+/// (indices 2..=8), `assets/icon/docx-doc.ico` (Word `.docx` icon, index 9),
+/// `assets/icon/doc-doc.ico` (Word 97–2003 `.doc` icon, index 10),
+/// and `VERSIONINFO` into the Windows executable as resources.
 ///
 /// The resource file is written here rather than by a resource compiler,
 /// which the cross-build does not have: the linker takes a `.res` as it is.
 fn embed_icon(manifest_dir: &Path, pkg_version: &str, display_version: &str, build_number: u16) {
-    // Group order determines Windows shell icon indices (0..=8).
-    const ICON_FILES: [&str; 9] = [
+    // Group order determines Windows shell icon indices (0..=10).
+    const ICON_FILES: [&str; 11] = [
         "assets/icon/folio.ico",
         "assets/icon/pdf-doc.ico",
         "assets/icon/img-jpeg.ico",
@@ -166,6 +168,8 @@ fn embed_icon(manifest_dir: &Path, pkg_version: &str, display_version: &str, bui
         "assets/icon/img-gif.ico",
         "assets/icon/img-bmp.ico",
         "assets/icon/img-generic.ico",
+        "assets/icon/docx-doc.ico",
+        "assets/icon/doc-doc.ico",
     ];
 
     let icons: Vec<Vec<u8>> = ICON_FILES
@@ -223,7 +227,8 @@ fn push_icon_group(resource: &mut Vec<u8>, ico: &[u8], group_id: u16, next_icon_
 
 /// A `.res` file holding the app icon (group 1 / index 0), the associated PDF
 /// document icon (group 2 / index 1), per-format image icons (groups 3..=9 /
-/// indices 2..=8), and `VERSIONINFO` metadata.
+/// indices 2..=8), Word `.docx` and `.doc` icons (groups 10..=11 / indices 9..=10),
+/// and `VERSIONINFO` metadata.
 fn windows_resources(
     icons: &[Vec<u8>],
     pkg_version: &str,

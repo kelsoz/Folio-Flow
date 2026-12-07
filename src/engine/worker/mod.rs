@@ -100,7 +100,7 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
 
             let opened = if crate::formats::is_image(&path) {
                 open_image(pdfium, &path)
-            } else if crate::formats::is_docx(&path) {
+            } else if crate::formats::is_word(&path) {
                 open_docx(pdfium, &path)
             } else {
                 {

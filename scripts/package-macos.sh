@@ -42,6 +42,8 @@ install_name_tool -id "@executable_path/libpdfium.dylib" "$APP/Contents/MacOS/li
 cp "$ROOT/assets/icon/Assets.car" "$APP/Contents/Resources/Assets.car"
 cp "$ROOT/assets/icon/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/assets/icon/PdfDocIcon.icns" "$APP/Contents/Resources/PdfDocIcon.icns"
+cp "$ROOT/assets/icon/WordDocIcon.icns" "$APP/Contents/Resources/WordDocIcon.icns"
+cp "$ROOT/assets/icon/WordLegacyDocIcon.icns" "$APP/Contents/Resources/WordLegacyDocIcon.icns"
 cp "$ROOT/assets/icon/ImageJpegIcon.icns" "$APP/Contents/Resources/ImageJpegIcon.icns"
 cp "$ROOT/assets/icon/ImagePngIcon.icns" "$APP/Contents/Resources/ImagePngIcon.icns"
 cp "$ROOT/assets/icon/ImageTiffIcon.icns" "$APP/Contents/Resources/ImageTiffIcon.icns"
@@ -91,10 +93,21 @@ cat > "$APP/Contents/Info.plist" <<EOF
         </dict>
         <dict>
             <key>CFBundleTypeName</key><string>Word Document</string>
+            <key>CFBundleTypeIconFile</key><string>WordDocIcon</string>
+            <key>CFBundleTypeIconSystemGenerated</key><integer>0</integer>
             <key>CFBundleTypeRole</key><string>Viewer</string>
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>CFBundleTypeExtensions</key><array><string>docx</string></array>
             <key>LSItemContentTypes</key><array><string>org.openxmlformats.wordprocessingml.document</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Word 97-2003 Document</string>
+            <key>CFBundleTypeIconFile</key><string>WordLegacyDocIcon</string>
+            <key>CFBundleTypeIconSystemGenerated</key><integer>0</integer>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key><array><string>doc</string></array>
+            <key>LSItemContentTypes</key><array><string>com.microsoft.word.doc</string></array>
         </dict>
         <dict>
             <key>CFBundleTypeName</key><string>JPEG Image</string>

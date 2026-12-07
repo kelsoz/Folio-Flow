@@ -15,9 +15,9 @@ impl App {
                     .set_title(lang.pick("打开 PDF、图片或 Word", "Open PDF, image, or Word"))
                     .add_filter(
                         lang.pick("支持的文档", "Supported documents"),
-                        &[&["pdf", "docx"][..], crate::formats::IMAGES].concat(),
+                        &[&["pdf", "doc", "docx"][..], crate::formats::IMAGES].concat(),
                     )
-                    .add_filter(lang.pick("Word 文档", "Word document"), &["docx"])
+                    .add_filter(lang.pick("Word 文档", "Word document"), &["doc", "docx"])
                     .add_filter(lang.pick("图片", "Images"), crate::formats::IMAGES)
                     .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"])
                     .add_filter(lang.pick("所有文件", "All Files"), &["*"])

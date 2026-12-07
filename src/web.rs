@@ -56,6 +56,8 @@ const PDF_PROGID: &str = "FolioFlow.PDF";
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 const WORD_PROGID: &str = "FolioFlow.DOCX";
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const DOC_PROGID: &str = "FolioFlow.DOC";
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 const LEGACY_IMAGE_PROGID: &str = "FolioFlow.Image";
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 const APP_DISPLAY_NAME: &str = "Folio Flow";
@@ -67,7 +69,8 @@ const DEFAULT_EXE_NAME: &str = "Folio Flow.exe";
 const CAPABILITIES_KEY: &str = r"Software\Folio Flow\Capabilities";
 
 /// Embedded Windows icon indices inside `Folio Flow.exe` (must match `build.rs`):
-/// 0 = app icon, 1 = PDF, 2 = JPEG, 3 = PNG, 4 = TIFF, 5 = WebP, 6 = GIF, 7 = BMP, 8 = generic image.
+/// 0 = app icon, 1 = PDF, 2 = JPEG, 3 = PNG, 4 = TIFF, 5 = WebP, 6 = GIF, 7 = BMP,
+/// 8 = generic image, 9 = Word `.docx`, 10 = Word 97–2003 `.doc`.
 #[cfg(any(windows, test))]
 struct ImageProgId {
     progid: &'static str,
@@ -284,48 +287,53 @@ fn registration_entries(exe_path: &str) -> Vec<(String, String, String)> {
         }
     }
 
-    let word_key = format!(r"Software\Classes\{WORD_PROGID}");
-    entries.push((word_key.clone(), String::new(), "Word Document".into()));
-    entries.push((
-        format!(r"{word_key}\DefaultIcon"),
-        String::new(),
-        app_icon.clone(),
-    ));
-    entries.push((
-        format!(r"{word_key}\shell\open\command"),
-        String::new(),
-        command.clone(),
-    ));
-    entries.push((
-        format!(r"{word_key}\Application"),
-        "ApplicationName".into(),
-        APP_DISPLAY_NAME.into(),
-    ));
-    entries.push((
-        format!(r"{word_key}\Application"),
-        "ApplicationDescription".into(),
-        APP_DESCRIPTION.into(),
-    ));
-    entries.push((
-        format!(r"{word_key}\Application"),
-        "ApplicationIcon".into(),
-        app_icon.clone(),
-    ));
-    entries.push((
-        format!(r"{app_key}\SupportedTypes"),
-        ".docx".into(),
-        String::new(),
-    ));
-    entries.push((
-        format!(r"{CAPABILITIES_KEY}\FileAssociations"),
-        ".docx".into(),
-        WORD_PROGID.into(),
-    ));
-    entries.push((
-        r"Software\Classes\.docx\OpenWithProgids".into(),
-        WORD_PROGID.into(),
-        String::new(),
-    ));
+    for (progid, description, extension, icon_index) in [
+        (WORD_PROGID, "Word Document", ".docx", 9),
+        (DOC_PROGID, "Word 97-2003 Document", ".doc", 10),
+    ] {
+        let word_key = format!(r"Software\Classes\{progid}");
+        entries.push((word_key.clone(), String::new(), description.into()));
+        entries.push((
+            format!(r"{word_key}\DefaultIcon"),
+            String::new(),
+            format!("\"{exe_path}\",{icon_index}"),
+        ));
+        entries.push((
+            format!(r"{word_key}\shell\open\command"),
+            String::new(),
+            command.clone(),
+        ));
+        entries.push((
+            format!(r"{word_key}\Application"),
+            "ApplicationName".into(),
+            APP_DISPLAY_NAME.into(),
+        ));
+        entries.push((
+            format!(r"{word_key}\Application"),
+            "ApplicationDescription".into(),
+            APP_DESCRIPTION.into(),
+        ));
+        entries.push((
+            format!(r"{word_key}\Application"),
+            "ApplicationIcon".into(),
+            app_icon.clone(),
+        ));
+        entries.push((
+            format!(r"{app_key}\SupportedTypes"),
+            extension.into(),
+            String::new(),
+        ));
+        entries.push((
+            format!(r"{CAPABILITIES_KEY}\FileAssociations"),
+            extension.into(),
+            progid.into(),
+        ));
+        entries.push((
+            format!(r"Software\Classes\{extension}\OpenWithProgids"),
+            progid.into(),
+            String::new(),
+        ));
+    }
 
     // Keep the legacy `FolioFlow.Image` ProgID valid with the generic macOS-style
     // image sheet icon (index 8) so existing Windows `UserChoice` associations
@@ -806,17 +814,30 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            lookup(r"Software\Classes\.docx\OpenWithProgids", "FolioFlow.DOCX"),
-            Some("")
-        );
-        assert_eq!(
-            lookup(
-                r"Software\Folio Flow\Capabilities\FileAssociations",
-                ".docx"
-            ),
-            Some("FolioFlow.DOCX")
-        );
+        for (progid, extension, icon_index) in [
+            ("FolioFlow.DOCX", ".docx", 9),
+            ("FolioFlow.DOC", ".doc", 10),
+        ] {
+            let expected_icon = format!("\"{exe}\",{icon_index}");
+            assert_eq!(
+                lookup(&format!(r"Software\Classes\{progid}\DefaultIcon"), ""),
+                Some(expected_icon.as_str())
+            );
+            assert_eq!(
+                lookup(
+                    &format!(r"Software\Classes\{extension}\OpenWithProgids"),
+                    progid
+                ),
+                Some("")
+            );
+            assert_eq!(
+                lookup(
+                    r"Software\Folio Flow\Capabilities\FileAssociations",
+                    extension
+                ),
+                Some(progid)
+            );
+        }
         for ext in crate::formats::IMAGES {
             assert!(
                 covered_exts.contains(ext),

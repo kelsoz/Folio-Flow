@@ -112,7 +112,7 @@ impl App {
         self.tab.last_wanted = None;
         self.close_more_menu();
         self.tab.load_generation = self.tab.load_generation.saturating_add(1);
-        if crate::formats::is_docx(&path) {
+        if crate::formats::is_word(&path) {
             self.toast = Some(Toast {
                 text: self
                     .language

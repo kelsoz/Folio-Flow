@@ -1,9 +1,18 @@
-//! Word (.docx) to PDF. The result is an in-memory PDF, same as an opened image:
-//! closing an unedited document drops it, and edits must be saved as a new PDF.
+//! Word (`.docx` and legacy `.doc`) to PDF. The result is an in-memory PDF, same as an
+//! opened image: closing an unedited document drops it, and edits must be saved as a new PDF.
+//!
+//! `dxpdf` only parses OOXML zip packages. Word 97–2003 `.doc` files are OLE compound
+//! documents, so those bytes are promoted to `.docx` before the same renderer runs.
 
 use std::path::Path;
 
-pub fn pdf_bytes(docx: &[u8]) -> Result<Vec<u8>, String> {
+/// OLE2 / CFB magic used by Word 97–2003 `.doc` files.
+const OLE_MAGIC: &[u8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
+
+pub fn pdf_bytes(word: &[u8]) -> Result<Vec<u8>, String> {
+    let promoted = promote_legacy_doc(word)?;
+    let docx: &[u8] = promoted.as_deref().unwrap_or(word);
+
     #[cfg(target_os = "macos")]
     let rewritten = macos_fonts::remap_docx_fonts(docx);
     #[cfg(target_os = "macos")]
@@ -30,6 +39,32 @@ pub fn read_pdf_bytes(path: &Path) -> Result<Vec<u8>, String> {
         )
     })?;
     pdf_bytes(&bytes)
+}
+
+/// Word 97–2003 files are OLE compound documents. Promote them to OOXML so `dxpdf`
+/// can render them. Modern `.docx` bytes (ZIP) pass through unchanged.
+fn promote_legacy_doc(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    if !bytes.starts_with(OLE_MAGIC) {
+        return Ok(None);
+    }
+    let document = rwml::Document::open(bytes).map_err(|error| {
+        format!(
+            "{}{error}",
+            crate::i18n::pick(
+                "无法读取旧版 Word 文档（.doc）：",
+                "Could not read the legacy Word document (.doc): "
+            )
+        )
+    })?;
+    let docx = document.to_docx();
+    if !docx.starts_with(b"PK") {
+        return Err(crate::i18n::pick(
+            "无法把旧版 Word 文档（.doc）转换成 .docx",
+            "Could not convert the legacy Word document (.doc) to .docx",
+        )
+        .into());
+    }
+    Ok(Some(docx))
 }
 
 /// On macOS, Skia's SkPDF backend downgrades CFF (`.otf`) and variable CJK
@@ -470,6 +505,17 @@ mod tests {
     fn converts_a_minimal_docx_into_a_pdf() {
         let pdf =
             super::pdf_bytes(include_bytes!("../../fixtures/hello.docx")).expect("docx converts");
+        assert!(pdf.starts_with(b"%PDF"), "output is not a PDF");
+    }
+
+    #[test]
+    fn converts_a_legacy_doc_into_a_pdf() {
+        let bytes = include_bytes!("../../fixtures/hello.doc");
+        assert!(
+            bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]),
+            "fixture is not a Word 97–2003 compound document"
+        );
+        let pdf = super::pdf_bytes(bytes).expect("doc converts");
         assert!(pdf.starts_with(b"%PDF"), "output is not a PDF");
     }
 

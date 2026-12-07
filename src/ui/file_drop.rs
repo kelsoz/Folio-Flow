@@ -38,7 +38,7 @@ impl State {
     pub fn label(&self, language: crate::i18n::Language) -> &'static str {
         if self.path.as_deref().is_some_and(is_pdf) {
             language.pick("插入 PDF 全部页面", "Insert all PDF pages")
-        } else if self.path.as_deref().is_some_and(crate::formats::is_docx) {
+        } else if self.path.as_deref().is_some_and(crate::formats::is_word) {
             language.pick("插入 Word 全部页面", "Insert all Word pages")
         } else {
             language.pick("插入图片页", "Insert image page")

@@ -52,7 +52,7 @@ impl App {
                     None
                 };
                 let opened_path = doc.path.clone();
-                if crate::formats::is_docx(&opened_path) {
+                if crate::formats::is_word(&opened_path) {
                     self.toast = None;
                 }
                 present(

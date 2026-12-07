@@ -380,8 +380,10 @@ fn spawn_inbox_unix() {
     let _ = std::thread::Builder::new()
         .name("folio-inbox".into())
         .spawn(move || {
-            for _stream in listener.incoming().flatten() {
-                signal_inbox();
+            for stream in listener.incoming() {
+                if stream.is_ok() {
+                    signal_inbox();
+                }
             }
         });
 }

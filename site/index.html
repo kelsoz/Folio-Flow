@@ -1294,8 +1294,8 @@
 
             <div class="bench-bars" id="benchBars"></div>
 
-            <p class="bench-footnote" id="benchFootnote" data-i18n="bench_note">
-              Tested on Windows 11 (Core i9-12900K, RTX 3090, 32 GB RAM) opening the same 143.5 MB PDF in isolated fresh profiles, settled for 6 s. Memory sums total process-tree Working Set (Chrome: 14 procs, Edge: 17 procs, Folio Flow &amp; PDF-XChange: 1 proc).
+            <p class="bench-footnote" id="benchFootnote" data-i18n="bench_note_launch">
+              Same screen recording on Windows 11 (Core i9-12900K, RTX 3090, 32 GB RAM). Each app was fully quit, then opened on the same 153.7 MB PDF. Time runs from the click until that page is visible.
             </p>
           </div>
 
@@ -1306,9 +1306,9 @@
               <div class="stat-desc" data-i18n="s1_desc">p99 6.91 ms with 0 missing-tile frames across 1,500 scroll frames on a 150 MB / 222-page PDF (165 Hz ready).</div>
             </div>
             <div class="stat-card">
-              <div class="stat-num">50<span> ms</span></div>
-              <div class="stat-label" data-i18n="s2_label">Instant Window Launch</div>
-              <div class="stat-desc" data-i18n="s2_desc">~30× faster to window ready than PDF-XChange Editor (1,495 ms) and 2×–2.6× faster than Edge &amp; Chrome.</div>
+              <div class="stat-num">413<span> ms</span></div>
+              <div class="stat-label" data-i18n="s2_label">Click to First Page</div>
+              <div class="stat-desc" data-i18n="s2_desc">413 ms from the click until the page is visible. Chrome takes 1,460 ms and Edge 1,777 ms — about 3.5× and 4.3× slower on this 153.7 MB PDF.</div>
             </div>
             <div class="stat-card">
               <div class="stat-num">20.9<span> MB</span></div>
@@ -1496,10 +1496,11 @@ scoop install kelsoz/folio-flow</code></pre>
         btab_disk: "Install Size",
         bench_lower: "Lower is better",
         bench_note: "Tested on Windows 11 (Core i9-12900K, RTX 3090, 32 GB RAM) opening the same 143.5 MB PDF in isolated fresh profiles, settled for 6 s. Memory sums total process-tree Working Set (Chrome: 14 procs, Edge: 17 procs, Folio Flow & PDF-XChange: 1 proc).",
+        bench_note_launch: "Same screen recording on Windows 11 (Core i9-12900K, RTX 3090, 32 GB RAM). Each app was fully quit, then opened on the same 153.7 MB PDF. Time runs from the click until that page is visible.",
         s1_label: "Median Continuous Scroll Frame",
         s1_desc: "p99 6.91 ms with 0 missing-tile frames across 1,500 scroll frames on a 150 MB / 222-page PDF (165 Hz ready).",
-        s2_label: "Instant Window Launch",
-        s2_desc: "~30× faster to window ready than PDF-XChange Editor (1,495 ms) and 2×–2.6× faster than Edge & Chrome.",
+        s2_label: "Click to First Page",
+        s2_desc: "413 ms from the click until the page is visible. Chrome takes 1,460 ms and Edge 1,777 ms — about 3.5× and 4.3× slower on this 153.7 MB PDF.",
         s3_label: "Complete Disk Footprint",
         s3_desc: "Includes native Rust UI + PDFium DLL—8.2× smaller than PDF-XChange and 25×–56× smaller than Chrome & Edge.",
         inst_kicker: "Get Started",
@@ -1572,10 +1573,11 @@ scoop install kelsoz/folio-flow</code></pre>
         btab_disk: "磁盘体积",
         bench_lower: "数值越低越好",
         bench_note: "测试环境：Windows 11（i9-12900K / RTX 3090 / 32 GB RAM），独立干净配置打开同一份 143.5 MB PDF 并静置 6 秒。内存统计完整进程树 Working Set（Chrome 14 进程、Edge 17 进程、Folio Flow 与 PDF-XChange 均为 1 进程）。",
+        bench_note_launch: "同一段录屏，Windows 11（i9-12900K / RTX 3090 / 32 GB）。三个应用都先完全退出，再打开同一份 153.7 MB PDF。计时从点击到该页画面出现。",
         s1_label: "连续滚动帧间隔中位数",
         s1_desc: "150 MB / 222 页文档连续滚动 1,500 帧，p99 仅 6.91 ms，缺块帧数为 0，轻松跑满 165Hz 高刷屏。",
-        s2_label: "窗口就绪启动耗时",
-        s2_desc: "比 PDF-XChange Editor（1,495 ms）快约 30 倍，比 Edge（102 ms）与 Chrome（133 ms）快 2–2.6 倍。",
+        s2_label: "点击到页面出现",
+        s2_desc: "从点击到页面出现 413 ms。Chrome 1,460 ms，Edge 1,777 ms，在这份 153.7 MB 手册上分别慢约 3.5 倍和 4.3 倍。",
         s3_label: "完整便携版体积",
         s3_desc: "已包含 Rust 原生界面与 PDFium 引擎：仅为 PDF-XChange 的 1/8、Chrome 的 1/25、Edge 的 1/56。",
         inst_kicker: "快速上手",
@@ -1620,12 +1622,12 @@ scoop install kelsoz/folio-flow</code></pre>
       },
       launch: {
         unit: "ms",
-        max: 1550,
+        max: 1900,
+        noteKey: "bench_note_launch",
         rows: [
-          { app: "Folio Flow", val: 50, highlight: true, badge: { en: "30× faster than PDF-XChange", zh: "比 PDF-XChange 快 30 倍" } },
-          { app: "Microsoft Edge", val: 102, highlight: false, badge: { en: "2.0× slower", zh: "慢 2.0 倍" } },
-          { app: "Google Chrome", val: 133, highlight: false, badge: { en: "2.6× slower", zh: "慢 2.6 倍" } },
-          { app: "PDF-XChange Editor", val: 1495, highlight: false, badge: { en: "30× slower", zh: "慢 30 倍" } }
+          { app: "Folio Flow", val: 413, highlight: true, badge: { en: "3.5× faster than Chrome", zh: "比 Chrome 快 3.5 倍" } },
+          { app: "Google Chrome", val: 1460, highlight: false, badge: { en: "3.5× slower", zh: "慢 3.5 倍" } },
+          { app: "Microsoft Edge", val: 1777, highlight: false, badge: { en: "4.3× slower", zh: "慢 4.3 倍" } }
         ]
       },
       disk: {
@@ -1655,6 +1657,9 @@ scoop install kelsoz/folio-flow</code></pre>
       currentMetric = BENCH_DATA[metric] ? metric : "launch";
       const spec = BENCH_DATA[currentMetric];
       const container = document.getElementById("benchBars");
+      const noteEl = document.getElementById("benchFootnote");
+      const noteKey = spec.noteKey || "bench_note";
+      if (noteEl && I18N[currentLang][noteKey]) noteEl.innerHTML = I18N[currentLang][noteKey];
       container.innerHTML = spec.rows.map((r) => {
         const pct = Math.max(3.5, Math.min(100, (r.val / spec.max) * 100));
         const valText = Number.isInteger(r.val) ? r.val.toLocaleString("en-US") : r.val.toFixed(1);

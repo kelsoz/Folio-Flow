@@ -168,10 +168,12 @@ pub(crate) fn content_wheel_step(viewport_extent: f32) -> f32 {
 }
 
 /// A pause longer than this ends a flick and the next notch is fine again.
-const WHEEL_ACCEL_RESET: Duration = Duration::from_millis(180);
+/// Slow finger rolls often land 250–400 ms apart, so the window has to cover
+/// that or a deliberate scroll never counts as continuous.
+const WHEEL_ACCEL_RESET: Duration = Duration::from_millis(500);
 /// Added to the gain on a fast repeat. Short gaps add more than gaps near the reset.
 const WHEEL_ACCEL_RAMP: f32 = 0.55;
-const WHEEL_ACCEL_MAX: f32 = 4.0;
+const WHEEL_ACCEL_MAX: f32 = 6.0;
 
 /// Remembers a run of mouse-wheel notches so a flick grows the step and a pause
 /// returns it to the system step. Trackpad pixel deltas do not use this.
@@ -339,7 +341,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     } else if app.tab.opening.is_some() {
         below_chrome = below_chrome.push(space().width(Fill).height(Fill));
     } else {
-        below_chrome = below_chrome.push(welcome(app));
+        below_chrome = below_chrome.push(welcome(app, size));
     }
 
     if let Some(transition) = &app.view_transition {
@@ -374,7 +376,12 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     }
 
     let sidebar_progress = app.motion.sidebar.value.clamp(0.0, 1.0);
-    if !app.immersive && (app.sidebar.open || sidebar_progress > 0.001) {
+    // An empty window has nothing for the sidebar to list, so keep it collapsed
+    // until a document is actually open.
+    if !app.immersive
+        && app.tab.viewer.document().is_some()
+        && (app.sidebar.open || sidebar_progress > 0.001)
+    {
         let width = theme::effective_sidebar_width(size.width, app.sidebar.width);
         let edge = theme::sidebar_edge_for(app.chrome_style, size.width);
         let top = top_layout.sidebar_top;
@@ -1349,9 +1356,10 @@ fn find_bar(app: &App) -> Element<'_, Message> {
     mouse_area(bar).interaction(mouse::Interaction::Idle).into()
 }
 
-fn welcome(app: &App) -> Element<'_, Message> {
+fn welcome(app: &App, window: Size) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
+    let top = app.top_chrome_layout_at(window.width).content_top;
 
     let open = tactile::press_bounce(
         button(
@@ -1364,27 +1372,205 @@ fn welcome(app: &App) -> Element<'_, Message> {
         .style(move |_, status| theme::primary_button(palette, status)),
     );
 
+    let mut body = column![
+        Icon::Document.view(40.0, palette.faint),
+        space().height(6),
+        text(lang.pick("尚未打开文档", "No document open"))
+            .size(theme::TEXT_TITLE)
+            .font(strong())
+            .color(palette.text),
+        text(lang.pick(
+            "将 PDF 或图片拖到此处，或按 Ctrl+O 打开",
+            "Drop a PDF or image here, or press Ctrl+O to open",
+        ))
+        .size(theme::TEXT_UI)
+        .color(palette.muted),
+        space().height(10),
+        open,
+    ]
+    .spacing(6)
+    .align_x(Center);
+    if !app.recent_files.is_empty() {
+        body = body
+            .push(space().height(16))
+            .push(welcome_recent(app, window, top));
+    }
+
+    container(body)
+        .width(Fill)
+        .height(Fill)
+        .align_x(Center)
+        .align_y(Center)
+        .padding(Padding {
+            top,
+            bottom: 16.0,
+            left: 28.0,
+            right: 28.0,
+        })
+        .into()
+}
+
+const RECENT_GRID_GAP: f32 = 12.0;
+const RECENT_CARD_MAX: Size = Size::new(168.0, 138.0);
+const RECENT_CARD_MIN: Size = Size::new(96.0, 88.0);
+
+struct RecentGrid {
+    columns: usize,
+    rows: usize,
+    card: Size,
+}
+
+/// Ten recent files prefer a 5×2 tile. A short or narrow window trades columns
+/// for rows so every file stays on screen without a scrollbar.
+fn recent_grid(count: usize, bounds: Size) -> RecentGrid {
+    let count = count.max(1);
+    let mut best: Option<(i32, i32, i32, i32, usize)> = None;
+    for columns in 1..=count {
+        let rows = count.div_ceil(columns);
+        let gaps_x = RECENT_GRID_GAP * (columns - 1) as f32;
+        let gaps_y = RECENT_GRID_GAP * (rows - 1) as f32;
+        let card_w = ((bounds.width - gaps_x) / columns as f32)
+            .max(36.0)
+            .min(RECENT_CARD_MAX.width);
+        let card_h = ((bounds.height - gaps_y) / rows as f32)
+            .max(32.0)
+            .min(RECENT_CARD_MAX.height);
+        let readable =
+            i32::from(card_w >= RECENT_CARD_MIN.width && card_h >= RECENT_CARD_MIN.height);
+        let size_bucket = card_w.min(card_h) as i32;
+        let wide_enough = i32::from(card_w >= 88.0);
+        let shape = -((columns as i32 - 5).abs() * 4 + (rows as i32 - 2).abs());
+        let rank = (readable, size_bucket, wide_enough, shape);
+        let replace =
+            best.is_none_or(|current| (current.0, current.1, current.2, current.3) < rank);
+        if replace {
+            best = Some((readable, size_bucket, wide_enough, shape, columns));
+        }
+    }
+    let columns = best.map(|best| best.4).unwrap_or(1);
+    let rows = count.div_ceil(columns);
+    let gaps_x = RECENT_GRID_GAP * (columns - 1) as f32;
+    let gaps_y = RECENT_GRID_GAP * (rows - 1) as f32;
+    let card_w = ((bounds.width - gaps_x) / columns as f32)
+        .max(36.0)
+        .min(RECENT_CARD_MAX.width);
+    let card_h = ((bounds.height - gaps_y) / rows as f32)
+        .max(32.0)
+        .min(RECENT_CARD_MAX.height);
+    RecentGrid {
+        columns,
+        rows,
+        card: Size::new(card_w, card_h),
+    }
+}
+
+fn welcome_recent_bounds(window: Size, content_top: f32) -> Size {
+    // Icon, title, hint, open button, the "Recent" label, and the gaps between them.
+    let reserved = 40.0 + 6.0 + 17.0 + 16.0 + 10.0 + 34.0 + 16.0 + 18.0 + 36.0;
+    Size::new(
+        (window.width - 56.0).max(120.0),
+        (window.height - content_top - 16.0 - reserved).max(72.0),
+    )
+}
+
+/// How many lines a centered filename needs, capped so a long name stays inside the card.
+fn recent_label_lines(label: &str, width: f32, size: f32) -> f32 {
+    if width <= 1.0 {
+        return 1.0;
+    }
+    let mut used = 0.0;
+    let mut lines = 1.0_f32;
+    for ch in label.chars() {
+        let advance = if ch.is_ascii() { size * 0.58 } else { size };
+        if used > 0.0 && used + advance > width {
+            lines += 1.0;
+            used = advance;
+        } else {
+            used += advance;
+        }
+    }
+    lines.min(2.0)
+}
+
+fn welcome_recent(app: &App, window: Size, content_top: f32) -> Element<'_, Message> {
+    let palette = app.palette;
+    let lang = app.language;
+    let enabled = !app.document_busy();
+    let labels = crate::preferences::recent_display_labels(&app.recent_files);
+    let entries: Vec<_> = app.recent_files.iter().zip(labels).collect();
+    let grid = recent_grid(entries.len(), welcome_recent_bounds(window, content_top));
+    let icon_size = (grid.card.height * 0.32).clamp(28.0, 44.0);
+    let name_size = theme::TEXT_UI;
+
+    let mut rows = column![].spacing(RECENT_GRID_GAP);
+    for row_index in 0..grid.rows {
+        let start = row_index * grid.columns;
+        let end = (start + grid.columns).min(entries.len());
+        if start >= end {
+            break;
+        }
+        let mut line = row![].spacing(RECENT_GRID_GAP);
+        for (path, label) in &entries[start..end] {
+            let path = (*path).clone();
+            let label = label.clone();
+            let color = if enabled { palette.text } else { palette.faint };
+            let pad_x = 12.0;
+            let pad_y = 12.0;
+            let text_width = (grid.card.width - pad_x * 2.0).max(24.0);
+            let lines = recent_label_lines(&label, text_width, name_size);
+            let body = container(
+                column![
+                    icon::file_type_icon(&path, icon_size),
+                    container(
+                        text(label)
+                            .size(name_size)
+                            .color(color)
+                            .align_x(Center)
+                            .width(Fill)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                    )
+                    .width(Fill)
+                    .height(Length::Fixed(lines * name_size * 1.35))
+                    .align_x(Center)
+                    .clip(true),
+                ]
+                .spacing(8)
+                .align_x(Center)
+                .width(Fill),
+            )
+            .width(Fill)
+            .height(Fill)
+            .align_x(Center)
+            .align_y(Center);
+            let full_path = path.to_string_lossy().into_owned();
+            let card = button(body)
+                .width(Length::Fixed(grid.card.width))
+                .height(Length::Fixed(grid.card.height))
+                .padding([pad_y, pad_x])
+                .on_press_maybe(enabled.then(move || Message::OpenRecent(path)))
+                .style(move |_, status| theme::recent_card(palette, status));
+            line = line.push(
+                tooltip(card, hint(palette, full_path), tooltip::Position::Bottom)
+                    .gap(6)
+                    .delay(Duration::from_millis(400)),
+            );
+        }
+        rows = rows.push(line);
+    }
+
+    let grid_width = grid.columns as f32 * grid.card.width
+        + (grid.columns.saturating_sub(1) as f32) * RECENT_GRID_GAP;
     container(
         column![
-            Icon::Document.view(40.0, palette.faint),
-            space().height(6),
-            text(lang.pick("尚未打开文档", "No document open"))
-                .size(theme::TEXT_TITLE)
-                .font(strong())
-                .color(palette.text),
-            text(lang.pick(
-                "将 PDF 或图片拖到此处，或按 Ctrl+O 打开",
-                "Drop a PDF or image here, or press Ctrl+O to open",
-            ))
-            .size(theme::TEXT_UI)
-            .color(palette.muted),
-            space().height(10),
-            open,
+            text(lang.pick("最近打开", "Recent"))
+                .size(theme::TEXT_CHROME)
+                .color(palette.muted),
+            rows,
         ]
-        .spacing(6)
+        .spacing(8)
+        .width(grid_width)
         .align_x(Center),
     )
-    .center(Fill)
     .into()
 }
 
@@ -1850,6 +2036,23 @@ mod tests {
         assert_eq!(accel.scale(-1.0, paused), 1.0);
         let _ = accel.scale(-1.0, paused + Duration::from_millis(20));
         assert_eq!(accel.scale(1.0, paused + Duration::from_millis(40)), 1.0);
+    }
+
+    #[test]
+    fn recent_grid_prefers_five_by_two_and_reflows_when_narrow() {
+        let wide = recent_grid(10, Size::new(900.0, 280.0));
+        assert_eq!((wide.columns, wide.rows), (5, 2));
+
+        let narrow = recent_grid(10, Size::new(280.0, 420.0));
+        assert!(
+            narrow.columns < 5 && narrow.columns * narrow.rows >= 10,
+            "narrow window should trade columns for rows, got {}x{}",
+            narrow.columns,
+            narrow.rows
+        );
+
+        let short = recent_grid(10, Size::new(720.0, 160.0));
+        assert_eq!(short.rows, 2, "a wide short window stays on two rows");
     }
 
     #[test]

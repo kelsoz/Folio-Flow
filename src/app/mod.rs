@@ -369,6 +369,12 @@ impl App {
             app.sidebar.open = false;
             app.motion.sidebar = crate::motion::Spring::new(0.0);
         }
+        // Nothing is open yet, so the sidebar would only show an empty list.
+        // `reader_sidebar_open` still remembers whether the next document should bring it back.
+        if app.options.file.is_none() {
+            app.sidebar.open = false;
+            app.motion.sidebar = crate::motion::Spring::new(0.0);
+        }
 
         if let Some(path) = app.options.file.clone() {
             app.open(path);

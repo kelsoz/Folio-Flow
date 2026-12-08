@@ -3715,6 +3715,60 @@ fn empty_window_opens_document_via_welcome_button_dialog_recent_and_drop() {
 }
 
 #[test]
+fn empty_window_collapses_the_sidebar_until_a_document_opens() {
+    let (mut app, _) = App::boot(Options::default());
+    assert!(!app.sidebar.open);
+    let _ = app.update(Message::ToggleSidebar);
+    assert!(!app.sidebar.open, "an empty window has no sidebar to open");
+    app.open(PathBuf::from("first.pdf"));
+    assert!(
+        app.sidebar.open,
+        "the first document brings the sidebar back"
+    );
+
+    let (mut app, _) = App::boot(Options::default());
+    app.tab.viewer.set_document(Arc::new(engine::DocInfo {
+        id: 1,
+        path: PathBuf::from("notes.pdf"),
+        title: String::new(),
+        pages: vec![engine::PageSize {
+            width: 612.0,
+            height: 792.0,
+        }],
+        outline: Vec::new(),
+    }));
+    app.sidebar.open = false;
+    let _ = app.update(Message::CloseDocument);
+    assert!(!app.sidebar.open);
+    app.open(PathBuf::from("again.pdf"));
+    assert!(
+        !app.sidebar.open,
+        "closing with the sidebar shut should keep the next document shut"
+    );
+}
+
+#[test]
+fn welcome_lists_recent_documents_and_reopens_the_one_you_pick() {
+    let (mut app, _) = App::boot(Options::default());
+    let recent = PathBuf::from("C:/notes/brand.pdf");
+    app.recent_files = vec![recent.clone()];
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: ui::font(),
+            ..iced::Settings::default()
+        },
+        WINDOW,
+        app.view(),
+    );
+    ui.click("brand.pdf").unwrap();
+    let msgs: Vec<_> = ui.into_messages().collect();
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, Message::OpenRecent(path) if path == &recent))
+    );
+}
+
+#[test]
 fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edits() {
     let (mut app, _) = App::boot(Options {
         file: Some(fixture_path()),

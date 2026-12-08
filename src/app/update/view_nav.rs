@@ -274,6 +274,9 @@ impl App {
     }
 
     pub(super) fn handle_toggle_sidebar(&mut self) {
+        if self.document().is_none() {
+            return;
+        }
         self.cancel_sidebar_resize();
         self.sidebar.open = !self.sidebar.open;
         self.motion.set_sidebar(self.sidebar.open);

@@ -63,7 +63,11 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
         palette,
         Icon::Sidebar,
         lang.pick("侧栏  ⌘B", "Sidebar  ⌘B"),
-        Some(Message::ToggleSidebar),
+        app.tab
+            .viewer
+            .document()
+            .is_some()
+            .then_some(Message::ToggleSidebar),
         false,
     );
 

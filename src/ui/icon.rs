@@ -289,6 +289,123 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for AppIconView {
     }
 }
 
+/// One of the document icons already embedded for the shell (`assets/icon/*.ico`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum FileGlyph {
+    Pdf,
+    Docx,
+    Doc,
+    Jpeg,
+    Png,
+    Tiff,
+    Webp,
+    Gif,
+    Bmp,
+    Image,
+}
+
+impl FileGlyph {
+    fn for_path(path: &std::path::Path) -> Self {
+        let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+        if ext.eq_ignore_ascii_case("pdf") {
+            Self::Pdf
+        } else if ext.eq_ignore_ascii_case("docx") {
+            Self::Docx
+        } else if ext.eq_ignore_ascii_case("doc") {
+            Self::Doc
+        } else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+            Self::Jpeg
+        } else if ext.eq_ignore_ascii_case("png") {
+            Self::Png
+        } else if ext.eq_ignore_ascii_case("tif") || ext.eq_ignore_ascii_case("tiff") {
+            Self::Tiff
+        } else if ext.eq_ignore_ascii_case("webp") {
+            Self::Webp
+        } else if ext.eq_ignore_ascii_case("gif") {
+            Self::Gif
+        } else if ext.eq_ignore_ascii_case("bmp") {
+            Self::Bmp
+        } else {
+            Self::Image
+        }
+    }
+
+    fn source(self) -> &'static [u8] {
+        match self {
+            Self::Pdf => include_bytes!("../../assets/icon/pdf-doc.ico"),
+            Self::Docx => include_bytes!("../../assets/icon/docx-doc.ico"),
+            Self::Doc => include_bytes!("../../assets/icon/doc-doc.ico"),
+            Self::Jpeg => include_bytes!("../../assets/icon/img-jpeg.ico"),
+            Self::Png => include_bytes!("../../assets/icon/img-png.ico"),
+            Self::Tiff => include_bytes!("../../assets/icon/img-tiff.ico"),
+            Self::Webp => include_bytes!("../../assets/icon/img-webp.ico"),
+            Self::Gif => include_bytes!("../../assets/icon/img-gif.ico"),
+            Self::Bmp => include_bytes!("../../assets/icon/img-bmp.ico"),
+            Self::Image => include_bytes!("../../assets/icon/img-generic.ico"),
+        }
+    }
+}
+
+static FILE_GLYPHS: LazyLock<Mutex<HashMap<FileGlyph, image::Handle>>> =
+    LazyLock::new(Mutex::default);
+
+fn file_glyph_handle(glyph: FileGlyph) -> Option<image::Handle> {
+    let mut cache = FILE_GLYPHS.lock().ok()?;
+    if let Some(handle) = cache.get(&glyph) {
+        return Some(handle.clone());
+    }
+    let png = png_in_ico(glyph.source())?;
+    let decoded = ::image::load_from_memory(png).ok()?;
+    let rgba = decoded.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    let handle = image::Handle::from_rgba(width, height, rgba.into_raw());
+    cache.insert(glyph, handle.clone());
+    Some(handle)
+}
+
+/// The PNG image stored inside an `.ico`, preferring the largest one.
+fn png_in_ico(ico: &[u8]) -> Option<&[u8]> {
+    if ico.len() < 6 {
+        return None;
+    }
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    let mut best: Option<(u32, usize, usize)> = None;
+    for index in 0..count {
+        let entry = 6 + index * 16;
+        let entry_end = entry.checked_add(16)?;
+        if entry_end > ico.len() {
+            break;
+        }
+        let width = match ico[entry] {
+            0 => 256,
+            width => u32::from(width),
+        };
+        let bytes = u32::from_le_bytes(ico[entry + 8..entry + 12].try_into().ok()?) as usize;
+        let start = u32::from_le_bytes(ico[entry + 12..entry + 16].try_into().ok()?) as usize;
+        let end = start.checked_add(bytes)?;
+        if end > ico.len() || !ico[start..].starts_with(b"\x89PNG") {
+            continue;
+        }
+        if best.is_none_or(|(chosen, _, _)| width > chosen) {
+            best = Some((width, start, end));
+        }
+    }
+    best.map(|(_, start, end)| &ico[start..end])
+}
+
+/// The shell document icon for this path, drawn at `size` logical pixels.
+pub fn file_type_icon<'a, Message: 'a>(path: &std::path::Path, size: f32) -> Element<'a, Message> {
+    let side = size.max(1.0);
+    match file_glyph_handle(FileGlyph::for_path(path)) {
+        Some(handle) => iced::widget::image(handle)
+            .width(side)
+            .height(side)
+            .content_fit(iced::ContentFit::Contain)
+            .into(),
+        None => Icon::Document.view(side, Color::from_rgb8(140, 140, 140)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +502,22 @@ mod tests {
             raster_app_icon(128).map(|again| again.id()),
             Some(handle.id())
         );
+    }
+
+    #[test]
+    fn file_type_icons_reuse_the_shell_documents() {
+        use std::path::Path;
+
+        assert!(
+            png_in_ico(FileGlyph::Pdf.source())
+                .unwrap()
+                .starts_with(b"\x89PNG")
+        );
+        assert_eq!(FileGlyph::for_path(Path::new("手册.PDF")), FileGlyph::Pdf);
+        assert_eq!(FileGlyph::for_path(Path::new("a.docx")), FileGlyph::Docx);
+        assert_eq!(FileGlyph::for_path(Path::new("a.doc")), FileGlyph::Doc);
+        assert_eq!(FileGlyph::for_path(Path::new("a.jpeg")), FileGlyph::Jpeg);
+        assert_eq!(FileGlyph::for_path(Path::new("a.tiff")), FileGlyph::Tiff);
+        assert!(file_glyph_handle(FileGlyph::Png).is_some());
     }
 }

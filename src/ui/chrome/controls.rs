@@ -166,8 +166,8 @@ pub(super) fn read_tools_at(
                 ToolbarControl::Sidebar,
                 Icon::Sidebar,
                 lang.pick("侧栏  Ctrl+B", "Sidebar  Ctrl+B"),
-                Some(Message::ToggleSidebar),
-                app.sidebar.open,
+                when_open(Message::ToggleSidebar),
+                app.sidebar.open && doc.is_some(),
             ))
             .push(divider(palette));
     }

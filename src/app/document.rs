@@ -97,6 +97,14 @@ impl App {
     }
 
     pub(super) fn open(&mut self, path: PathBuf) {
+        let from_welcome = self.document().is_none() && self.tab.opening.is_none();
+        if from_welcome
+            && self.tab.view_mode == ViewMode::Reader
+            && !crate::formats::is_image(&path)
+        {
+            self.sidebar.open = self.tab.reader_sidebar_open;
+            self.motion.set_sidebar(self.sidebar.open);
+        }
         self.save_reading();
         self.tab.reading_suppressed = false;
         self.view_transition = None;
@@ -549,6 +557,11 @@ impl App {
         }
         self.sync_reader_viewport();
         self.sync_instance_documents();
+        if self.tab.view_mode == ViewMode::Reader {
+            self.tab.reader_sidebar_open = self.sidebar.open;
+        }
+        self.sidebar.open = false;
+        self.motion.set_sidebar(false);
         sidebar::reset_scroll()
     }
 

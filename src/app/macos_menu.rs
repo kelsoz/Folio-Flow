@@ -233,7 +233,9 @@ pub(crate) fn item_enabled(cmd: MenuCommand, state: &MenuState) -> bool {
         MenuCommand::RotateLeft | MenuCommand::RotateRight => doc_ready && state.can_extract,
         MenuCommand::Extract => doc_ready && state.can_extract,
         MenuCommand::DeletePages => doc_ready && state.can_delete,
-        MenuCommand::ToggleSidebar => interactive && state.view_mode == ViewMode::Reader,
+        MenuCommand::ToggleSidebar => {
+            interactive && state.has_document && state.view_mode == ViewMode::Reader
+        }
         MenuCommand::SinglePage | MenuCommand::DoublePage | MenuCommand::Organizer => {
             interactive && state.has_document
         }

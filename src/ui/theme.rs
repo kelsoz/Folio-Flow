@@ -987,6 +987,43 @@ pub fn ghost_button(palette: Palette, status: button::Status, active: bool) -> b
     }
 }
 
+/// A recent-file tile: quiet at rest, lifted and edged when the pointer is over it.
+pub fn recent_card(palette: Palette, status: button::Status) -> button::Style {
+    let (background, border_color, shadow) = match status {
+        button::Status::Pressed => (palette.pressed, palette.accent, palette.shadow),
+        button::Status::Hovered => (palette.hover, palette.accent, palette.shadow),
+        button::Status::Disabled => (palette.surface, palette.border, Color::TRANSPARENT),
+        _ => (
+            palette.raised,
+            palette.border,
+            Color {
+                a: palette.shadow.a * 0.28,
+                ..palette.shadow
+            },
+        ),
+    };
+    let lifted = matches!(status, button::Status::Hovered | button::Status::Pressed);
+
+    button::Style {
+        background: Some(background.into()),
+        text_color: match status {
+            button::Status::Disabled => palette.faint,
+            _ => palette.text,
+        },
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: border::radius(palette.radii().popover),
+        },
+        shadow: Shadow {
+            color: shadow,
+            offset: Vector::new(0.0, if lifted { 3.0 } else { 1.0 }),
+            blur_radius: if lifted { 14.0 } else { 3.0 },
+        },
+        ..button::Style::default()
+    }
+}
+
 pub fn ghost_button_motion(
     palette: Palette,
     status: button::Status,

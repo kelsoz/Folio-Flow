@@ -184,6 +184,58 @@ fn view_map_matches_known_crop_rotation_and_mixed_page_geometry() {
 }
 
 #[test]
+fn highlight_comment_is_read_and_an_empty_highlight_is_not() {
+    use pdfium_render::prelude::*;
+
+    let _exclusive = exclusive();
+    let pdfium = pdfium().as_ref().unwrap();
+    let mut document = pdfium.create_new_pdf().unwrap();
+    document
+        .pages_mut()
+        .create_page_at_end(PdfPagePaperSize::a4())
+        .unwrap();
+    {
+        let mut page = document.pages_mut().get(0).unwrap();
+        let mut noted = page
+            .annotations_mut()
+            .create_highlight_annotation()
+            .unwrap();
+        noted.set_contents("核对这一段\r\n第二行").unwrap();
+        noted
+            .set_bounds(PdfRect::new(
+                PdfPoints::new(700.0),
+                PdfPoints::new(72.0),
+                PdfPoints::new(730.0),
+                PdfPoints::new(240.0),
+            ))
+            .unwrap();
+        let mut empty = page
+            .annotations_mut()
+            .create_highlight_annotation()
+            .unwrap();
+        empty
+            .set_bounds(PdfRect::new(
+                PdfPoints::new(640.0),
+                PdfPoints::new(72.0),
+                PdfPoints::new(670.0),
+                PdfPoints::new(240.0),
+            ))
+            .unwrap();
+    }
+
+    let page = document.pages().get(0).unwrap();
+    let comments = super::extract::comments(&page);
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].text.as_ref(), "核对这一段\n第二行");
+    assert!(!comments[0].rect.is_empty());
+    assert!(
+        comments[0]
+            .rect
+            .contains(100.0, comments[0].rect.center_y())
+    );
+}
+
+#[test]
 fn recycling_an_edited_document_keeps_its_content_and_returns_to_idle() {
     let _exclusive = exclusive();
     let pdfium = pdfium().as_ref().unwrap();

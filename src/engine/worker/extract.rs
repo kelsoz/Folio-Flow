@@ -360,6 +360,73 @@ pub(super) fn extract(page: &PdfPage, styled: bool) -> Option<PageText> {
     Some(PageText::new(glyphs))
 }
 
+/// How many markup comments one page keeps. A page with more was not made to be read.
+const COMMENT_LIMIT: usize = 512;
+/// Comment text longer than this is cut off in the hover popup.
+const COMMENT_TEXT_LIMIT: usize = 2_000;
+/// Stamp annotations Folio Flow writes for its own ink. Their contents are not comments.
+const FOLIO_STAMP_CREATOR: &str = "Folio Flow";
+
+/// Reads comments attached to markup annotations (a highlight's note, a sticky
+/// note, and the same for underline, strikeout, and ink). Popup widgets and
+/// Folio Flow's own stamp layer are skipped: the note lives on the markup.
+pub(super) fn comments(page: &PdfPage) -> Vec<text::Comment> {
+    let annotations = page.annotations();
+    let mut map = None;
+    let mut comments = Vec::new();
+
+    for index in 0..annotations.len() {
+        if comments.len() >= COMMENT_LIMIT {
+            break;
+        }
+        let Ok(annotation) = annotations.get(index) else {
+            continue;
+        };
+        if !annotation.is_markup_annotation()
+            || matches!(
+                annotation.annotation_type(),
+                PdfPageAnnotationType::Popup
+                    | PdfPageAnnotationType::Link
+                    | PdfPageAnnotationType::FreeText
+            )
+            || annotation.creator().as_deref() == Some(FOLIO_STAMP_CREATOR)
+        {
+            continue;
+        }
+        let Some(contents) = annotation.contents() else {
+            continue;
+        };
+        let contents = contents.trim().replace("\r\n", "\n").replace('\r', "\n");
+        if contents.is_empty() {
+            continue;
+        }
+        let contents = truncate_comment(&contents);
+        let Ok(bounds) = annotation.bounds() else {
+            continue;
+        };
+        let rect = map.get_or_insert_with(|| ViewMap::new(page)).rect(&bounds);
+        if rect.is_empty() {
+            continue;
+        }
+        comments.push(text::Comment {
+            rect,
+            text: contents.into_boxed_str(),
+        });
+    }
+
+    comments.shrink_to_fit();
+    comments
+}
+
+fn truncate_comment(text: &str) -> String {
+    if text.chars().count() <= COMMENT_TEXT_LIMIT {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(COMMENT_TEXT_LIMIT).collect();
+    cut.push('…');
+    cut
+}
+
 /// Reads the links a page marks, in the order PDFium paints its annotations.
 /// `pages` is the document's, for placing where each link leads.
 pub(super) fn links(page: &PdfPage, pages: &[PageSize]) -> Vec<Link> {

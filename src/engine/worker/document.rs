@@ -15,7 +15,7 @@ use crate::engine::{
     raster,
 };
 
-use super::extract::{ViewMap, extract, links};
+use super::extract::{ViewMap, comments, extract, links};
 use super::{Session, TEMP_SEQUENCE, describe, describe_open_error, next_document_id};
 
 impl<'p> Session<'_, 'p> {
@@ -32,6 +32,7 @@ impl<'p> Session<'_, 'p> {
                 .map_or(0.0, |size| size.width);
 
             text.set_links(links(page, &info.pages), width);
+            text.set_comments(comments(page));
             Some(text)
         });
 
@@ -480,6 +481,8 @@ impl<'p> Session<'_, 'p> {
             }
             .map_err(|e| e.to_string())?;
             let first_source = combined.pages().len() as u32;
+            let mut rotations = request.edit.rotations.clone();
+            let mut crops = request.edit.crops.clone();
             match &request.source {
                 ImportSource::File(path) => {
                     let extension = path
@@ -601,6 +604,50 @@ impl<'p> Session<'_, 'p> {
                         cloned.set_rotation(rotate(original, turns));
                     }
                 }
+                ImportSource::SplitPage {
+                    source,
+                    first,
+                    second,
+                } => {
+                    if first_source == u16::MAX as u32 {
+                        return Err(crate::i18n::pick(
+                            "PDF 页数超出支持范围",
+                            "PDF exceeds the maximum supported page count",
+                        )
+                        .into());
+                    }
+                    if *source >= first_source || !first.is_valid() || !second.is_valid() {
+                        return Err(crate::i18n::pick(
+                            "要分开的页面已失效",
+                            "Page to split is no longer valid",
+                        )
+                        .into());
+                    }
+                    let mut scratch = self.pdfium.create_new_pdf().map_err(|e| e.to_string())?;
+                    scratch
+                        .pages_mut()
+                        .copy_pages_from_document(&combined, &(source + 1).to_string(), 0)
+                        .map_err(|e| e.to_string())?;
+                    combined
+                        .pages_mut()
+                        .append(&scratch)
+                        .map_err(|e| e.to_string())?;
+                    let turns = rotations
+                        .iter()
+                        .find(|(page, _)| page == source)
+                        .map(|(_, turns)| *turns)
+                        .unwrap_or(0);
+                    if turns != 0 {
+                        rotations.push((first_source, turns));
+                    }
+                    crops.retain(|(page, _)| page != source);
+                    if !first.is_full() {
+                        crops.push((*source, *first));
+                    }
+                    if !second.is_full() {
+                        crops.push((first_source, *second));
+                    }
+                }
             }
             let count = combined.pages().len() as u32 - first_source;
             if count == 0 {
@@ -626,8 +673,7 @@ impl<'p> Session<'_, 'p> {
                 .pdfium
                 .load_pdf_from_byte_vec(combined.save_to_bytes().map_err(|e| e.to_string())?, None)
                 .map_err(|e| e.to_string())?;
-            let document =
-                self.rebuild_from(copy, &sources, &request.edit.rotations, &request.edit.crops)?;
+            let document = self.rebuild_from(copy, &sources, &rotations, &crops)?;
             self.source_baseline = Some(combined);
             self.commit_rebuilt_document(document, &sources);
             (self.emit)(Event::Imported {

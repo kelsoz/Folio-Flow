@@ -139,6 +139,17 @@ pub(super) struct PendingEdit {
     pub(super) animation: Option<EditAnimation>,
     pub(super) focus: Option<u32>,
     pub(super) selection: Vec<u32>,
+    /// Crops to record when this import is a page split. `first` replaces the
+    /// original source; `second` is applied to the inserted source.
+    pub(super) split: Option<PendingSplit>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingSplit {
+    pub(super) source: u32,
+    pub(super) turns: u8,
+    pub(super) first: crate::engine::NormalizedCrop,
+    pub(super) second: crate::engine::NormalizedCrop,
 }
 
 pub(super) struct PendingJob {

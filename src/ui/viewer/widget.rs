@@ -160,6 +160,11 @@ struct State {
     /// Click record from before a hand-press, restored if that press becomes a pan.
     hand_click_before: Option<click::Click>,
     wheel_accel: crate::ui::WheelAccel,
+    /// Page and comment index under the cursor, so entering or leaving one redraws.
+    comment_hover: Option<(u32, u32)>,
+    /// Page-space point where the cursor entered the current comment. The bubble
+    /// stays on the highlight instead of chasing the pointer, including while scrolling.
+    comment_anchor: Option<Point>,
 }
 
 impl<Message> View<'_, Message> {
@@ -169,6 +174,35 @@ impl<Message> View<'_, Message> {
             && !self
                 .annotations
                 .is_some_and(|overlay| overlay.state.mode_open)
+    }
+
+    fn comment_hover_changed(&self, state: &mut State, at: Option<Point>) -> bool {
+        let next = at.filter(|_| !self.viewer.presenting).and_then(|point| {
+            if let Some(target) = self.viewer.comment_target(point) {
+                if state
+                    .comment_hover
+                    .is_some_and(|held| self.viewer.same_comment(held, target))
+                {
+                    state.comment_hover
+                } else {
+                    Some(target)
+                }
+            } else if let Some(held) = state.comment_hover
+                && self.viewer.comment_near(held, point, 8.0)
+            {
+                Some(held)
+            } else {
+                None
+            }
+        });
+        if state.comment_hover == next {
+            false
+        } else {
+            state.comment_hover = next;
+            state.comment_anchor =
+                next.and_then(|_| at.and_then(|point| self.viewer.page_anchor_at(point)));
+            true
+        }
     }
 
     fn scroll_fraction(&self, thumb: Rectangle, y: f32, grab: f32) -> f32 {
@@ -217,6 +251,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
     ) {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
+        let mut redraw_comment = false;
         let local = |point: Point| Point::new(point.x - bounds.x, point.y - bounds.y);
         let mut publish = |interaction| shell.publish((self.on_interaction)(interaction));
 
@@ -460,6 +495,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                redraw_comment = self.comment_hover_changed(state, Some(local(*position)));
                 if let Drag::Hand { origin, last, .. } = state.drag {
                     let at = local(*position);
                     if origin.distance(at) > CLICK_SLACK {
@@ -511,6 +547,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                     }
                 }
             }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                redraw_comment = self.comment_hover_changed(state, None);
+            }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
                 if matches!(
                     state.drag,
@@ -559,6 +598,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 }
             }
             _ => {}
+        }
+        if redraw_comment {
+            shell.request_redraw();
         }
     }
 
@@ -1026,6 +1068,22 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 });
             }
 
+            if matches!(state.drag, Drag::None)
+                && !viewer.presenting
+                && let Some(anchor) = state.comment_anchor
+                && let Some((page, index)) = state.comment_hover
+                && let Some(text) = viewer.comment_text(page, index)
+            {
+                let at = viewer.page_to_viewport(page, anchor.x, anchor.y);
+                let on_screen = at.x >= -48.0
+                    && at.x <= bounds.width + 48.0
+                    && at.y >= -48.0
+                    && at.y <= bounds.height + 48.0;
+                if on_screen {
+                    paint_comment(renderer, bounds, at, text);
+                }
+            }
+
             if let Some(thumb) = viewer.scrollbar() {
                 let engaged = matches!(state.drag, Drag::Scrollbar { .. })
                     || cursor.position_in(bounds).is_some_and(|position| {
@@ -1046,4 +1104,95 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
             }
         });
     }
+}
+
+fn paint_comment(renderer: &mut iced::Renderer, bounds: Rectangle, at: Point, text: &str) {
+    use crate::annotation::bubble::{self, BubbleSide, BubbleTail};
+    use crate::annotation::model::AnnotationStyle;
+
+    const FONT: f32 = 14.0;
+    let metrics = bubble::BubbleMetrics::for_font(FONT);
+    let max_body = 280.0_f32
+        .min(bounds.width - 24.0)
+        .max(metrics.font_px * 6.0);
+    let (content, body_size) = comment_bubble(text, FONT, max_body);
+    let cursor = Point::new(bounds.x + at.x, bounds.y + at.y);
+    let space_above = cursor.y - bounds.y;
+    let space_below = bounds.y + bounds.height - cursor.y;
+    let side = if space_above >= space_below {
+        BubbleSide::Bottom
+    } else {
+        BubbleSide::Top
+    };
+    let gap = 10.0;
+    let tip = match side {
+        BubbleSide::Bottom => Point::new(cursor.x, cursor.y - gap),
+        _ => Point::new(cursor.x, cursor.y + gap),
+    };
+    let tail = BubbleTail { side, offset: 0.5 };
+    let mut origin = bubble::body_tl_for_tip(tip, body_size, tail, metrics);
+    let margin = 8.0;
+    let min_x = bounds.x + margin;
+    let max_x = (bounds.x + bounds.width - margin - body_size.width).max(min_x);
+    origin.x = origin.x.clamp(min_x, max_x);
+    let beak = metrics.beak_h;
+    let (min_y, max_y) = match side {
+        BubbleSide::Bottom => (
+            bounds.y + margin,
+            (bounds.y + bounds.height - margin - beak - body_size.height).max(bounds.y + margin),
+        ),
+        _ => (
+            bounds.y + margin + beak,
+            (bounds.y + bounds.height - margin - body_size.height).max(bounds.y + margin + beak),
+        ),
+    };
+    origin.y = origin.y.clamp(min_y, max_y);
+    let offset = if body_size.width > 1.0 {
+        ((tip.x - origin.x) / body_size.width).clamp(0.12, 0.88)
+    } else {
+        0.5
+    };
+    let body = Rectangle::new(origin, body_size);
+    let mut frame = canvas::Frame::new(
+        renderer,
+        Size::new(bounds.x + bounds.width, bounds.y + bounds.height),
+    );
+    bubble::draw_bubble(
+        &mut frame,
+        body,
+        BubbleTail { side, offset },
+        &content,
+        FONT,
+        true,
+        AnnotationStyle::default_bubble(),
+    );
+    renderer.draw_geometry(frame.into_geometry());
+}
+
+/// Sizes a comment like a bubble annotation: hug short notes, wrap long ones, and stop at eight lines.
+fn comment_bubble(text: &str, font_px: f32, max_body: f32) -> (String, Size) {
+    use crate::annotation::bubble::{self, BubbleMetrics};
+
+    let metrics = BubbleMetrics::for_font(font_px);
+    let max_h = metrics.pad_y * 2.0 + metrics.row_h * 8.0;
+    let mut content = text.trim().to_string();
+    if content.is_empty() {
+        content.push(' ');
+    }
+    for _ in 0..6 {
+        let natural = bubble::layout_bubble_cached(&content, font_px, None, 0.0);
+        let layout = if natural.body_size.width > max_body {
+            bubble::layout_bubble_cached(&content, font_px, Some(max_body), 0.0)
+        } else {
+            natural
+        };
+        if layout.body_size.height <= max_h + 0.5 || content.chars().count() <= 12 {
+            return (content, layout.body_size);
+        }
+        let keep = (content.chars().count() * 2 / 3).max(12);
+        content = content.chars().take(keep).collect();
+        content.push('…');
+    }
+    let layout = bubble::layout_bubble_cached(&content, font_px, Some(max_body), 0.0);
+    (content, layout.body_size)
 }

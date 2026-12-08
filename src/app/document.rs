@@ -813,6 +813,7 @@ impl App {
             animation,
             focus,
             selection,
+            split: None,
         });
         self.close_more_menu();
     }

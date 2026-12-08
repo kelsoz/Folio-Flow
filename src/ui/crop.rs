@@ -7,7 +7,7 @@ use iced::advanced::widget::{self, Tree, Widget};
 use iced::advanced::{Clipboard, Shell};
 use iced::mouse;
 use iced::widget::{button, canvas, container, row, space, text};
-use iced::{Border, Center, Color, Element, Event, Fill, Length, Point, Rectangle, Size};
+use iced::{Center, Color, Element, Event, Fill, Length, Point, Rectangle, Size};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -17,6 +17,38 @@ pub enum Message {
     Reset,
     Apply,
     Cancel,
+    /// Enter or leave the guide that splits the page in two.
+    Split(SplitAxis),
+    /// Commit a split at `at` (`0.0..=1.0`) along `axis`.
+    PlaceSplit {
+        axis: SplitAxis,
+        at: f32,
+    },
+}
+
+/// Where a guide cuts the page. Horizontal divides top from bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitAxis {
+    Horizontal,
+    Vertical,
+}
+
+impl SplitAxis {
+    /// Two crops on either side of `at`, each at least [`NormalizedCrop::MIN_SPAN`].
+    pub fn halves(self, at: f32) -> Option<(NormalizedCrop, NormalizedCrop)> {
+        let at = at.clamp(NormalizedCrop::MIN_SPAN, 1.0 - NormalizedCrop::MIN_SPAN);
+        let (first, second) = match self {
+            SplitAxis::Horizontal => (
+                NormalizedCrop::new(0.0, 0.0, 1.0, at),
+                NormalizedCrop::new(0.0, at, 1.0, 1.0),
+            ),
+            SplitAxis::Vertical => (
+                NormalizedCrop::new(0.0, 0.0, at, 1.0),
+                NormalizedCrop::new(at, 0.0, 1.0, 1.0),
+            ),
+        };
+        (first.is_valid() && second.is_valid()).then_some((first, second))
+    }
 }
 
 use crate::app::{App, Message as AppMessage};
@@ -42,11 +74,11 @@ pub struct CropSession {
     pub scope: CropScope,
     /// Current visual normalized crop rectangle (`0.0..=1.0`, top-left origin).
     pub rect: NormalizedCrop,
+    /// Guide that splits this page into two. `None` is ordinary crop dragging.
+    pub split: Option<SplitAxis>,
 }
 
 impl CropSession {
-    pub const DEFAULT_INSET: f32 = 0.05;
-
     pub fn new(page: u32, selected_slots: Vec<u32>) -> Self {
         let scope = if selected_slots.len() > 1 {
             CropScope::SelectedPages
@@ -57,12 +89,8 @@ impl CropSession {
             page,
             selected_slots,
             scope,
-            rect: NormalizedCrop::new(
-                Self::DEFAULT_INSET,
-                Self::DEFAULT_INSET,
-                1.0 - Self::DEFAULT_INSET,
-                1.0 - Self::DEFAULT_INSET,
-            ),
+            rect: NormalizedCrop::FULL,
+            split: None,
         }
     }
 
@@ -96,10 +124,19 @@ pub fn overlay_view(app: &App) -> Option<Element<'_, AppMessage>> {
     if page_rect.width <= 1.0 || page_rect.height <= 1.0 {
         return None;
     }
+    let insets = app.reader_insets_at(app.window_size.width);
+    let reader = Rectangle {
+        x: insets.left,
+        y: insets.top,
+        width: (app.window_size.width - insets.left - insets.right).max(1.0),
+        height: (app.window_size.height - insets.top - insets.bottom).max(1.0),
+    };
     Some(Element::new(CropOverlay {
         page_rect,
         crop: session.rect,
         palette: app.palette,
+        split: session.split,
+        reader,
     }))
 }
 
@@ -184,12 +221,28 @@ pub fn action_bar(app: &App) -> Option<Element<'_, AppMessage>> {
     let can_reset = has_existing_crop || !session.rect.is_full();
     let can_apply = !session.rect.is_full() && session.rect.is_valid() && !target_slots.is_empty();
 
+    let split_btn = |label: &'static str, axis: SplitAxis| {
+        let active = session.split == Some(axis);
+        crate::ui::tactile::press_bounce(
+            button(text(label).size(theme::TEXT_CHROME).color(if active {
+                palette.on_accent
+            } else {
+                palette.text
+            }))
+            .padding([6, 10])
+            .on_press(AppMessage::Crop(Message::Split(axis)))
+            .style(move |_, status| theme::ghost_button(palette, status, active)),
+        )
+    };
+
     let capsule = container(
         row![
             text(dims_label)
                 .size(theme::TEXT_CHROME)
                 .color(palette.muted)
                 .wrapping(text::Wrapping::None),
+            split_btn(lang.pick("横切", "Horizontal"), SplitAxis::Horizontal),
+            split_btn(lang.pick("竖切", "Vertical"), SplitAxis::Vertical),
             divider(),
             scope_row,
             divider(),
@@ -274,12 +327,18 @@ struct DragState {
 #[derive(Default)]
 struct OverlayState {
     drag: Option<DragState>,
+    /// Latest pointer, in window coordinates, for the split guide.
+    cursor: Option<Point>,
 }
 
 struct CropOverlay {
     page_rect: Rectangle,
     crop: NormalizedCrop,
     palette: Palette,
+    split: Option<SplitAxis>,
+    /// Reader viewport in window coordinates. Crop chrome is clipped to this
+    /// so a page scrolled under the title bar stays covered, as in reading.
+    reader: Rectangle,
 }
 
 impl CropOverlay {
@@ -404,6 +463,38 @@ impl CropOverlay {
         }
         c
     }
+
+    /// Reader area this overlay is allowed to paint and hit, in window coordinates.
+    fn clip_rect(&self, bounds: Rectangle) -> Rectangle {
+        self.reader.intersection(&bounds).unwrap_or(Rectangle {
+            x: bounds.x,
+            y: bounds.y,
+            width: 0.0,
+            height: 0.0,
+        })
+    }
+
+    fn page_window(&self, origin: Point) -> Rectangle {
+        Rectangle {
+            x: origin.x + self.page_rect.x,
+            y: origin.y + self.page_rect.y,
+            width: self.page_rect.width,
+            height: self.page_rect.height,
+        }
+    }
+
+    /// Fraction along the split axis for a window point on the page.
+    fn split_at(&self, origin: Point, cursor: Point) -> Option<f32> {
+        let page = self.page_window(origin);
+        if page.width < 1.0 || page.height < 1.0 || !page.contains(cursor) {
+            return None;
+        }
+        let at = match self.split? {
+            SplitAxis::Horizontal => (cursor.y - page.y) / page.height,
+            SplitAxis::Vertical => (cursor.x - page.x) / page.width,
+        };
+        Some(at.clamp(NormalizedCrop::MIN_SPAN, 1.0 - NormalizedCrop::MIN_SPAN))
+    }
 }
 
 impl Widget<AppMessage, iced::Theme, iced::Renderer> for CropOverlay {
@@ -442,11 +533,48 @@ impl Widget<AppMessage, iced::Theme, iced::Renderer> for CropOverlay {
         let state = tree.state.downcast_mut::<OverlayState>();
         let bounds = layout.bounds();
         let origin = bounds.position();
+        let clip = self.clip_rect(bounds);
 
         match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let pos = cursor.position().filter(|pos| clip.contains(*pos));
+                if self.split.is_some() && state.cursor != pos {
+                    state.cursor = pos;
+                    shell.request_redraw();
+                }
+                if self.split.is_some() {
+                    return;
+                }
+                if let Some(drag) = state.drag
+                    && let Some(pos) = cursor.position()
+                {
+                    let next = self.apply_drag(drag, pos);
+                    if next != self.crop {
+                        shell.publish(AppMessage::Crop(Message::Update(next)));
+                    }
+                    shell.capture_event();
+                }
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                if state.cursor.take().is_some() && self.split.is_some() {
+                    shell.request_redraw();
+                }
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                if let Some(pos) = cursor.position()
-                    && bounds.contains(pos)
+                let Some(pos) = cursor.position() else {
+                    return;
+                };
+                if !clip.contains(pos) {
+                    return;
+                }
+                if let Some(axis) = self.split {
+                    if let Some(at) = self.split_at(origin, pos) {
+                        shell.publish(AppMessage::Crop(Message::PlaceSplit { axis, at }));
+                        shell.capture_event();
+                    }
+                    return;
+                }
+                if bounds.contains(pos)
                     && let Some(handle) = self.hit_test(origin, pos)
                 {
                     state.drag = Some(DragState {
@@ -456,17 +584,6 @@ impl Widget<AppMessage, iced::Theme, iced::Renderer> for CropOverlay {
                     });
                     shell.capture_event();
                     shell.request_redraw();
-                }
-            }
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                if let Some(drag) = state.drag
-                    && let Some(pos) = cursor.position()
-                {
-                    let next = self.apply_drag(drag, pos);
-                    if next != self.crop {
-                        shell.publish(AppMessage::Crop(Message::Update(next)));
-                    }
-                    shell.capture_event();
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
@@ -488,6 +605,16 @@ impl Widget<AppMessage, iced::Theme, iced::Renderer> for CropOverlay {
         _renderer: &iced::Renderer,
     ) -> mouse::Interaction {
         let state = tree.state.downcast_ref::<OverlayState>();
+        if self.split.is_some() {
+            return if cursor
+                .position()
+                .is_some_and(|pos| self.clip_rect(layout.bounds()).contains(pos))
+            {
+                mouse::Interaction::Crosshair
+            } else {
+                mouse::Interaction::None
+            };
+        }
         let handle = if let Some(drag) = state.drag {
             Some(drag.handle)
         } else if let Some(pos) = cursor.position()
@@ -529,17 +656,19 @@ impl Widget<AppMessage, iced::Theme, iced::Renderer> for CropOverlay {
         let state = tree.state.downcast_ref::<OverlayState>();
         let bounds = layout.bounds();
         let origin = bounds.position();
-        let page = Rectangle {
-            x: origin.x + self.page_rect.x,
-            y: origin.y + self.page_rect.y,
-            width: self.page_rect.width,
-            height: self.page_rect.height,
-        };
+        let clip = self.clip_rect(bounds);
+        if clip.width < 1.0 || clip.height < 1.0 {
+            return;
+        }
+        let page = self.page_window(origin);
         let crop = self.crop_screen_rect(origin);
 
-        renderer.with_layer(bounds, |renderer| {
+        renderer.with_layer(clip, |renderer| {
             let scrim = Color::from_rgba(0.0, 0.0, 0.0, 0.45);
             let fill_rect = |renderer: &mut iced::Renderer, r: Rectangle, color: Color| {
+                let Some(r) = r.intersection(&clip) else {
+                    return;
+                };
                 if r.width > 0.5 && r.height > 0.5 {
                     renderer.fill_quad(
                         Quad {
@@ -621,19 +750,105 @@ impl Widget<AppMessage, iced::Theme, iced::Renderer> for CropOverlay {
                 }
             }
 
-            // Crisp accent border around crop rectangle.
-            renderer.fill_quad(
-                Quad {
-                    bounds: crop,
-                    border: Border {
-                        color: self.palette.accent,
-                        width: 1.5,
-                        radius: 0.0.into(),
-                    },
-                    ..Quad::default()
+            // Accent edge, clipped to the reader so it cannot paint over the title bar.
+            let edge = 1.5;
+            let accent = self.palette.accent;
+            fill_rect(
+                renderer,
+                Rectangle {
+                    x: crop.x,
+                    y: crop.y,
+                    width: crop.width,
+                    height: edge,
                 },
-                Color::TRANSPARENT,
+                accent,
             );
+            fill_rect(
+                renderer,
+                Rectangle {
+                    x: crop.x,
+                    y: crop.y + crop.height - edge,
+                    width: crop.width,
+                    height: edge,
+                },
+                accent,
+            );
+            fill_rect(
+                renderer,
+                Rectangle {
+                    x: crop.x,
+                    y: crop.y,
+                    width: edge,
+                    height: crop.height,
+                },
+                accent,
+            );
+            fill_rect(
+                renderer,
+                Rectangle {
+                    x: crop.x + crop.width - edge,
+                    y: crop.y,
+                    width: edge,
+                    height: crop.height,
+                },
+                accent,
+            );
+
+            if let Some(axis) = self.split
+                && let Some(cursor) = state.cursor
+                && let Some(at) = self.split_at(origin, cursor)
+            {
+                let (x, y, w, h) = match axis {
+                    SplitAxis::Horizontal => {
+                        let y = page.y + page.height * at;
+                        (page.x, y, page.width, 1.0)
+                    }
+                    SplitAxis::Vertical => {
+                        let x = page.x + page.width * at;
+                        (x, page.y, 1.0, page.height)
+                    }
+                };
+                let dash = 8.0_f32;
+                let gap = 6.0_f32;
+                let span = if axis == SplitAxis::Horizontal { w } else { h };
+                let mut offset = 0.0;
+                while offset < span {
+                    let len = dash.min(span - offset);
+                    let piece = if axis == SplitAxis::Horizontal {
+                        Rectangle {
+                            x: x + offset,
+                            y: y - 0.5,
+                            width: len,
+                            height: 2.0,
+                        }
+                    } else {
+                        Rectangle {
+                            x: x - 0.5,
+                            y: y + offset,
+                            width: 2.0,
+                            height: len,
+                        }
+                    };
+                    fill_rect(renderer, piece, Color::from_rgba(0.0, 0.0, 0.0, 0.55));
+                    let core = if axis == SplitAxis::Horizontal {
+                        Rectangle {
+                            x: piece.x,
+                            y: piece.y + 0.5,
+                            width: piece.width,
+                            height: 1.0,
+                        }
+                    } else {
+                        Rectangle {
+                            x: piece.x + 0.5,
+                            y: piece.y,
+                            width: 1.0,
+                            height: piece.height,
+                        }
+                    };
+                    fill_rect(renderer, core, Color::WHITE);
+                    offset += dash + gap;
+                }
+            }
 
             // Corner L-brackets and edge midpoint handles via canvas frame.
             let mut frame = canvas::Frame::new(renderer, bounds.size());
@@ -651,6 +866,15 @@ impl Widget<AppMessage, iced::Theme, iced::Renderer> for CropOverlay {
             let handle_color = Color::WHITE;
 
             let mut draw_bar = |x: f32, y: f32, w: f32, h: f32| {
+                let visible = Rectangle {
+                    x: origin.x + x,
+                    y: origin.y + y,
+                    width: w,
+                    height: h,
+                };
+                if visible.intersection(&clip).is_none() {
+                    return;
+                }
                 frame.fill_rectangle(
                     Point::new(x - 0.5, y - 0.5),
                     Size::new(w + 1.0, h + 1.0),
@@ -695,5 +919,29 @@ impl Widget<AppMessage, iced::Theme, iced::Renderer> for CropOverlay {
                 renderer.draw_geometry(frame.into_geometry());
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_crop_selects_the_whole_page() {
+        let session = CropSession::new(0, vec![0]);
+        assert!(session.rect.is_full());
+        assert!(session.split.is_none());
+    }
+
+    #[test]
+    fn split_halves_meet_at_the_guide_and_cover_the_page() {
+        let (top, bottom) = SplitAxis::Horizontal.halves(0.4).unwrap();
+        assert_eq!(top.y1, bottom.y0);
+        assert!(top.y0 <= 1e-4 && bottom.y1 >= 1.0 - 1e-4);
+        assert!(SplitAxis::Horizontal.halves(0.0).unwrap().0.y1 >= NormalizedCrop::MIN_SPAN);
+
+        let (left, right) = SplitAxis::Vertical.halves(0.25).unwrap();
+        assert_eq!(left.x1, right.x0);
+        assert!(left.x0 <= 1e-4 && right.x1 >= 1.0 - 1e-4);
     }
 }

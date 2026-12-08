@@ -235,6 +235,7 @@ impl App {
             animation: None,
             focus: None,
             selection: Vec::new(),
+            split: None,
         });
         self.toast = Some(Toast {
             text: self
@@ -317,6 +318,7 @@ impl App {
             animation: None,
             focus: None,
             selection: Vec::new(),
+            split: None,
         });
         self.toast = Some(Toast {
             text: self
@@ -366,6 +368,7 @@ impl App {
             animation: None,
             focus: None,
             selection: Vec::new(),
+            split: None,
         });
     }
 
@@ -914,6 +917,7 @@ impl App {
                 animation: None,
                 focus: None,
                 selection: Vec::new(),
+                split: None,
             });
             self.toast = Some(Toast {
                 text: self

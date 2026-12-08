@@ -146,17 +146,33 @@ impl App {
                 slot,
             } => {
                 let tab = &mut *self.tab;
-                let Some(pending) = tab.pending_edit.as_mut() else {
+                let Some(pending) = tab.pending_edit.as_ref() else {
                     return Task::none();
                 };
                 if pending.request != request || !pending.imported {
                     return Task::none();
                 }
+                let split = pending.split.clone();
                 let mut next = tab.edits.current().clone();
                 next.order.insert_sources(first_source, count, slot);
+                if let Some(split) = &split {
+                    next.set_source_crop(split.source, split.first);
+                    next.set_rotation(split.source, split.turns);
+                    if count > 0 {
+                        next.set_source_crop(first_source, split.second);
+                        next.set_rotation(first_source, split.turns);
+                    }
+                }
                 tab.edits.commit(next);
-                pending.focus = Some(first_source);
-                pending.selection = (first_source..first_source + count).collect();
+                if let Some(pending) = tab.pending_edit.as_mut() {
+                    if let Some(split) = &split {
+                        pending.focus = Some(split.source);
+                        pending.selection = vec![split.source, first_source];
+                    } else {
+                        pending.focus = Some(first_source);
+                        pending.selection = (first_source..first_source + count).collect();
+                    }
+                }
                 self.record_page_edit_undo();
                 self.clone_drag_slot = None;
                 self.external_drop = file_drop::State {
@@ -165,7 +181,14 @@ impl App {
                 };
                 let pending = self.tab.pending_edit.take().unwrap();
                 self.complete_edit(info, pending);
-                self.notify(self.language.inserted_pages(count), Tone::Info);
+                if split.is_some() {
+                    self.notify(
+                        self.language.pick("已分成两页", "Split into two pages"),
+                        Tone::Info,
+                    );
+                } else {
+                    self.notify(self.language.inserted_pages(count), Tone::Info);
+                }
             }
             engine::Event::Edited { request, info } => {
                 let Some(pending) = self.tab.pending_edit.as_ref() else {

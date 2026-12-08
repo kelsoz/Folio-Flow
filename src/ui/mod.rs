@@ -332,7 +332,8 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                 container(crop_overlay)
                     .width(Fill)
                     .height(Fill)
-                    .padding(padding),
+                    .padding(padding)
+                    .clip(true),
             );
         }
         if let Some(text_overlay) = crate::annotation::ui::text_editor_overlay(app, size) {

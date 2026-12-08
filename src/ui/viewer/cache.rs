@@ -547,6 +547,87 @@ impl Viewer {
         self.texts.peek(&anchor.page)?.link_at(anchor.x, anchor.y)
     }
 
+    /// The markup comment under a viewport position, once the page's text has come.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn comment_at(&self, point: Point) -> Option<&text::Comment> {
+        let anchor = self.locate(point)?;
+
+        self.texts
+            .peek(&anchor.page)?
+            .comment_at(anchor.x, anchor.y)
+    }
+
+    /// Page and comment index under a viewport position, for hover redraws.
+    pub fn comment_target(&self, point: Point) -> Option<(u32, u32)> {
+        let anchor = self.locate(point)?;
+        let text = self.texts.peek(&anchor.page)?;
+        let index = text.comment_index_at(anchor.x, anchor.y)?;
+
+        Some((anchor.page, index as u32))
+    }
+
+    /// Page-space point under a viewport position. The comment bubble is pinned here.
+    pub fn page_anchor_at(&self, point: Point) -> Option<Point> {
+        self.locate(point)
+            .map(|anchor| Point::new(anchor.x, anchor.y))
+    }
+
+    /// Maps a point in page space back to viewport-local pixels.
+    pub fn page_to_viewport(&self, page: u32, x: f32, y: f32) -> Point {
+        let rect = self.page_rect(page);
+        let size = self.size(page);
+        Point::new(
+            rect.x + x / size.width.max(0.01) * rect.width,
+            rect.y + y / size.height.max(0.01) * rect.height,
+        )
+    }
+
+    /// Comment text for a target previously returned by [`Self::comment_target`].
+    pub fn comment_text(&self, page: u32, index: u32) -> Option<&str> {
+        self.texts
+            .peek(&page)?
+            .comments
+            .get(index as usize)
+            .map(|comment| comment.text.as_ref())
+    }
+
+    /// Whether two targets are the same note. A highlight split into several
+    /// quads is stored as several annotations that repeat the same text.
+    pub fn same_comment(&self, a: (u32, u32), b: (u32, u32)) -> bool {
+        a == b
+            || self
+                .comment_text(a.0, a.1)
+                .zip(self.comment_text(b.0, b.1))
+                .is_some_and(|(left, right)| a.0 == b.0 && left == right)
+    }
+
+    /// Whether `point` is still within `slack_px` of a comment, in viewport pixels.
+    /// Crossing the hairline gaps inside a highlight should not dismiss its bubble.
+    pub fn comment_near(&self, target: (u32, u32), point: Point, slack_px: f32) -> bool {
+        let Some(anchor) = self.locate(point) else {
+            return false;
+        };
+        if anchor.page != target.0 {
+            return false;
+        }
+        let Some(comment) = self
+            .texts
+            .peek(&anchor.page)
+            .and_then(|text| text.comments.get(target.1 as usize))
+        else {
+            return false;
+        };
+        let rect = self.page_rect(anchor.page);
+        let size = self.size(anchor.page);
+        let slack_x = slack_px / (rect.width / size.width).max(0.01);
+        let slack_y = slack_px / (rect.height / size.height).max(0.01);
+        let mark = comment.rect;
+        anchor.x >= mark.x0 - slack_x
+            && anchor.x <= mark.x1 + slack_x
+            && anchor.y >= mark.y0 - slack_y
+            && anchor.y <= mark.y1 + slack_y
+    }
+
     pub fn press(&mut self, point: Point, granularity: Granularity, extend: bool) {
         self.stop_scroll();
         if let Some(page) = self.hit_page(point) {

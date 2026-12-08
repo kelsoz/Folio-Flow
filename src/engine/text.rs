@@ -138,6 +138,13 @@ pub struct Link {
     pub target: Target,
 }
 
+/// A comment attached to a markup annotation, such as a highlight's note.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Comment {
+    pub rect: Rect,
+    pub text: Box<str>,
+}
+
 /// Links kept of one page. A page with more was not made to be read.
 pub const LINK_LIMIT: usize = 4_096;
 
@@ -158,6 +165,8 @@ pub struct PageText {
     /// The links of the page, bottom-most first. Only filled in for the
     /// pages on show: a search or an export reads the text alone.
     pub links: Vec<Link>,
+    /// Markup comments, top-most last. Filled with the links, for pages on show.
+    pub comments: Vec<Comment>,
 }
 
 impl PageText {
@@ -168,7 +177,27 @@ impl PageText {
             glyphs,
             lines,
             links: Vec::new(),
+            comments: Vec::new(),
         }
+    }
+
+    pub fn set_comments(&mut self, comments: Vec<Comment>) {
+        self.comments = comments;
+    }
+
+    /// The comment under a point: the top-most, where they overlap.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn comment_at(&self, x: f32, y: f32) -> Option<&Comment> {
+        self.comments
+            .iter()
+            .rev()
+            .find(|comment| comment.rect.contains(x, y))
+    }
+
+    pub fn comment_index_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.comments
+            .iter()
+            .rposition(|comment| comment.rect.contains(x, y))
     }
 
     /// Sets the links of the page: the ones the document marks, over the
@@ -1158,6 +1187,44 @@ mod tests {
                 "{next:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_topmost_comment_is_the_one_under_the_point() {
+        let mut text = PageText::default();
+        text.set_comments(vec![
+            Comment {
+                rect: Rect {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: 20.0,
+                    y1: 10.0,
+                },
+                text: "lower".into(),
+            },
+            Comment {
+                rect: Rect {
+                    x0: 10.0,
+                    y0: 0.0,
+                    x1: 30.0,
+                    y1: 10.0,
+                },
+                text: "upper".into(),
+            },
+        ]);
+
+        assert_eq!(
+            text.comment_at(15.0, 5.0)
+                .map(|comment| comment.text.as_ref()),
+            Some("upper")
+        );
+        assert_eq!(text.comment_index_at(15.0, 5.0), Some(1));
+        assert_eq!(
+            text.comment_at(5.0, 5.0)
+                .map(|comment| comment.text.as_ref()),
+            Some("lower")
+        );
+        assert_eq!(text.comment_at(5.0, 20.0), None);
     }
 
     #[test]

@@ -402,6 +402,12 @@ pub(crate) enum ImportSource {
         source: u32,
         rotation: u8,
     },
+    /// Duplicate `source` and crop the original and the copy into two pages.
+    SplitPage {
+        source: u32,
+        first: NormalizedCrop,
+        second: NormalizedCrop,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -627,6 +633,25 @@ impl Engine {
             source: ImportSource::Blank {
                 width_pt,
                 height_pt,
+            },
+            slot,
+        })
+    }
+
+    pub fn split_page(
+        &self,
+        edit: EditRequest,
+        source: u32,
+        slot: u32,
+        first: NormalizedCrop,
+        second: NormalizedCrop,
+    ) -> u64 {
+        self.import_pages(ImportRequest {
+            edit,
+            source: ImportSource::SplitPage {
+                source,
+                first,
+                second,
             },
             slot,
         })

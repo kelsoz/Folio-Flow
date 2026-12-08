@@ -394,6 +394,7 @@ impl App {
             animation: None,
             focus: None,
             selection: Vec::new(),
+            split: None,
         });
     }
 }

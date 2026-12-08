@@ -127,6 +127,23 @@ impl EditState {
         }
     }
 
+    pub fn set_source_crop(&mut self, source: u32, crop: NormalizedCrop) {
+        if crop.is_full() || !crop.is_valid() {
+            self.crops.remove(&source);
+        } else {
+            self.crops.insert(source, crop);
+        }
+    }
+
+    pub fn set_rotation(&mut self, source: u32, turns: u8) {
+        let turns = turns % 4;
+        if turns == 0 {
+            self.rotations.remove(&source);
+        } else {
+            self.rotations.insert(source, turns);
+        }
+    }
+
     pub fn reset_crop_slots(&mut self, slots: &[u32]) {
         for &slot in slots {
             let source = self.order.source_at(slot);

@@ -1455,6 +1455,32 @@ fn finds_the_link_under_the_cursor() {
 }
 
 #[test]
+fn finds_the_highlight_comment_under_the_cursor() {
+    let mut viewer = viewer(1);
+    let over = on_screen(&viewer, 0, 120.0, 106.0);
+    assert_eq!(viewer.comment_at(over), None);
+
+    let mut text = Arc::into_inner(hello()).unwrap();
+    text.comments.push(crate::engine::text::Comment {
+        rect: Rect {
+            x0: 100.0,
+            y0: 100.0,
+            x1: 150.0,
+            y1: 112.0,
+        },
+        text: "核对这一段".into(),
+    });
+    viewer.insert_text(0, Arc::new(text));
+
+    assert_eq!(
+        viewer.comment_at(over).map(|comment| comment.text.as_ref()),
+        Some("核对这一段")
+    );
+    assert_eq!(viewer.comment_target(over), Some((0, 0)));
+    assert_eq!(viewer.comment_at(on_screen(&viewer, 0, 400.0, 400.0)), None);
+}
+
+#[test]
 fn goes_to_a_place_on_a_page() {
     let mut viewer = viewer(5);
 

@@ -1778,6 +1778,7 @@ fn stale_document_scoped_events_do_not_change_the_current_document() {
         animation: None,
         focus: None,
         selection: Vec::new(),
+        split: None,
     });
 
     let _ = app.engine_event(engine::Event::Thumbnail {
@@ -1909,6 +1910,7 @@ fn stale_edit_failure_cannot_roll_back_a_retry() {
             animation: None,
             focus: None,
             selection: Vec::new(),
+            split: None,
         });
     };
 
@@ -1949,6 +1951,7 @@ fn wrong_edit_event_family_cannot_complete_the_pending_owner() {
         animation: None,
         focus: None,
         selection: Vec::new(),
+        split: None,
     });
 
     let _ = app.engine_event(engine::Event::Imported {

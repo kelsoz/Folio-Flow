@@ -63,6 +63,7 @@ pub(super) enum ShortcutAction {
     SelectNumberedTab(u8),
     CopyDocumentPath,
     CloseTab,
+    ReopenClosedTab,
     StartPresentation {
         from_current: bool,
     },
@@ -336,6 +337,9 @@ fn global_document_scope(
         Key::Character("r") if modifiers.shift() => ShortcutAction::Rotate(-1),
         Key::Character("r") => ShortcutAction::Rotate(1),
         Key::Character("w") => ShortcutAction::CloseTab,
+        Key::Character(ch) if modifiers.shift() && ch.eq_ignore_ascii_case("t") => {
+            ShortcutAction::ReopenClosedTab
+        }
         Key::Character("}" | "]") if modifiers.shift() => ShortcutAction::StepTab(1),
         Key::Character("{" | "[") if modifiers.shift() => ShortcutAction::StepTab(-1),
         _ => return KeyOutcome::Pass,
@@ -699,6 +703,35 @@ mod tests {
                 dx_px: 0.0,
                 dy_px: 10.0
             })
+        );
+    }
+
+    #[test]
+    fn ctrl_shift_t_reopens_the_last_closed_tab() {
+        let chord = keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT;
+        assert_eq!(
+            resolve(
+                ShortcutContext::default(),
+                &Key::Character("t".into()),
+                chord
+            ),
+            Some(ShortcutAction::ReopenClosedTab)
+        );
+        assert_eq!(
+            resolve(
+                ShortcutContext::default(),
+                &Key::Character("T".into()),
+                chord
+            ),
+            Some(ShortcutAction::ReopenClosedTab)
+        );
+        assert_eq!(
+            resolve(
+                ShortcutContext::default(),
+                &Key::Character("t".into()),
+                keyboard::Modifiers::COMMAND
+            ),
+            None
         );
     }
 

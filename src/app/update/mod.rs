@@ -246,6 +246,7 @@ impl App {
             }
             Message::WindowAction(action) => self.handle_window_action(action),
             Message::OpenDialog => self.handle_open_dialog(),
+            Message::ReopenLastSession => self.reopen_last_session(),
             Message::Open(path) => {
                 if let Some(path) = path {
                     self.request_open(path)

@@ -3672,7 +3672,7 @@ fn empty_window_opens_document_via_welcome_button_dialog_recent_and_drop() {
                 WINDOW,
                 app.view(),
             );
-            ui.click("打开 PDF 或图片").unwrap();
+            ui.click("打开文件").unwrap();
             let msgs: Vec<_> = ui.into_messages().collect();
             assert!(msgs.iter().any(|m| matches!(m, Message::OpenDialog)));
         }

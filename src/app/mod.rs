@@ -86,6 +86,10 @@ pub struct App {
     /// True when this process already has another window. The host updates it.
     sibling_windows: bool,
     pub recent_files: Vec<PathBuf>,
+    /// Tabs closed in this window, oldest first. Ctrl+Shift+T reopens the newest.
+    pub(crate) closed_tabs: Vec<PathBuf>,
+    /// Documents that were open when the app last quit. The welcome button reopens these.
+    pub(crate) last_session_tabs: Vec<PathBuf>,
     pub remember_reading: bool,
     pub open_in_tabs: bool,
     pub single_page_wheel: crate::preferences::WheelBehavior,
@@ -284,6 +288,12 @@ impl App {
                 Vec::new()
             } else {
                 crate::preferences::load_recent_files()
+            },
+            closed_tabs: Vec::new(),
+            last_session_tabs: if cfg!(test) {
+                Vec::new()
+            } else {
+                crate::preferences::load_quit_tabs()
             },
             remember_reading: !cfg!(test) && crate::preferences::load_remember(),
             open_in_tabs: cfg!(test) || crate::preferences::load_open_in_tabs(),

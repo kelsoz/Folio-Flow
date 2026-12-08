@@ -1085,6 +1085,9 @@ impl WindowHost {
         }
         self.refresh_siblings();
         let closing_last = self.windows.is_empty();
+        if closing_last {
+            app.persist_quit_tabs();
+        }
         let saved_prefs = app.window_rt.saved;
         let save_pos = !cfg!(test) && !app.window_maximized;
         tasks.push(if save_pos {

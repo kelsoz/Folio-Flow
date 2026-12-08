@@ -1363,13 +1363,30 @@ fn welcome(app: &App, window: Size) -> Element<'_, Message> {
 
     let open = tactile::press_bounce(
         button(
-            text(lang.pick("打开 PDF 或图片", "Open PDF or image"))
+            text(lang.pick("打开文件", "Open file"))
                 .size(theme::TEXT_UI)
                 .font(strong()),
         )
         .padding([8, 16])
         .on_press(Message::OpenDialog)
         .style(move |_, status| theme::primary_button(palette, status)),
+    );
+    let reopen = tactile::press_bounce(
+        button(
+            text(lang.pick("重开上次标签页", "Reopen last tabs"))
+                .size(theme::TEXT_UI)
+                .font(strong()),
+        )
+        .padding([8, 16])
+        .on_press_maybe(
+            (!app.last_session_tabs.is_empty() && !app.document_busy())
+                .then_some(Message::ReopenLastSession),
+        )
+        .style(move |_, status| {
+            let mut style = theme::recent_card(palette, status);
+            style.border.radius = border::radius(palette.radii().control);
+            style
+        }),
     );
 
     let mut body = column![
@@ -1386,7 +1403,7 @@ fn welcome(app: &App, window: Size) -> Element<'_, Message> {
         .size(theme::TEXT_UI)
         .color(palette.muted),
         space().height(10),
-        open,
+        row![open, reopen].spacing(8).align_y(Center),
     ]
     .spacing(6)
     .align_x(Center);

@@ -625,6 +625,10 @@ fn clean_recent_path(path: PathBuf) -> PathBuf {
 }
 
 fn sanitize_recent_files(raw: Vec<PathBuf>) -> Vec<PathBuf> {
+    sanitize_path_list(raw, MAX_RECENT_FILES)
+}
+
+fn sanitize_path_list(raw: Vec<PathBuf>, limit: usize) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for path in raw {
         if path.as_os_str().is_empty() {
@@ -639,7 +643,7 @@ fn sanitize_recent_files(raw: Vec<PathBuf>) -> Vec<PathBuf> {
             continue;
         }
         out.push(cleaned);
-        if out.len() >= MAX_RECENT_FILES {
+        if out.len() >= limit {
             break;
         }
     }
@@ -706,6 +710,23 @@ pub fn recent_display_labels(paths: &[PathBuf]) -> Vec<String> {
             }
         })
         .collect()
+}
+
+const MAX_QUIT_TABS: usize = 32;
+
+pub fn load_quit_tabs() -> Vec<PathBuf> {
+    config_path("quit-tabs.json")
+        .ok()
+        .and_then(|path| read_json_file::<Vec<PathBuf>>(&path))
+        .map(|paths| sanitize_path_list(paths, MAX_QUIT_TABS))
+        .unwrap_or_default()
+}
+
+pub fn save_quit_tabs(paths: &[PathBuf]) -> io::Result<()> {
+    write_json_file(
+        &config_path("quit-tabs.json")?,
+        &sanitize_path_list(paths.to_vec(), MAX_QUIT_TABS),
+    )
 }
 
 pub fn load_recent_files() -> Vec<PathBuf> {
@@ -840,6 +861,21 @@ mod tests {
                 jpg_quality: 75,
                 png_scale: 1.0,
             })
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn quit_tabs_roundtrip_keeps_order_and_drops_duplicates() {
+        let root = std::env::temp_dir().join(format!("folio-quit-tabs-{}", std::process::id()));
+        let path = root.join("quit-tabs.json");
+        let first = root.join("a.pdf");
+        let second = root.join("b.pdf");
+        super::write_json_file(&path, &vec![first.clone(), second.clone(), first.clone()]).unwrap();
+        let loaded = super::read_json_file::<Vec<std::path::PathBuf>>(&path).unwrap();
+        assert_eq!(
+            super::sanitize_path_list(loaded, super::MAX_QUIT_TABS),
+            vec![first, second]
         );
         std::fs::remove_dir_all(root).unwrap();
     }

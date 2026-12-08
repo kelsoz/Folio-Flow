@@ -638,3 +638,74 @@ fn external_open_while_document_busy_queues_background_tab() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn ctrl_shift_t_reopens_the_newest_closed_tab_then_the_one_before_it() {
+    let (mut app, _) = App::boot(Options::default());
+    let kept = PathBuf::from("kept.pdf");
+    let older = PathBuf::from("older.pdf");
+    let newer = fixture_path();
+    app.tab_slots = vec![
+        tabs::TabSlot::active("kept", Some(kept.clone())),
+        tabs::TabSlot::active("older", Some(older.clone())),
+    ];
+    app.active_tab_id = Some(app.tab_slots[0].id);
+    let _ = app.close_tab_now(1);
+    assert_eq!(app.closed_tabs, vec![older.clone()]);
+
+    app.remember_closed_tab(Some(newer.clone()));
+    let _ = app.key_pressed(
+        Key::Character("t".into()),
+        keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT,
+    );
+    assert_eq!(app.opening_path(), Some(&newer));
+    assert_eq!(app.closed_tabs, vec![older.clone()]);
+
+    app.closed_tabs.push(PathBuf::from("missing-closed.pdf"));
+    let _ = app.key_pressed(
+        Key::Character("T".into()),
+        keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT,
+    );
+    assert_eq!(app.closed_tabs, vec![older]);
+    assert_eq!(app.opening_path(), Some(&newer));
+    assert_eq!(app.toast.as_ref().map(|toast| toast.tone), Some(Tone::Error));
+}
+
+#[test]
+fn welcome_reopens_the_tabs_that_were_open_at_quit_not_tabs_closed_in_session() {
+    let sample = fixture_path();
+    let next = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/geometry.pdf");
+    let (mut app, _) = App::boot(Options::default());
+    let _ = app.update(Message::Open(Some(sample.clone())));
+    settle(&mut app, |a| a.document().is_some());
+    let _ = app.update(Message::Open(Some(next.clone())));
+    settle(&mut app, |a| {
+        a.document().is_some_and(|doc| doc.path == next)
+    });
+    assert_eq!(app.quit_tab_paths(), vec![sample.clone(), next.clone()]);
+
+    let _ = app.update(Message::CloseDocument);
+    let _ = app.update(Message::CloseDocument);
+    assert!(app.document().is_none());
+    assert!(app.quit_tab_paths().is_empty());
+    assert!(app.last_session_tabs.is_empty());
+    app.last_session_tabs = vec![sample.clone(), next.clone()];
+
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: ui::font(),
+            ..iced::Settings::default()
+        },
+        WINDOW,
+        app.view(),
+    );
+    ui.click("重开上次标签页").unwrap();
+    let msgs: Vec<_> = ui.into_messages().collect();
+    assert!(msgs.iter().any(|m| matches!(m, Message::ReopenLastSession)));
+
+    let _ = app.update(Message::ReopenLastSession);
+    settle(&mut app, |a| a.document().is_some());
+    assert_eq!(app.document().map(|doc| doc.path.as_path()), Some(sample.as_path()));
+    assert_eq!(app.tab_slots.len(), 2);
+    assert_eq!(app.tab_slots[1].path.as_deref(), Some(next.as_path()));
+}
+

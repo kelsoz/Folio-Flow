@@ -97,7 +97,8 @@ impl App {
     }
 
     pub(super) fn open(&mut self, path: PathBuf) {
-        let from_welcome = self.document().is_none() && self.tab.opening.is_none();
+        let from_welcome =
+            self.document().is_none() && self.tab.opening.is_none() && self.live_tab_count() == 0;
         if from_welcome
             && self.tab.view_mode == ViewMode::Reader
             && !crate::formats::is_image(&path)
@@ -499,6 +500,7 @@ impl App {
         if self.document().is_none() {
             return Task::none();
         }
+        self.remember_closed_tab(self.document().map(|doc| doc.path.clone()));
         self.save_reading();
         self.tab.engine.close();
         self.restore_pdf_layout();

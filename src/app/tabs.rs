@@ -960,6 +960,7 @@ impl App {
 
         self.hovered_tab = None;
         self.tab_drag = None;
+        self.remember_closed_tab(self.closed_tab_path(index));
 
         if cfg!(test) {
             if index != self.active_tab_index() {
@@ -1006,6 +1007,146 @@ impl App {
                     .rev()
                     .find(|&idx| !self.tab_slots[idx].closing)
             })
+    }
+
+    /// Live documents, in tab-strip order. Written when the last window quits.
+    pub(super) fn quit_tab_paths(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        for slot in self.tab_slots.iter().filter(|slot| !slot.closing) {
+            let Some(path) = slot.effective_path(&self.tab) else {
+                continue;
+            };
+            if path.as_os_str().is_empty()
+                || out
+                    .iter()
+                    .any(|existing| same_document_path(existing, path))
+            {
+                continue;
+            }
+            out.push(path.to_path_buf());
+        }
+        if out.is_empty()
+            && let Some(path) = self
+                .document()
+                .map(|doc| doc.path.clone())
+                .or_else(|| self.opening_path().cloned())
+                .filter(|path| !path.as_os_str().is_empty())
+        {
+            out.push(path);
+        }
+        out
+    }
+
+    /// Remembers the tabs still open when this process exits. An empty window
+    /// leaves the previous quit list in place.
+    pub(super) fn persist_quit_tabs(&self) {
+        if cfg!(test)
+            || self.options.demo_tabs
+            || self.options.screenshot.is_some()
+            || self.options.scroll_test.is_some()
+        {
+            return;
+        }
+        let paths = self.quit_tab_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let _ = crate::preferences::save_quit_tabs(&paths);
+    }
+
+    /// Opens the documents that were still open when the app last quit.
+    /// The first one loads now; the rest wait as background tabs.
+    pub(super) fn reopen_last_session(&mut self) -> Task<Message> {
+        if self.document().is_some() || self.tab.opening.is_some() {
+            return Task::none();
+        }
+        let mut missing = 0usize;
+        let available: Vec<PathBuf> = self
+            .last_session_tabs
+            .iter()
+            .filter(|path| {
+                if path.is_file() {
+                    true
+                } else {
+                    missing += 1;
+                    false
+                }
+            })
+            .cloned()
+            .collect();
+        if available.is_empty() {
+            self.notify(
+                self.language.pick(
+                    "找不到上次的标签页，无法重新打开。",
+                    "Those documents are no longer there, so they cannot be reopened.",
+                ),
+                super::Tone::Error,
+            );
+            return Task::none();
+        }
+        if missing > 0 {
+            self.notify(
+                self.language.pick(
+                    "有些标签页已经不在原路径，只重新打开了还在的文档。",
+                    "Some of those documents are no longer there. The ones that remain were reopened.",
+                ),
+                super::Tone::Info,
+            );
+        }
+        let mut paths = available.into_iter();
+        let Some(first) = paths.next() else {
+            return Task::none();
+        };
+        self.open(first);
+        for path in paths {
+            self.open_in_background_tab(path);
+        }
+        Task::none()
+    }
+
+    /// How many closed tabs Ctrl+Shift+T can bring back.
+    const MAX_CLOSED_TABS: usize = 10;
+
+    pub(super) fn remember_closed_tab(&mut self, path: Option<PathBuf>) {
+        let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) else {
+            return;
+        };
+        self.closed_tabs
+            .retain(|existing| !same_document_path(existing, &path));
+        self.closed_tabs.push(path);
+        let extra = self.closed_tabs.len().saturating_sub(Self::MAX_CLOSED_TABS);
+        if extra > 0 {
+            self.closed_tabs.drain(0..extra);
+        }
+    }
+
+    fn closed_tab_path(&self, index: usize) -> Option<PathBuf> {
+        let slot = self.tab_slots.get(index)?;
+        if index == self.active_tab_index() {
+            self.document()
+                .map(|doc| doc.path.clone())
+                .or_else(|| self.opening_path().cloned())
+                .or_else(|| slot.path.clone())
+        } else {
+            slot.effective_path(&self.tab).map(Path::to_path_buf)
+        }
+    }
+
+    pub(super) fn reopen_closed_tab(&mut self) -> Task<Message> {
+        let Some(path) = self.closed_tabs.pop() else {
+            return Task::none();
+        };
+        if !path.is_file() {
+            self.notify(
+                self.language.pick(
+                    "找不到刚关闭的文档，无法重新打开。",
+                    "That closed document is no longer there, so it cannot be reopened.",
+                ),
+                super::Tone::Error,
+            );
+            return Task::none();
+        }
+        self.open_in_tab(path)
     }
 
     pub(super) fn reveal_active_tab(&mut self) {

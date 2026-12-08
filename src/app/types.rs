@@ -251,6 +251,8 @@ pub enum Message {
         minimized: bool,
     },
     OpenDialog,
+    /// Reopen the documents that were still open when the app last quit.
+    ReopenLastSession,
     Open(Option<PathBuf>),
     ToggleSidebar,
     /// Page jump kept for tests. The outline sends [`OpenOutline`] instead.

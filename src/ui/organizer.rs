@@ -567,6 +567,7 @@ struct CanvasState {
     slides: HashMap<u32, Slide>,
     last_frame: Option<Instant>,
     animating: bool,
+    wheel_accel: crate::ui::WheelAccel,
 }
 
 struct Pressed {
@@ -873,9 +874,15 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let message = match *delta {
-                    mouse::ScrollDelta::Lines { y, .. } => AppMessage::Organizer(
-                        Message::Scrolled(-y * crate::ui::content_wheel_step(bounds.height)),
-                    ),
+                    mouse::ScrollDelta::Lines { y, .. } => {
+                        let step = crate::ui::accelerated_wheel_step(
+                            &mut state.wheel_accel,
+                            y,
+                            bounds.height,
+                            Instant::now(),
+                        );
+                        AppMessage::Organizer(Message::Scrolled(-y * step))
+                    }
                     mouse::ScrollDelta::Pixels { y, .. } => {
                         AppMessage::Organizer(Message::TrackpadWheel(-y))
                     }

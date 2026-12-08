@@ -16,7 +16,7 @@ pub mod theme;
 pub mod transition;
 pub mod viewer;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
@@ -165,6 +165,72 @@ pub(crate) fn system_wheel_scroll_mode() -> WheelScrollMode {
 /// Logical pixels scrolled per mouse wheel notch in main content views.
 pub(crate) fn content_wheel_step(viewport_extent: f32) -> f32 {
     wheel_scroll_step(system_wheel_scroll_mode(), viewport_extent)
+}
+
+/// A pause longer than this ends a flick and the next notch is fine again.
+const WHEEL_ACCEL_RESET: Duration = Duration::from_millis(180);
+/// Added to the gain on a fast repeat. Short gaps add more than gaps near the reset.
+const WHEEL_ACCEL_RAMP: f32 = 0.55;
+const WHEEL_ACCEL_MAX: f32 = 4.0;
+
+/// Remembers a run of mouse-wheel notches so a flick grows the step and a pause
+/// returns it to the system step. Trackpad pixel deltas do not use this.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WheelAccel {
+    last: Option<(Instant, f32)>,
+    gain: f32,
+}
+
+impl Default for WheelAccel {
+    fn default() -> Self {
+        Self {
+            last: None,
+            gain: 1.0,
+        }
+    }
+}
+
+impl WheelAccel {
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Multiplier for this notch. `notches` is the signed line count of the event.
+    pub(crate) fn scale(&mut self, notches: f32, now: Instant) -> f32 {
+        if notches == 0.0 {
+            return self.gain.max(1.0);
+        }
+        let sign = notches.signum();
+        let gain = match self.last {
+            Some((then, previous))
+                if previous == sign && now.saturating_duration_since(then) <= WHEEL_ACCEL_RESET =>
+            {
+                let gap = now.saturating_duration_since(then).as_secs_f32();
+                let window = WHEEL_ACCEL_RESET.as_secs_f32();
+                let urgency = (1.0 - gap / window).clamp(0.0, 1.0);
+                (self.gain + WHEEL_ACCEL_RAMP * urgency).clamp(1.0, WHEEL_ACCEL_MAX)
+            }
+            _ => 1.0,
+        };
+        self.last = Some((now, sign));
+        self.gain = gain;
+        gain
+    }
+}
+
+/// Line-mode notches accelerate. A system "one page per notch" setting stays put.
+pub(crate) fn accelerated_wheel_step(
+    accel: &mut WheelAccel,
+    notches: f32,
+    viewport_extent: f32,
+    now: Instant,
+) -> f32 {
+    let step = content_wheel_step(viewport_extent);
+    if !matches!(system_wheel_scroll_mode(), WheelScrollMode::Lines(_)) || notches == 0.0 {
+        accel.reset();
+        return step;
+    }
+    step * accel.scale(notches, now)
 }
 
 /// The size the Reader gets in a window of the given size.
@@ -1759,6 +1825,31 @@ mod tests {
                 .any(|m| matches!(m, Message::Sidebar(crate::ui::sidebar::Message::Resize(_)))),
             "{messages:?}"
         );
+    }
+
+    #[test]
+    fn wheel_accel_ramps_a_flick_and_resets_after_a_pause_or_reversal() {
+        let mut accel = WheelAccel::default();
+        let start = Instant::now();
+        assert_eq!(accel.scale(-1.0, start), 1.0);
+
+        let second = accel.scale(-1.0, start + Duration::from_millis(40));
+        assert!(second > 1.0 && second < WHEEL_ACCEL_MAX, "{second}");
+        let third = accel.scale(-1.0, start + Duration::from_millis(70));
+        assert!(third > second && third <= WHEEL_ACCEL_MAX, "{third}");
+
+        let mut now = start;
+        let mut gain = 1.0;
+        for _ in 0..16 {
+            now += Duration::from_millis(25);
+            gain = accel.scale(-3.0, now);
+        }
+        assert_eq!(gain, WHEEL_ACCEL_MAX);
+
+        let paused = now + WHEEL_ACCEL_RESET + Duration::from_millis(1);
+        assert_eq!(accel.scale(-1.0, paused), 1.0);
+        let _ = accel.scale(-1.0, paused + Duration::from_millis(20));
+        assert_eq!(accel.scale(1.0, paused + Duration::from_millis(40)), 1.0);
     }
 
     #[test]

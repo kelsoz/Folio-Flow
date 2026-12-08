@@ -159,6 +159,7 @@ struct State {
     last_click: Option<click::Click>,
     /// Click record from before a hand-press, restored if that press becomes a pan.
     hand_click_before: Option<click::Click>,
+    wheel_accel: crate::ui::WheelAccel,
 }
 
 impl<Message> View<'_, Message> {
@@ -274,16 +275,31 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                     state.modifiers.command()
                 };
                 if should_zoom {
+                    state.wheel_accel.reset();
                     publish(Interaction::Zoomed {
                         factor: super::wheel_zoom_factor(*delta),
                         at: position,
                     });
                 } else {
                     let (dx, dy) = match *delta {
-                        mouse::ScrollDelta::Lines { x, y } => (
-                            x * crate::ui::content_wheel_step(bounds.width),
-                            y * crate::ui::content_wheel_step(bounds.height),
-                        ),
+                        mouse::ScrollDelta::Lines { x, y } => {
+                            let notches = if y.abs() >= x.abs() { y } else { x };
+                            let now = std::time::Instant::now();
+                            let gain = if notches != 0.0
+                                && matches!(
+                                    crate::ui::system_wheel_scroll_mode(),
+                                    crate::ui::WheelScrollMode::Lines(_)
+                                ) {
+                                state.wheel_accel.scale(notches, now)
+                            } else {
+                                state.wheel_accel.reset();
+                                1.0
+                            };
+                            (
+                                x * crate::ui::content_wheel_step(bounds.width) * gain,
+                                y * crate::ui::content_wheel_step(bounds.height) * gain,
+                            )
+                        }
                         mouse::ScrollDelta::Pixels { x, y } => (x, y),
                     };
                     let (scroll_dx, scroll_dy) = if state.modifiers.shift() {

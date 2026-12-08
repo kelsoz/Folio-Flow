@@ -86,6 +86,8 @@ pub struct App {
     /// True when this process already has another window. The host updates it.
     sibling_windows: bool,
     pub recent_files: Vec<PathBuf>,
+    /// Welcome card currently under the pointer. Its remove button is hidden otherwise.
+    pub(crate) recent_hover: Option<PathBuf>,
     /// Tabs closed in this window, oldest first. Ctrl+Shift+T reopens the newest.
     pub(crate) closed_tabs: Vec<PathBuf>,
     /// Documents that were open when the app last quit. The welcome button reopens these.
@@ -289,6 +291,7 @@ impl App {
             } else {
                 crate::preferences::load_recent_files()
             },
+            recent_hover: None,
             closed_tabs: Vec::new(),
             last_session_tabs: if cfg!(test) {
                 Vec::new()

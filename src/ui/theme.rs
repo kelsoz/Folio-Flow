@@ -1024,6 +1024,28 @@ pub fn recent_card(palette: Palette, status: button::Status) -> button::Style {
     }
 }
 
+/// Corner control on a welcome recent card. The card only mounts it while hovered.
+pub fn recent_card_remove(palette: Palette, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Pressed => palette.pressed,
+        button::Status::Hovered => palette.hover,
+        _ => Color {
+            a: if palette.is_dark { 0.72 } else { 0.88 },
+            ..palette.surface
+        },
+    };
+    button::Style {
+        background: Some(background.into()),
+        text_color: palette.text,
+        border: Border {
+            color: palette.border,
+            width: 1.0,
+            radius: border::radius(11.0),
+        },
+        ..button::Style::default()
+    }
+}
+
 pub fn ghost_button_motion(
     palette: Palette,
     status: button::Status,

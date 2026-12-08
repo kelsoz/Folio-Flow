@@ -421,6 +421,7 @@ impl App {
     }
 
     pub(super) fn request_open(&mut self, path: PathBuf) -> Task<Message> {
+        self.recent_hover = None;
         if !cfg!(test) && crate::instance::try_activate_existing_document(&path) {
             return Task::none();
         }

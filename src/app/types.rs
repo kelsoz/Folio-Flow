@@ -306,6 +306,13 @@ pub enum Message {
     ToggleMore,
     SetRecentMenu(bool),
     OpenRecent(PathBuf),
+    /// Drop one path from the recent-file list.
+    RemoveRecent(PathBuf),
+    /// The pointer entered or left a welcome-page recent card.
+    RecentCardHover {
+        path: PathBuf,
+        hovered: bool,
+    },
     ClearRecentFiles,
     Export,
     Print,

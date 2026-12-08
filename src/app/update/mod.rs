@@ -366,6 +366,14 @@ impl App {
                 self.close_more_menu();
                 self.request_open(path)
             }
+            Message::RemoveRecent(path) => {
+                self.handle_remove_recent(path);
+                Task::none()
+            }
+            Message::RecentCardHover { path, hovered } => {
+                self.handle_recent_card_hover(path, hovered);
+                Task::none()
+            }
             Message::ClearRecentFiles => {
                 self.handle_clear_recent_files();
                 Task::none()

@@ -1429,6 +1429,7 @@ fn welcome(app: &App, window: Size) -> Element<'_, Message> {
 }
 
 const RECENT_GRID_GAP: f32 = 12.0;
+const RECENT_REMOVE_SIZE: f32 = 22.0;
 const RECENT_CARD_MAX: Size = Size::new(168.0, 138.0);
 const RECENT_CARD_MIN: Size = Size::new(96.0, 88.0);
 
@@ -1506,6 +1507,10 @@ fn recent_label_lines(label: &str, width: f32, size: f32) -> f32 {
     lines.min(2.0)
 }
 
+fn same_recent(left: &std::path::Path, right: &std::path::Path) -> bool {
+    crate::instance::normalize_document_key(left) == crate::instance::normalize_document_key(right)
+}
+
 fn welcome_recent(app: &App, window: Size, content_top: f32) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
@@ -1557,16 +1562,62 @@ fn welcome_recent(app: &App, window: Size, content_top: f32) -> Element<'_, Mess
             .align_x(Center)
             .align_y(Center);
             let full_path = path.to_string_lossy().into_owned();
+            let show_remove = app
+                .recent_hover
+                .as_ref()
+                .is_some_and(|hovered| same_recent(hovered, &path));
+            let hover_path = path.clone();
+            let leave_path = path.clone();
+            let remove_path = path.clone();
             let card = button(body)
                 .width(Length::Fixed(grid.card.width))
                 .height(Length::Fixed(grid.card.height))
                 .padding([pad_y, pad_x])
                 .on_press_maybe(enabled.then(move || Message::OpenRecent(path)))
                 .style(move |_, status| theme::recent_card(palette, status));
-            line = line.push(
-                tooltip(card, hint(palette, full_path), tooltip::Position::Bottom)
+            let card = tooltip(card, hint(palette, full_path), tooltip::Position::Bottom)
+                .gap(6)
+                .delay(Duration::from_millis(400));
+            let card: Element<'_, Message> = if show_remove {
+                let remove = button(
+                    container(Icon::Close.view(11.0, palette.text)).center(RECENT_REMOVE_SIZE),
+                )
+                .width(RECENT_REMOVE_SIZE)
+                .height(RECENT_REMOVE_SIZE)
+                .padding(0)
+                .on_press(Message::RemoveRecent(remove_path))
+                .style(move |_, status| theme::recent_card_remove(palette, status));
+                let overlay = container(
+                    tooltip(
+                        remove,
+                        hint(palette, lang.pick("从最近打开中移除", "Remove from recent")),
+                        tooltip::Position::Bottom,
+                    )
                     .gap(6)
                     .delay(Duration::from_millis(400)),
+                )
+                .width(Fill)
+                .height(Fill)
+                .align_x(iced::Right)
+                .align_y(iced::Top)
+                .padding(6);
+                stack![card, overlay]
+                    .width(Length::Fixed(grid.card.width))
+                    .height(Length::Fixed(grid.card.height))
+                    .into()
+            } else {
+                card.into()
+            };
+            line = line.push(
+                mouse_area(card)
+                    .on_enter(Message::RecentCardHover {
+                        path: hover_path,
+                        hovered: true,
+                    })
+                    .on_exit(Message::RecentCardHover {
+                        path: leave_path,
+                        hovered: false,
+                    }),
             );
         }
         rows = rows.push(line);

@@ -3798,6 +3798,95 @@ fn welcome_lists_recent_documents_and_reopens_the_one_you_pick() {
 }
 
 #[test]
+fn welcome_recent_card_delete_shows_only_while_hovered_and_drops_that_file() {
+    let (mut app, _) = App::boot(Options::default());
+    let dropped = PathBuf::from("C:/notes/brand.pdf");
+    let kept = PathBuf::from("C:/notes/kept.pdf");
+    app.recent_files = vec![dropped.clone(), kept.clone()];
+    let settings = iced::Settings {
+        default_font: ui::font(),
+        ..iced::Settings::default()
+    };
+
+    let mut resting = iced_test::Simulator::with_size(settings.clone(), WINDOW, app.view());
+    resting.click("brand.pdf").unwrap();
+    let opened: Vec<_> = resting.into_messages().collect();
+    assert!(
+        opened
+            .iter()
+            .any(|m| matches!(m, Message::OpenRecent(path) if path == &dropped))
+    );
+    assert!(
+        !opened
+            .iter()
+            .any(|message| matches!(message, Message::RemoveRecent(_)))
+    );
+
+    let mut hover = iced_test::Simulator::with_size(settings.clone(), WINDOW, app.view());
+    let label = hover.find("brand.pdf").expect("recent card label");
+    let label_bounds = label.visible_bounds().unwrap();
+    let on_card = label_bounds.center();
+    hover.point_at(on_card);
+    hover.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+        position: on_card,
+    })]);
+    let hovered: Vec<_> = hover.into_messages().collect();
+    assert!(
+        hovered.iter().any(|message| matches!(
+            message,
+            Message::RecentCardHover { path, hovered: true } if path == &dropped
+        )),
+        "moving onto a recent card should reveal its delete button, got {hovered:?}"
+    );
+
+    let _ = app.update(Message::RecentCardHover {
+        path: dropped.clone(),
+        hovered: true,
+    });
+    assert_eq!(app.recent_hover.as_ref(), Some(&dropped));
+
+    let mut hovered_ui = iced_test::Simulator::with_size(settings, WINDOW, app.view());
+    let label = hovered_ui.find("brand.pdf").expect("hovered recent card");
+    let bounds = label.visible_bounds().unwrap();
+    // The control sits in the card's top-right corner, above the filename.
+    let remove_at = Point::new(bounds.x + bounds.width - 5.0, bounds.y - 69.0);
+    hovered_ui.point_at(remove_at);
+    hovered_ui.simulate([
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+            iced::mouse::Button::Left,
+        )),
+    ]);
+    let removed: Vec<_> = hovered_ui.into_messages().collect();
+    assert!(
+        removed.iter().any(|message| matches!(
+            message,
+            Message::RemoveRecent(path) if path == &dropped
+        )),
+        "the corner button should remove this card, bounds {bounds:?}, click {remove_at:?}, got {removed:?}"
+    );
+    assert!(
+        !removed
+            .iter()
+            .any(|message| matches!(message, Message::OpenRecent(_)))
+    );
+
+    let _ = app.update(Message::RemoveRecent(dropped.clone()));
+    assert_eq!(app.recent_files, vec![kept.clone()]);
+    assert!(app.recent_hover.is_none());
+
+    let _ = app.update(Message::RecentCardHover {
+        path: kept.clone(),
+        hovered: true,
+    });
+    let _ = app.update(Message::RecentCardHover {
+        path: dropped,
+        hovered: false,
+    });
+    assert_eq!(app.recent_hover.as_ref(), Some(&kept));
+}
+
+#[test]
 fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edits() {
     let (mut app, _) = App::boot(Options {
         file: Some(fixture_path()),

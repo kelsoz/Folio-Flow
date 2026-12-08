@@ -1,5 +1,7 @@
 //! Menus, recent files, theme, language, preferences, and system integration.
 
+use std::path::{Path, PathBuf};
+
 use super::super::*;
 
 impl App {
@@ -16,9 +18,33 @@ impl App {
 
     pub(super) fn handle_clear_recent_files(&mut self) {
         self.recent_files.clear();
+        self.recent_hover = None;
         self.recent_menu_open = false;
         if !cfg!(test) {
             let _ = crate::preferences::save_recent_files(&self.recent_files);
+        }
+    }
+
+    pub(super) fn handle_remove_recent(&mut self, path: PathBuf) {
+        self.remove_recent(&path);
+        if self
+            .recent_hover
+            .as_ref()
+            .is_some_and(|hovered| same_recent(hovered, &path))
+        {
+            self.recent_hover = None;
+        }
+    }
+
+    pub(super) fn handle_recent_card_hover(&mut self, path: PathBuf, hovered: bool) {
+        if hovered {
+            self.recent_hover = Some(path);
+        } else if self
+            .recent_hover
+            .as_ref()
+            .is_some_and(|current| same_recent(current, &path))
+        {
+            self.recent_hover = None;
         }
     }
 
@@ -329,4 +355,8 @@ impl App {
             }
         }
     }
+}
+
+fn same_recent(left: &Path, right: &Path) -> bool {
+    crate::instance::normalize_document_key(left) == crate::instance::normalize_document_key(right)
 }

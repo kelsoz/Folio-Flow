@@ -36,7 +36,7 @@ pub enum Message {
 
 use crate::app::{App, Message as AppMessage};
 use crate::ui::icon::Icon;
-use crate::ui::theme::{self, ChromeStyle};
+use crate::ui::theme::{self, ChromeStyle, Palette};
 
 const TAB_FONT_SIZE: f32 = theme::TEXT_CHROME;
 const TAB_HORIZONTAL_PAD: f32 = 24.0;
@@ -622,46 +622,13 @@ pub fn windows_inline_strip<'a>(
             } else {
                 palette.muted
             };
-            let close_btn =
-                button(container(Icon::Close.view(11.0, close_color)).center(CLOSE_BUTTON_SIZE))
-                    .width(CLOSE_BUTTON_SIZE)
-                    .height(CLOSE_BUTTON_SIZE)
-                    .padding(0)
-                    .on_press(AppMessage::Tabs(Message::Close(app.tab_slots[index].id)))
-                    .style(move |_, status| {
-                        let bg = match status {
-                            button::Status::Pressed => Some(palette.pressed),
-                            button::Status::Hovered => Some(Color {
-                                a: if palette.is_dark { 0.65 } else { 0.70 },
-                                ..palette.hover
-                            }),
-                            _ => None,
-                        };
-                        button::Style {
-                            background: bg.map(Into::into),
-                            text_color: palette.text,
-                            border: Border {
-                                radius: border::radius(CLOSE_BUTTON_SIZE / 2.0),
-                                ..Border::default()
-                            },
-                            ..button::Style::default()
-                        }
-                    });
-
-            let close_overlay = container(close_btn)
-                .width(Fill)
-                .height(Fill)
-                .align_x(iced::Left)
-                .align_y(Center)
-                .padding(Padding {
-                    left: CLOSE_BUTTON_INSET_LEFT,
-                    ..Padding::ZERO
-                });
-
-            stack![tab_pressable, close_overlay]
-                .width(Fill)
-                .height(Fill)
-                .into()
+            stack![
+                tab_pressable,
+                tab_close_overlay(palette, close_color, app.tab_slots[index].id)
+            ]
+            .width(Fill)
+            .height(Fill)
+            .into()
         } else {
             tab_pressable
         };
@@ -718,17 +685,9 @@ pub fn windows_inline_strip<'a>(
         let wrapped = if dragging_moved || entry.closing {
             container(hover_tracked).width(item_width).height(Fill)
         } else {
-            container(
-                tooltip(
-                    hover_tracked,
-                    crate::ui::hint(palette, full_label),
-                    tooltip::Position::Bottom,
-                )
-                .gap(6)
-                .delay(Duration::from_millis(350)),
-            )
-            .width(item_width)
-            .height(Fill)
+            container(filename_tooltip(palette, full_label, hover_tracked))
+                .width(item_width)
+                .height(Fill)
         };
 
         row = row.push(wrapped);
@@ -1042,6 +1001,124 @@ fn detach_ghost_layer<'a>(
     )
 }
 
+/// One open document on Windows: the same hover-close and full-name tooltip as a
+/// multi-tab strip, without the accent pill used to distinguish several tabs.
+pub fn windows_single_document<'a>(
+    app: &'a App,
+    id: crate::app::tabs::TabId,
+    title: String,
+    title_color: Color,
+    zone_width: f32,
+    height: f32,
+    can_close: bool,
+) -> Element<'a, AppMessage> {
+    let palette = app.palette;
+    let hovered = can_close && app.hovered_tab == Some(id);
+    let gutter = if can_close {
+        CLOSE_BUTTON_INSET_LEFT + CLOSE_BUTTON_SIZE
+    } else {
+        0.0
+    };
+    let label_width = (zone_width - gutter).max(24.0);
+    let fade_bg = Color {
+        a: 1.0,
+        ..palette.toolbar
+    };
+    let label = crate::ui::surface::fade_text(
+        title.clone(),
+        crate::ui::font(),
+        TAB_FONT_SIZE,
+        title_color,
+        fade_bg,
+        label_width,
+        4.0,
+        false,
+        border::Radius::default(),
+    );
+    let body: Element<'a, AppMessage> = if gutter > 0.0 {
+        Row::new()
+            .push(space().width(gutter).height(Fill))
+            .push(label)
+            .align_y(Center)
+            .width(Fill)
+            .height(Fill)
+            .into()
+    } else {
+        label
+    };
+    let content: Element<'a, AppMessage> = if hovered && zone_width >= 48.0 {
+        stack![body, tab_close_overlay(palette, palette.text, id)]
+            .width(Fill)
+            .height(Fill)
+            .into()
+    } else {
+        body
+    };
+    let tracked = mouse_area(content)
+        .on_enter(AppMessage::Tabs(Message::Hover { id, hovered: true }))
+        .on_exit(AppMessage::Tabs(Message::Hover { id, hovered: false }));
+    container(filename_tooltip(palette, title, tracked))
+        .width(Fill)
+        .height(height)
+        .into()
+}
+
+fn tab_close_overlay<'a>(
+    palette: Palette,
+    color: Color,
+    id: crate::app::tabs::TabId,
+) -> Element<'a, AppMessage> {
+    let close_btn = button(container(Icon::Close.view(11.0, color)).center(CLOSE_BUTTON_SIZE))
+        .width(CLOSE_BUTTON_SIZE)
+        .height(CLOSE_BUTTON_SIZE)
+        .padding(0)
+        .on_press(AppMessage::Tabs(Message::Close(id)))
+        .style(move |_, status| {
+            let bg = match status {
+                button::Status::Pressed => Some(palette.pressed),
+                button::Status::Hovered => Some(Color {
+                    a: if palette.is_dark { 0.65 } else { 0.70 },
+                    ..palette.hover
+                }),
+                _ => None,
+            };
+            button::Style {
+                background: bg.map(Into::into),
+                text_color: palette.text,
+                border: Border {
+                    radius: border::radius(CLOSE_BUTTON_SIZE / 2.0),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            }
+        });
+    container(close_btn)
+        .width(Fill)
+        .height(Fill)
+        .align_x(iced::Left)
+        .align_y(Center)
+        .padding(Padding {
+            left: CLOSE_BUTTON_INSET_LEFT,
+            ..Padding::ZERO
+        })
+        .into()
+}
+
+fn filename_tooltip<'a>(
+    palette: Palette,
+    label: String,
+    content: impl Into<Element<'a, AppMessage>>,
+) -> Element<'a, AppMessage> {
+    tooltip(
+        content,
+        crate::ui::hint(palette, label),
+        tooltip::Position::Bottom,
+    )
+    .gap(6)
+    .delay(Duration::from_millis(350))
+    .into()
+}
+
 /// Renders a tab pill surface with Chrome-style right-edge fade-out (~1–2 chars
 /// wide) when the title overflows, avoiding `"..."` ellipsis overhead.
 fn tab_label_surface<'a>(
@@ -1201,6 +1278,85 @@ mod tests {
         let (left_closed, right_closed) = bar_insets(&app, 1280.0);
         assert_eq!(left_closed, theme::edge(1280.0));
         assert_eq!(right_closed, theme::edge(1280.0));
+    }
+
+    #[test]
+    fn windows_single_document_closes_on_hover_and_keeps_the_full_name() {
+        use iced::Point;
+
+        let (mut app, _) = App::boot(Options {
+            chrome: Some(ChromeStyle::Windows),
+            ..Options::default()
+        });
+        let title = "王宠《游包山集》(A4 打印) 2.pdf".to_string();
+        let slot = crate::app::tabs::TabSlot::active(title.clone(), Some("notes.pdf".into()));
+        let id = slot.id;
+        app.tab_slots = vec![slot];
+        app.active_tab_id = Some(id);
+        app.hovered_tab = Some(id);
+
+        let element =
+            windows_single_document(&app, id, title.clone(), app.palette.text, 160.0, 30.0, true);
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::ui::font(),
+                ..iced::Settings::default()
+            },
+            Size::new(160.0, 30.0),
+            element,
+        );
+        ui.click(title.as_str())
+            .expect("the full filename stays available");
+        let _ = ui.into_messages();
+        let hovered =
+            windows_single_document(&app, id, title.clone(), app.palette.text, 160.0, 30.0, true);
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::ui::font(),
+                ..iced::Settings::default()
+            },
+            Size::new(160.0, 30.0),
+            hovered,
+        );
+        let close_at = Point::new(14.0, 15.0);
+        ui.point_at(close_at);
+        ui.simulate([
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+        ]);
+        let before_close: Vec<_> = ui.into_messages().collect();
+        assert!(
+            before_close
+                .iter()
+                .any(|m| matches!(m, AppMessage::Tabs(Message::Close(closed)) if *closed == id)),
+            "hovering a single document should expose the same close button, got {before_close:?}"
+        );
+
+        app.hovered_tab = None;
+        let resting =
+            windows_single_document(&app, id, title.clone(), app.palette.text, 160.0, 30.0, true);
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::ui::font(),
+                ..iced::Settings::default()
+            },
+            Size::new(160.0, 30.0),
+            resting,
+        );
+        let position = Point::new(80.0, 15.0);
+        ui.point_at(position);
+        ui.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+            position,
+        })]);
+        let entered: Vec<_> = ui.into_messages().collect();
+        assert!(
+            entered.iter().any(
+                |m| matches!(m, AppMessage::Tabs(Message::Hover { id: hovered, hovered: true }) if *hovered == id)
+            ),
+            "the single document tab should track hover like the multi-tab strip, got {entered:?}"
+        );
     }
 
     #[test]

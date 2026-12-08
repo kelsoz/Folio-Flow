@@ -45,35 +45,47 @@ pub(super) fn file_capsule_for(
     };
     let zone_width = (capsule_width - WIN_LEFT_LEADING - trailing).max(48.0);
 
+    let (title_text, title_color) = match (doc, app.opening_path()) {
+        (_, Some(path)) => (
+            lang.opening_file(&path.file_name().unwrap_or_default().to_string_lossy()),
+            palette.muted,
+        ),
+        (Some(doc), None) => (
+            format!(
+                "{}{}",
+                if app.is_dirty() { "● " } else { "" },
+                doc.path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| doc.title.clone()),
+            ),
+            palette.text,
+        ),
+        (None, None) => (
+            lang.pick("打开 PDF 或图片", "Open PDF or image")
+                .to_string(),
+            palette.muted,
+        ),
+    };
     let middle: Element<'_, Message> = if app.tab_slots.len() > 1 {
         block_window_drag(crate::ui::tabs::windows_inline_strip(
             app,
             zone_width,
             theme::CONTROL,
         ))
+    } else if doc.is_some()
+        && let Some(slot) = app.tab_slots.iter().find(|slot| !slot.closing)
+    {
+        block_window_drag(crate::ui::tabs::windows_single_document(
+            app,
+            slot.id,
+            title_text,
+            title_color,
+            zone_width,
+            theme::CONTROL,
+            true,
+        ))
     } else {
-        let (title_text, title_color) = match (doc, app.opening_path()) {
-            (_, Some(path)) => (
-                lang.opening_file(&path.file_name().unwrap_or_default().to_string_lossy()),
-                palette.muted,
-            ),
-            (Some(doc), None) => (
-                format!(
-                    "{}{}",
-                    if app.is_dirty() { "● " } else { "" },
-                    doc.path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| doc.title.clone()),
-                ),
-                palette.text,
-            ),
-            (None, None) => (
-                lang.pick("打开 PDF 或图片", "Open PDF or image")
-                    .to_string(),
-                palette.muted,
-            ),
-        };
         let fade_bg = Color {
             a: 1.0,
             ..palette.toolbar

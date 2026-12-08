@@ -1209,6 +1209,11 @@ mod tests {
             crate::app::tabs::TabSlot::demo("王宠《游包山集》(A4 打印) 2.pdf", false),
         ];
         app.active_tab_id = app.tab_slots.first().map(|slot| slot.id);
+        // An empty window starts with the sidebar collapsed. Open it here so the
+        // inset still accounts for the sidebar beside the tab bar.
+        app.sidebar.open = true;
+        app.motion.sidebar.value = 1.0;
+        app.motion.sidebar.target = 1.0;
         assert_eq!(app.secondary_toolbar_height(), theme::TAB_BAR_HEIGHT);
 
         let (left_open, right_open) = bar_insets(&app, 1280.0);

@@ -3070,7 +3070,37 @@ fn language_switch_updates_toasts_and_views() {
     );
 
     app.more_open = true;
+    app.sidebar.open = true;
+    app.motion.sidebar.value = 1.0;
+    app.motion.sidebar.target = 1.0;
     let size = Size::new(1600.0, 900.0);
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            app.view(),
+        );
+        assert!(ui.find("No document open").is_ok());
+        assert!(ui.find("Settings…").is_ok());
+        assert!(ui.find("Close Document").is_ok());
+        assert!(ui.find("Export…").is_ok());
+    }
+
+    // The empty window keeps the sidebar collapsed. A document brings the
+    // translated page and bookmark labels back.
+    app.tab.viewer.set_document(Arc::new(engine::DocInfo {
+        id: 1,
+        path: PathBuf::new(),
+        title: String::new(),
+        pages: vec![engine::PageSize {
+            width: 612.0,
+            height: 792.0,
+        }],
+        outline: Vec::new(),
+    }));
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings {
             default_font: ui::font(),
@@ -3079,12 +3109,8 @@ fn language_switch_updates_toasts_and_views() {
         size,
         app.view(),
     );
-    assert!(ui.find("No document open").is_ok());
     assert!(ui.find("Pages").is_ok());
     assert!(ui.find("Bookmarks").is_ok());
-    assert!(ui.find("Settings…").is_ok());
-    assert!(ui.find("Close Document").is_ok());
-    assert!(ui.find("Export…").is_ok());
 }
 
 #[test]

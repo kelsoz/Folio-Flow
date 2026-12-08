@@ -1445,14 +1445,9 @@ fn recent_grid(count: usize, bounds: Size) -> RecentGrid {
     let mut best: Option<(i32, i32, i32, i32, usize)> = None;
     for columns in 1..=count {
         let rows = count.div_ceil(columns);
-        let gaps_x = RECENT_GRID_GAP * (columns - 1) as f32;
-        let gaps_y = RECENT_GRID_GAP * (rows - 1) as f32;
-        let card_w = ((bounds.width - gaps_x) / columns as f32)
-            .max(36.0)
-            .min(RECENT_CARD_MAX.width);
-        let card_h = ((bounds.height - gaps_y) / rows as f32)
-            .max(32.0)
-            .min(RECENT_CARD_MAX.height);
+        let card = recent_card_size(bounds, columns, rows);
+        let card_w = card.width;
+        let card_h = card.height;
         let readable =
             i32::from(card_w >= RECENT_CARD_MIN.width && card_h >= RECENT_CARD_MIN.height);
         let size_bucket = card_w.min(card_h) as i32;
@@ -1467,19 +1462,20 @@ fn recent_grid(count: usize, bounds: Size) -> RecentGrid {
     }
     let columns = best.map(|best| best.4).unwrap_or(1);
     let rows = count.div_ceil(columns);
-    let gaps_x = RECENT_GRID_GAP * (columns - 1) as f32;
-    let gaps_y = RECENT_GRID_GAP * (rows - 1) as f32;
-    let card_w = ((bounds.width - gaps_x) / columns as f32)
-        .max(36.0)
-        .min(RECENT_CARD_MAX.width);
-    let card_h = ((bounds.height - gaps_y) / rows as f32)
-        .max(32.0)
-        .min(RECENT_CARD_MAX.height);
     RecentGrid {
         columns,
         rows,
-        card: Size::new(card_w, card_h),
+        card: recent_card_size(bounds, columns, rows),
     }
+}
+
+fn recent_card_size(bounds: Size, columns: usize, rows: usize) -> Size {
+    let gaps_x = RECENT_GRID_GAP * columns.saturating_sub(1) as f32;
+    let gaps_y = RECENT_GRID_GAP * rows.saturating_sub(1) as f32;
+    Size::new(
+        ((bounds.width - gaps_x) / columns.max(1) as f32).clamp(36.0, RECENT_CARD_MAX.width),
+        ((bounds.height - gaps_y) / rows.max(1) as f32).clamp(32.0, RECENT_CARD_MAX.height),
+    )
 }
 
 fn welcome_recent_bounds(window: Size, content_top: f32) -> Size {
@@ -1743,6 +1739,8 @@ mod tests {
     fn outline_sidebar_captures_wheel_for_smooth_scrolling() {
         let (mut app, _) = App::boot(Options::default());
         app.sidebar.open = true;
+        app.motion.sidebar.value = 1.0;
+        app.motion.sidebar.target = 1.0;
         app.sidebar.show(sidebar::Tab::Outline);
         let doc = Arc::new(DocInfo {
             id: 1,
@@ -2186,12 +2184,14 @@ mod tests {
             ui.simulate([iced::Event::Mouse(mouse::Event::CursorMoved { position })]);
         };
 
-        // 2. Hovering "最近打开" emits SetRecentMenu(true).
+        // 2. Hovering the File menu's "最近打开" emits SetRecentMenu(true).
+        // The welcome page uses the same words for its section title, so the row
+        // is the one directly under "打开…".
         let mut ui = iced_test::Simulator::with_size(settings.clone(), window, app.view());
-        let recent_trigger = ui.find("最近打开").expect("Recent menu item is rendered");
-        let trigger_center = recent_trigger.visible_bounds().unwrap().center();
         let open_item = ui.find("打开…").expect("Open menu item is rendered");
-        let open_center = open_item.visible_bounds().unwrap().center();
+        let open_bounds = open_item.visible_bounds().unwrap();
+        let open_center = open_bounds.center();
+        let trigger_center = Point::new(open_center.x, open_center.y + open_bounds.height + 3.0);
         move_to(&mut ui, trigger_center);
         let messages: Vec<_> = ui.into_messages().collect();
         assert!(
@@ -2206,12 +2206,18 @@ mod tests {
         assert!(app.recent_menu_open);
 
         let mut ui = iced_test::Simulator::with_size(settings.clone(), window, app.view());
-        let entry = ui.find("report.pdf").expect("first recent entry shown");
-        assert!(ui.find("slides.pdf").is_ok());
-        assert!(ui.find("清除最近记录").is_ok());
-
-        // Move across the gap from trigger to submenu entry without collapsing.
-        let entry_center = entry.visible_bounds().unwrap().center();
+        let clear_recent = ui
+            .find("清除最近记录")
+            .expect("clear recent is in the submenu");
+        // Welcome cards repeat the filenames. The first submenu row lines up with
+        // the trigger and shares its column with "清除最近记录".
+        let clear_bounds = clear_recent.visible_bounds().unwrap();
+        // Two menu rows and the divider sit between the first file and Clear Recent.
+        let pitch = clear_bounds.height + 17.0;
+        let entry_center = Point::new(
+            clear_bounds.center().x,
+            clear_bounds.center().y - 2.0 * pitch - 4.0,
+        );
         move_to(&mut ui, trigger_center);
         move_to(
             &mut ui,

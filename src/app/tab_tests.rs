@@ -671,6 +671,52 @@ fn ctrl_shift_t_reopens_the_newest_closed_tab_then_the_one_before_it() {
 }
 
 #[test]
+fn ctrl_w_quits_on_the_last_document_and_the_tab_button_keeps_the_window() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |app| app.document().is_some());
+    let id = app.tab_slots[0].id;
+    let path = app.document().unwrap().path.clone();
+
+    let quit = app.key_pressed(
+        Key::Character("w".into()),
+        keyboard::Modifiers::COMMAND,
+    );
+    assert!(
+        quit.units() > 0 && app.document().is_some() && app.dialog.is_none(),
+        "Ctrl+W on the only document quits the window instead of opening the welcome screen"
+    );
+    assert!(app.closed_tabs.is_empty());
+    assert_eq!(app.tab_slots.len(), 1);
+
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Close(id)));
+    assert!(app.document().is_none());
+    assert!(app.tab_slots.is_empty());
+    assert_eq!(app.closed_tabs, vec![path]);
+
+    let sample = fixture_path();
+    let next = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/geometry.pdf");
+    let (mut app, _) = App::boot(Options::default());
+    let _ = app.update(Message::Open(Some(sample.clone())));
+    settle(&mut app, |app| app.document().is_some());
+    let _ = app.update(Message::Open(Some(next.clone())));
+    settle(&mut app, |app| {
+        app.document().is_some_and(|doc| doc.path == next)
+    });
+    let _ = app.key_pressed(
+        Key::Character("w".into()),
+        keyboard::Modifiers::COMMAND,
+    );
+    assert_eq!(
+        app.document().map(|doc| doc.path.as_path()),
+        Some(sample.as_path())
+    );
+    assert_eq!(app.tab_slots.len(), 1);
+}
+
+#[test]
 fn welcome_reopens_the_tabs_that_were_open_at_quit_not_tabs_closed_in_session() {
     let sample = fixture_path();
     let next = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/geometry.pdf");

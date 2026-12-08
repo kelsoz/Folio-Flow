@@ -144,7 +144,6 @@ impl ShortcutAction {
                 crate::ui::tabs::Message::SelectNumbered(number),
             )),
             Self::CopyDocumentPath => Some(Message::CopyDocumentPath),
-            Self::CloseTab => Some(Message::CloseDocument),
             Self::ZoomStep(step) => Some(Message::ZoomStep(step)),
             Self::ZoomReset => Some(Message::ZoomReset),
             Self::NavigateBack => Some(Message::NavigateBack),

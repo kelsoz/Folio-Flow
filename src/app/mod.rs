@@ -1182,9 +1182,13 @@ fn window_input(source: window::Id, message: Message) -> Option<Message> {
 }
 
 fn maximized_state_task(id: window::Id, revision: u64) -> Task<Message> {
-    window::is_maximized(id).map(move |maximized| Message::WindowMaximized {
-        revision,
-        maximized,
+    window::is_minimized(id).then(move |minimized| {
+        let minimized = minimized == Some(true);
+        window::is_maximized(id).map(move |maximized| Message::WindowMaximized {
+            revision,
+            maximized,
+            minimized,
+        })
     })
 }
 

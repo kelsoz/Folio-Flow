@@ -239,8 +239,9 @@ impl App {
             Message::WindowMaximized {
                 revision,
                 maximized,
+                minimized,
             } => {
-                self.handle_window_maximized(revision, maximized);
+                self.handle_window_maximized(revision, maximized, minimized);
                 Task::none()
             }
             Message::WindowAction(action) => self.handle_window_action(action),

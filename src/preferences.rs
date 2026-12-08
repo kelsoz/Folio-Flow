@@ -83,6 +83,14 @@ const MIN_SAVED_WINDOW_WIDTH: f32 = 560.0;
 const MIN_SAVED_WINDOW_HEIGHT: f32 = 380.0;
 const MAX_SAVED_WINDOW_WIDTH: f32 = 3840.0;
 const MAX_SAVED_WINDOW_HEIGHT: f32 = 2400.0;
+/// Windows parks a minimized window at -32000 physical pixels. At 300% scale
+/// that is still about -10667 logical pixels, far past any real monitor.
+const ICONIC_COORDINATE: f32 = -10_000.0;
+
+/// Windows writes this kind of origin while the window is minimized.
+pub(crate) fn position_is_iconic(x: f32, y: f32) -> bool {
+    x <= ICONIC_COORDINATE || y <= ICONIC_COORDINATE
+}
 
 /// Persisted window restore size and maximized state (OS handles window position).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -126,6 +134,15 @@ impl WindowPreferences {
         if !matches!((self.x, self.y), (Some(x), Some(y)) if x.is_finite() && y.is_finite()) {
             self.x = None;
             self.y = None;
+        }
+        if let (Some(x), Some(y)) = (self.x, self.y)
+            && position_is_iconic(x, y)
+        {
+            self.x = None;
+            self.y = None;
+            self.width = DEFAULT_WINDOW_WIDTH;
+            self.height = DEFAULT_WINDOW_HEIGHT;
+            self.maximized = false;
         }
         self
     }
@@ -897,6 +914,20 @@ mod tests {
         assert!(bad.maximized);
         assert_eq!(bad.x, None);
         assert_eq!(bad.y, None);
+
+        let iconic = super::WindowPreferences {
+            width: 560.0,
+            height: 380.0,
+            maximized: false,
+            x: Some(-21333.334),
+            y: Some(-21333.334),
+        }
+        .sanitized();
+        assert_eq!(iconic.width, defaults.width);
+        assert_eq!(iconic.height, defaults.height);
+        assert!(!iconic.maximized);
+        assert_eq!(iconic.x, None);
+        assert_eq!(iconic.y, None);
 
         let tiny = super::WindowPreferences {
             width: 100.0,

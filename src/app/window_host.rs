@@ -1088,18 +1088,22 @@ impl WindowHost {
         let saved_prefs = app.window_rt.saved;
         let save_pos = !cfg!(test) && !app.window_maximized;
         tasks.push(if save_pos {
-            window::position(id).then(move |pos| {
-                if let Some(point) = pos {
-                    let mut prefs = saved_prefs;
-                    prefs.x = Some(point.x);
-                    prefs.y = Some(point.y);
-                    let _ = crate::preferences::save_window_preferences(prefs);
+            window::is_minimized(id).then(move |minimized| {
+                if minimized == Some(true) {
+                    let _ = crate::preferences::save_window_preferences(saved_prefs);
+                    return close_native_window(id, closing_last);
                 }
-                if closing_last {
-                    iced::exit()
-                } else {
-                    window::close(id)
-                }
+                window::position(id).then(move |pos| {
+                    if let Some(point) = pos {
+                        let mut prefs = saved_prefs;
+                        if !crate::preferences::position_is_iconic(point.x, point.y) {
+                            prefs.x = Some(point.x);
+                            prefs.y = Some(point.y);
+                        }
+                        let _ = crate::preferences::save_window_preferences(prefs);
+                    }
+                    close_native_window(id, closing_last)
+                })
             })
         } else if closing_last {
             // Exit with the last native window still registered. Closing it
@@ -1126,6 +1130,16 @@ impl WindowHost {
         } else {
             iced::widget::space().into()
         }
+    }
+}
+
+fn close_native_window(id: window::Id, closing_last: bool) -> Task<HostMessage> {
+    if closing_last {
+        // Exit with the last native window still registered. Closing it
+        // first can leave the daemon with no window to wake the loop.
+        iced::exit()
+    } else {
+        window::close(id)
     }
 }
 
@@ -1157,7 +1171,10 @@ pub(super) fn run(options: Options) -> iced::Result {
     crate::trace::mark("host starting");
     let saved = crate::preferences::load_window_preferences();
     let position = match (saved.x, saved.y) {
-        (Some(x), Some(y)) if options.window_size.is_none() => {
+        (Some(x), Some(y))
+            if options.window_size.is_none()
+                && native_window::saved_origin_on_screen(x, y, saved.width, saved.height) =>
+        {
             window::Position::Specific(Point::new(x, y))
         }
         _ => window::Position::Default,

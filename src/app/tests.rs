@@ -359,21 +359,29 @@ fn animate_drains_pending_engine_events_before_sync() {
 
     let before_received = app.tab.viewer.wanted(0..0).received;
 
-    // Wait until the worker emits at least one tile and flags `pending`.
+    // The worker also emits thumbnails and text. Those set `pending` without
+    // increasing `received`, so keep draining until a tile actually lands.
+    let frame = Instant::now() + Duration::from_millis(500);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !app.tab.pending.load(Ordering::Acquire) {
+    let after_received = loop {
         assert!(
             Instant::now() < deadline,
-            "engine should emit events after jumping"
+            "engine should emit a tile after jumping"
         );
-        std::thread::sleep(Duration::from_millis(2));
-    }
-
-    let _ = app.update(Message::Animate(
-        Instant::now() + Duration::from_millis(500),
-    ));
+        while !app.tab.pending.load(Ordering::Acquire) {
+            assert!(
+                Instant::now() < deadline,
+                "engine should emit events after jumping"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let _ = app.update(Message::Animate(frame));
+        let received = app.tab.viewer.wanted(0..0).received;
+        if received > before_received {
+            break received;
+        }
+    };
     assert!(!app.tab.viewer.scrolling());
-    let after_received = app.tab.viewer.wanted(0..0).received;
     assert!(
         after_received > before_received,
         "Animate must drain pending engine tiles before sync ({after_received} <= {before_received})"
@@ -2281,6 +2289,7 @@ fn maximize_icon_changes_only_from_system_state() {
     let _ = app.update(Message::WindowMaximized {
         revision: 0,
         maximized: true,
+        minimized: false,
     });
     assert!(app.window_maximized);
 
@@ -2290,12 +2299,14 @@ fn maximize_icon_changes_only_from_system_state() {
     let _ = app.update(Message::WindowMaximized {
         revision: 0,
         maximized: false,
+        minimized: false,
     });
     assert!(app.window_maximized);
 
     let _ = app.update(Message::WindowMaximized {
         revision: 1,
         maximized: false,
+        minimized: false,
     });
     assert!(!app.window_maximized);
 
@@ -2303,10 +2314,12 @@ fn maximize_icon_changes_only_from_system_state() {
     let _ = app.update(Message::WindowMaximized {
         revision: 1,
         maximized: true,
+        minimized: false,
     });
     let _ = app.update(Message::WindowMaximized {
         revision: 2,
         maximized: true,
+        minimized: false,
     });
     assert!(app.window_maximized);
 
@@ -2314,11 +2327,37 @@ fn maximize_icon_changes_only_from_system_state() {
     let _ = app.update(Message::WindowMaximized {
         revision: 2,
         maximized: false,
+        minimized: false,
     });
     let _ = app.update(Message::WindowMaximized {
         revision: 3,
         maximized: false,
+        minimized: false,
     });
+    assert!(!app.window_maximized);
+}
+
+#[test]
+fn minimized_state_does_not_replace_saved_geometry() {
+    let (mut app, _) = App::boot(Options::default());
+    app.window_rt.saved = crate::preferences::WindowPreferences {
+        width: 1440.0,
+        height: 920.0,
+        maximized: false,
+        x: Some(80.0),
+        y: Some(40.0),
+    };
+    app.window_size = Size::new(160.0, 28.0);
+    let revision = app.window_rt.state_revision;
+    let _ = app.update(Message::WindowMaximized {
+        revision,
+        maximized: false,
+        minimized: true,
+    });
+    assert_eq!(app.window_rt.saved.width, 1440.0);
+    assert_eq!(app.window_rt.saved.height, 920.0);
+    assert_eq!(app.window_rt.saved.x, Some(80.0));
+    assert_eq!(app.window_rt.saved.y, Some(40.0));
     assert!(!app.window_maximized);
 }
 

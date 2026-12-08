@@ -151,8 +151,18 @@ impl App {
         ])
     }
 
-    pub(super) fn handle_window_maximized(&mut self, revision: u64, maximized: bool) {
+    pub(super) fn handle_window_maximized(
+        &mut self,
+        revision: u64,
+        maximized: bool,
+        minimized: bool,
+    ) {
         if revision == self.window_rt.state_revision {
+            // A minimized window reports a sentinel origin and a tiny size.
+            // Keep the last restored geometry until Windows restores it.
+            if minimized {
+                return;
+            }
             self.window_maximized = maximized;
             let now = Instant::now();
             if let Some(until) = self.window_rt.pending_initial_maximize_until {

@@ -40,6 +40,20 @@ pub(crate) fn current_scroll_phase() -> crate::motion::TrackpadScrollPhase {
     crate::motion::TrackpadScrollPhase::Direct
 }
 
+/// Whether a saved logical window rect meets a monitor. Iconic coordinates are
+/// rejected earlier, while the preferences are loaded.
+pub(crate) fn saved_origin_on_screen(x: f32, y: f32, width: f32, height: f32) -> bool {
+    #[cfg(windows)]
+    {
+        windows::saved_origin_on_screen(x, y, width, height)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y, width, height);
+        true
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn install_trackpad_sink(sink: Box<dyn Fn(TrackpadGesture) + Send + Sync>) {
     macos::install_trackpad_sink(sink);

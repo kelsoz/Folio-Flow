@@ -26,6 +26,31 @@ pub(crate) fn window_border_color(palette: Palette) -> u32 {
     colorref(palette.border)
 }
 
+/// The saved logical rect has to meet a monitor. A disconnected display leaves
+/// the origin off-screen, and the next launch would otherwise open there.
+#[cfg(windows)]
+pub(crate) fn saved_origin_on_screen(x: f32, y: f32, width: f32, height: f32) -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+    use windows::Win32::UI::HiDpi::GetDpiForSystem;
+
+    if !x.is_finite() || !y.is_finite() || width <= 0.0 || height <= 0.0 {
+        return false;
+    }
+    let scale = unsafe { GetDpiForSystem() }.max(96) as f32 / 96.0;
+    let rect = RECT {
+        left: (x * scale).round() as i32,
+        top: (y * scale).round() as i32,
+        right: ((x + width) * scale).round() as i32,
+        bottom: ((y + height) * scale).round() as i32,
+    };
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return false;
+    }
+    // SAFETY: `rect` is a local value and the call does not retain it.
+    !unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) }.is_invalid()
+}
+
 /// `DWMWA_COLOR_DEFAULT`: let DWM paint the frame. With "accent color on title
 /// bars and window borders" enabled, DWM itself uses the accent only while the
 /// window is active. macOS has no such setting.

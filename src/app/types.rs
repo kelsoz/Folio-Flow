@@ -248,6 +248,7 @@ pub enum Message {
     WindowMaximized {
         revision: u64,
         maximized: bool,
+        minimized: bool,
     },
     OpenDialog,
     Open(Option<PathBuf>),

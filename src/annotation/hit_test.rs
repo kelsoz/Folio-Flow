@@ -10,6 +10,7 @@ use iced::Size;
 
 use super::geometry::{PaperFrame, VisPoint, VisRect};
 use super::model::{Annotation, Shape};
+use super::paths;
 
 /// Base screen-pixel hit tolerance around thin strokes.
 pub const HIT_TOLERANCE_PX: f32 = 6.0;
@@ -91,6 +92,13 @@ pub fn hit_annotation(
             if points.is_empty() {
                 return false;
             }
+            // Widen to the thickest sample. Never tighter than the nominal
+            // stroke, so a light pen stroke stays as easy to grab as a mouse stroke.
+            let max_factor = points
+                .iter()
+                .map(|(_, pressure)| paths::pressure_width_factor(*pressure))
+                .fold(1.0, f32::max);
+            let tol = tf.px_to_vis(stroke_px * 0.5 * max_factor + HIT_TOLERANCE_PX);
             if points.len() == 1 {
                 return point.distance(tf.norm_to_vis(points[0].0)) <= tol;
             }
@@ -130,7 +138,7 @@ mod tests {
     use iced::{Point, Rectangle};
 
     use super::*;
-    use crate::annotation::geometry::NormPoint;
+    use crate::annotation::geometry::{NormPoint, VisPoint};
     use crate::annotation::model::{AnnotationId, AnnotationStyle};
 
     fn tf() -> PaperFrame {
@@ -205,5 +213,30 @@ mod tests {
             tf,
             page
         ));
+    }
+
+    #[test]
+    fn heavy_pen_pressure_widens_the_freehand_hit_area() {
+        let tf = tf();
+        let page = Size::new(600.0, 800.0);
+        let style = AnnotationStyle {
+            stroke_width: 40.0,
+            ..AnnotationStyle::default_shape()
+        };
+        let stroke = |pressure: f32| Annotation {
+            id: AnnotationId(3),
+            shape: Shape::Freehand {
+                points: vec![
+                    (NormPoint::new(0.2, 0.5), pressure),
+                    (NormPoint::new(0.8, 0.5), pressure),
+                ],
+            },
+            style,
+            rotation: 0.0,
+        };
+        // 28px off the stroke: outside the nominal radius, inside the 2x heavy radius.
+        let beside = VisPoint::new(0.375, 0.5 + 28.0 / 800.0);
+        assert!(hit_annotation(&stroke(1.0), beside, tf, page));
+        assert!(!hit_annotation(&stroke(0.5), beside, tf, page));
     }
 }

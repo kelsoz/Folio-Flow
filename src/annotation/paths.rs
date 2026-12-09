@@ -157,6 +157,90 @@ pub fn emit_smooth_freehand<S: PathSink>(sink: &mut S, pts: &[Point]) {
     }
 }
 
+/// Pressure stored for mouse strokes and for ink saved before stylus support.
+/// A factor of 1 maps this value back to the tool's nominal stroke width.
+pub const NOMINAL_PRESSURE: f32 = 0.5;
+/// Lightest stroke relative to the nominal width. Keeps a light touch visible.
+const MIN_PRESSURE_FACTOR: f32 = 0.15;
+/// Heaviest stroke relative to the nominal width.
+const MAX_PRESSURE_FACTOR: f32 = 2.0;
+
+/// Width multiplier for a stored pressure. `0.5` stays `1.0`, so old strokes
+/// keep the width they were drawn with.
+pub fn pressure_width_factor(pressure: f32) -> f32 {
+    (pressure / NOMINAL_PRESSURE).clamp(MIN_PRESSURE_FACTOR, MAX_PRESSURE_FACTOR)
+}
+
+/// Circle radius, in the same pixels as `stroke_px`, for one freehand sample.
+pub fn ribbon_radius(stroke_px: f32, pressure: f32) -> f32 {
+    stroke_px * 0.5 * pressure_width_factor(pressure)
+}
+
+/// `true` when every sample is the mouse default, so the stroke can stay a
+/// single uniform outline.
+pub fn freehand_is_uniform(points: &[(NormPoint, f32)]) -> bool {
+    points
+        .iter()
+        .all(|(_, pressure)| (*pressure - NOMINAL_PRESSURE).abs() <= 1e-3)
+}
+
+/// One sample of a variable-width stroke, in screen pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct RibbonPoint {
+    pub at: Point,
+    pub radius: f32,
+}
+
+/// Fills a round-capped ribbon. Each sample is a circle, and consecutive
+/// samples are joined by their external tangents.
+pub fn emit_pressure_ribbon<S: PathSink>(sink: &mut S, points: &[RibbonPoint]) {
+    for point in points {
+        if point.radius > 0.05 {
+            emit_ellipse(sink, point.at.x, point.at.y, point.radius, point.radius);
+        }
+    }
+    for pair in points.windows(2) {
+        let Some(quad) = tangent_quad(pair[0].at, pair[0].radius, pair[1].at, pair[1].radius)
+        else {
+            continue;
+        };
+        // Same winding as `emit_ellipse` (top → right → bottom → left) so the
+        // overlapping circles and quads fill as a union under the nonzero rule.
+        sink.move_to(quad[0].x, quad[0].y);
+        sink.line_to(quad[3].x, quad[3].y);
+        sink.line_to(quad[2].x, quad[2].y);
+        sink.line_to(quad[1].x, quad[1].y);
+        sink.close();
+    }
+}
+
+/// External-tangent quad between two circles: left start, left end, right end, right start.
+fn tangent_quad(a: Point, ra: f32, b: Point, rb: f32) -> Option<[Point; 4]> {
+    if ra <= 0.05 || rb <= 0.05 {
+        return None;
+    }
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let distance = dx.hypot(dy);
+    if distance < 0.05 || (ra - rb).abs() >= distance {
+        return None;
+    }
+    let ux = dx / distance;
+    let uy = dy / distance;
+    let px = -uy;
+    let py = ux;
+    let adj = (ra - rb) / distance;
+    let side = (1.0 - adj * adj).sqrt();
+    let left = (px * side + ux * adj, py * side + uy * adj);
+    let right = (-px * side + ux * adj, -py * side + uy * adj);
+    Some([
+        Point::new(a.x + left.0 * ra, a.y + left.1 * ra),
+        Point::new(b.x + left.0 * rb, b.y + left.1 * rb),
+        Point::new(b.x + right.0 * rb, b.y + right.1 * rb),
+        Point::new(a.x + right.0 * ra, a.y + right.1 * ra),
+    ])
+}
+
 /// Emits a single closed Bezier path combining a rounded bubble card/capsule
 /// with its C1-continuous concave pointer beak (zero overlap seam).
 pub fn emit_bubble<S: PathSink>(
@@ -397,4 +481,42 @@ pub fn bubble_shadow_steps(
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nominal_pressure_keeps_the_tool_width_and_extremes_differ() {
+        assert!((pressure_width_factor(NOMINAL_PRESSURE) - 1.0).abs() < 1e-4);
+        assert!((pressure_width_factor(1.0) - MAX_PRESSURE_FACTOR).abs() < 1e-4);
+        assert!((pressure_width_factor(0.0) - MIN_PRESSURE_FACTOR).abs() < 1e-4);
+        let stroke = 10.0;
+        let light = ribbon_radius(stroke, 0.2);
+        let heavy = ribbon_radius(stroke, 1.0);
+        assert!(heavy > light);
+        assert!((ribbon_radius(stroke, NOMINAL_PRESSURE) - stroke * 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn equal_circles_get_a_parallel_tangent_quad() {
+        let quad = tangent_quad(Point::new(0.0, 0.0), 10.0, Point::new(100.0, 0.0), 10.0)
+            .expect("tangent");
+        assert!((quad[0].y - 10.0).abs() < 1e-3 && (quad[0].x).abs() < 1e-3);
+        assert!((quad[1].y - 10.0).abs() < 1e-3 && (quad[1].x - 100.0).abs() < 1e-3);
+        assert!((quad[2].y + 10.0).abs() < 1e-3 && (quad[2].x - 100.0).abs() < 1e-3);
+        assert!((quad[3].y + 10.0).abs() < 1e-3 && (quad[3].x).abs() < 1e-3);
+    }
+
+    #[test]
+    fn mouse_strokes_are_uniform_and_pen_strokes_are_not() {
+        let mouse = [
+            (NormPoint::new(0.0, 0.0), NOMINAL_PRESSURE),
+            (NormPoint::new(1.0, 0.0), NOMINAL_PRESSURE),
+        ];
+        assert!(freehand_is_uniform(&mouse));
+        let pen = [mouse[0], (NormPoint::new(1.0, 0.0), 0.9)];
+        assert!(!freehand_is_uniform(&pen));
+    }
 }

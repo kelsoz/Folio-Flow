@@ -1771,6 +1771,39 @@ fn smart_zoom_toggles_between_fit_modes_and_restores_manual_zoom() {
 }
 
 #[test]
+fn mouse_press_follows_the_shell_cursor_when_an_older_move_is_still_remembered() {
+    let viewer = viewer(2);
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(800.0, 600.0),
+        view(&viewer, Palette::DARK, None, |interaction| interaction),
+    );
+    ui.point_at(Point::new(100.0, 80.0));
+    ui.simulate([Event::Mouse(mouse::Event::CursorMoved {
+        position: Point::new(100.0, 80.0),
+    })]);
+    // The shell cursor moved without another move event. A mouse press must
+    // land there, not on the remembered event cursor.
+    ui.point_at(Point::new(420.0, 260.0));
+    ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(
+        mouse::Button::Left,
+    ))]);
+
+    let messages: Vec<Interaction> = ui.into_messages().collect();
+    assert!(
+        messages.iter().any(|message| matches!(
+            message,
+            Interaction::Pressed {
+                at,
+                pressure: None,
+                ..
+            } if *at == Point::new(420.0, 260.0)
+        )),
+        "mouse press did not stay on the shell cursor: {messages:?}"
+    );
+}
+
+#[test]
 fn widget_translates_input() {
     let viewer = viewer(10);
     let mut ui = iced_test::Simulator::with_size(
@@ -1806,9 +1839,11 @@ fn widget_translates_input() {
                 at: Point::new(300.0, 200.0),
                 granularity: Granularity::Char,
                 extend: false,
+                pressure: None,
             },
             Interaction::Dragged {
                 at: Point::new(340.0, 260.0),
+                pressure: None,
             },
             Interaction::Released,
             Interaction::Scrolled {

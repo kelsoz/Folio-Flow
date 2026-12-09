@@ -531,6 +531,10 @@ impl App {
             id: self.tab.find.id,
             ..Find::default()
         };
+        // The bar is drawn from this spring as well as `find.open`. Leaving it
+        // at 1 brings a bar back on the next document whose close button does
+        // nothing, because Escape only runs while `find.open` is set.
+        self.motion.find = crate::motion::Spring::with_spec(0.0, crate::motion::spring::PANEL);
         self.toast = None;
         self.tab.opening = None;
         self.close_more_menu();

@@ -47,9 +47,13 @@ pub enum Interaction {
         at: Point,
         granularity: Granularity,
         extend: bool,
+        /// Stylus pressure at `at`, when the event came from a pen.
+        pressure: Option<f32>,
     },
     Dragged {
         at: Point,
+        /// Stylus pressure at `at`, when the event came from a pen.
+        pressure: Option<f32>,
     },
     Released,
     /// Pressed and released in one place, once: after the [`Released`] of
@@ -165,6 +169,10 @@ struct State {
     /// Page-space point where the cursor entered the current comment. The bubble
     /// stays on the highlight instead of chasing the pointer, including while scrolling.
     comment_anchor: Option<Point>,
+    /// Latest `CursorMoved` position in window coordinates. A pen batch can
+    /// contain moves after the press, and the shell cursor is only the end of
+    /// that batch, so the press uses this position.
+    event_cursor: Option<Point>,
 }
 
 impl<Message> View<'_, Message> {
@@ -410,9 +418,20 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                     shell.capture_event();
                     return;
                 }
-                let Some(position) = cursor.position_in(bounds) else {
+                // A mouse press keeps using the shell cursor, the same point as
+                // before stylus support. A pen batch can move again after the
+                // press, and the shell cursor is only the end of that batch, so
+                // a press adopts the event cursor only when a pressure sample
+                // sits on it.
+                let shell_pos = cursor.position().filter(|point| bounds.contains(*point));
+                let pen_pos = state.event_cursor.filter(|point| {
+                    bounds.contains(*point) && iced_winit::stylus::pressure_near(*point).is_some()
+                });
+                let Some(window_pos) = pen_pos.or(shell_pos) else {
                     return;
                 };
+                let position = local(window_pos);
+                let pressure = iced_winit::stylus::pressure_near(window_pos);
 
                 let thumb = self.viewer.scrollbar();
                 let in_gutter =
@@ -441,7 +460,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                             && !self.hand.space
                             && self.viewer.is_over_text(position)) =>
                     {
-                        let window_at = cursor.position_over(bounds).unwrap_or(position);
+                        let window_at = window_pos;
                         let on_text_or_link = self.viewer.link_at(position).is_some()
                             || self.viewer.is_over_text(position);
                         if on_text_or_link {
@@ -488,6 +507,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                                 click::Kind::Triple => Granularity::Line,
                             },
                             extend: state.modifiers.shift(),
+                            pressure,
                         });
                     }
                 }
@@ -495,6 +515,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                state.event_cursor = Some(*position);
                 redraw_comment = self.comment_hover_changed(state, Some(local(*position)));
                 if let Drag::Hand { origin, last, .. } = state.drag {
                     let at = local(*position);
@@ -530,7 +551,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                                 *click = None;
                             }
 
-                            publish(Interaction::Dragged { at });
+                            publish(Interaction::Dragged {
+                                at,
+                                pressure: iced_winit::stylus::pressure_near(*position),
+                            });
                         }
                         Drag::Scrollbar { grab } => {
                             if let Some(thumb) = self.viewer.scrollbar() {
@@ -548,6 +572,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 }
             }
             Event::Mouse(mouse::Event::CursorLeft) => {
+                state.event_cursor = None;
                 redraw_comment = self.comment_hover_changed(state, None);
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
@@ -585,6 +610,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                         at: origin,
                         granularity,
                         extend,
+                        pressure: None,
                     });
                     publish(Interaction::Released);
                     publish(Interaction::Clicked { at: origin });

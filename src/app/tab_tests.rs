@@ -113,12 +113,16 @@ fn multi_tab_open_dedup_switch_preserve_state_and_dirty_close_protection() {
     assert_eq!(app.document().unwrap().path, doc_b);
 
     // Closing dormant dirty tab 0 switches to tab 0 and prompts Kind::Leave!
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Close(app.tab_slots[0].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Close(
+        app.tab_slots[0].id,
+    )));
     assert_eq!(app.active_tab_index(), 0);
     assert_eq!(app.dialog.as_ref().unwrap().kind, dialog::Kind::Leave);
 
     // Choosing Discard closes tab 0 and activates tab 1 (single tab -> bar hides!).
-    let _ = app.update(Message::Dialog(crate::ui::dialog::Message::Leave(LeaveChoice::Discard)));
+    let _ = app.update(Message::Dialog(crate::ui::dialog::Message::Leave(
+        LeaveChoice::Discard,
+    )));
     assert_eq!(app.tab_entries().len(), 1);
     assert_eq!(app.active_tab_index(), 0);
     assert_eq!(app.document().unwrap().path, doc_b);
@@ -158,7 +162,9 @@ fn tab_drag_tear_off_and_drag_back_cancel_animate_remaining_tab_width() {
 
     // 1. Press tab 1 and drag outside the tab bar -> enters detached preview and
     //    shrinks tab 1's width weight toward 0.0 so tab 0 expands to full width.
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Press(app.tab_slots[1].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Press(
+        app.tab_slots[1].id,
+    )));
     let _ = app.update(Message::Tabs(crate::ui::tabs::Message::DragMove(inside)));
     let _ = app.update(Message::Tabs(crate::ui::tabs::Message::DragMove(outside)));
     assert!(app.tab_drag.is_some_and(|d| d.detached));
@@ -192,7 +198,9 @@ fn tab_drag_tear_off_and_drag_back_cancel_animate_remaining_tab_width() {
 
     // 3. Drag outside again and release. The tab stays until the host window is
     //    ready; releasing only asks for that transfer.
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Press(app.tab_slots[1].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Press(
+        app.tab_slots[1].id,
+    )));
     let _ = app.update(Message::Tabs(crate::ui::tabs::Message::DragMove(inside)));
     let _ = app.update(Message::Tabs(crate::ui::tabs::Message::DragMove(outside)));
     let _ = app.update(Message::Tabs(crate::ui::tabs::Message::DragRelease));
@@ -245,7 +253,9 @@ fn multi_file_drop_opens_first_active_and_rest_in_background_without_flicker() {
     assert_eq!(app.document().unwrap().path, doc_a);
 
     // Switching to background tab 2 immediately displays doc_c once settled.
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Press(app.tab_slots[2].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Press(
+        app.tab_slots[2].id,
+    )));
     settle(&mut app, |a| {
         a.tab.opening.is_none() && a.document().is_some()
     });
@@ -327,7 +337,9 @@ fn tab_drag_reorders_tabs_inside_bar_and_preserves_active_tab() {
     let queued_close = Message::Tabs(crate::ui::tabs::Message::Close(original));
 
     // Drag tab 0 ("one.pdf") horizontally inside the bar to slot 2.
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Press(app.tab_slots[0].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Press(
+        app.tab_slots[0].id,
+    )));
     let _ = app.update(Message::Tabs(crate::ui::tabs::Message::DragMove(slot0)));
     let _ = app.update(Message::Tabs(crate::ui::tabs::Message::DragMove(slot2)));
     // Displaced tabs get a positive FLIP slide_x offset that animates smoothly to 0.
@@ -354,7 +366,6 @@ fn tab_drag_reorders_tabs_inside_bar_and_preserves_active_tab() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
-
 
 #[test]
 fn switching_tabs_preserves_crop_session_per_tab() {
@@ -387,7 +398,9 @@ fn switching_tabs_preserves_crop_session_per_tab() {
     assert_eq!(app.tab_slots.len(), 2);
     assert_eq!(app.active_tab_index(), 1);
 
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(app.tab_slots[0].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(
+        app.tab_slots[0].id,
+    )));
     assert_eq!(app.active_tab_index(), 0);
 
     // Enable crop mode on Tab 0.
@@ -395,12 +408,16 @@ fn switching_tabs_preserves_crop_session_per_tab() {
     assert!(app.tab.crop.is_some());
 
     // Switch to Tab 1: crop must be None.
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(app.tab_slots[1].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(
+        app.tab_slots[1].id,
+    )));
     assert_eq!(app.active_tab_index(), 1);
     assert!(app.tab.crop.is_none());
 
     // Switch back to Tab 0: crop must be preserved.
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(app.tab_slots[0].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(
+        app.tab_slots[0].id,
+    )));
     assert_eq!(app.active_tab_index(), 0);
     assert!(app.tab.crop.is_some());
 
@@ -434,14 +451,18 @@ fn closing_tab_with_active_crop_does_not_leak_crop_to_next_tab() {
     settle(&mut app, |a| {
         a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
     });
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(app.tab_slots[0].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(
+        app.tab_slots[0].id,
+    )));
     assert_eq!(app.active_tab_index(), 0);
 
     // Enable crop mode on Tab 0, then close Tab 0.
     let _ = app.update(Message::Crop(crate::ui::crop::Message::Toggle));
     assert!(app.tab.crop.is_some());
 
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Close(app.tab_slots[0].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Close(
+        app.tab_slots[0].id,
+    )));
     assert!(
         app.tab.crop.is_none(),
         "Closing a tab with active crop must not leak the crop session to the newly activated tab"
@@ -496,7 +517,9 @@ fn dormant_tab_events_do_not_wake_active_tab_and_drain_on_return() {
     assert!(!app.tab.pending.load(Ordering::Acquire));
 
     // Switch back to Tab 0: active_flag must be restored to true.
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(app.tab_slots[0].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(
+        app.tab_slots[0].id,
+    )));
     assert_eq!(app.active_tab_index(), 0);
     assert!(Arc::ptr_eq(
         &worker_events,
@@ -538,7 +561,9 @@ fn select_tab_and_tab_press_blocked_while_opening() {
     settle(&mut app, |a| {
         a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
     });
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(app.tab_slots[0].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(
+        app.tab_slots[0].id,
+    )));
     assert_eq!(app.active_tab_index(), 0);
 
     // Simulate an in-flight document open on Tab 0.
@@ -548,12 +573,16 @@ fn select_tab_and_tab_press_blocked_while_opening() {
     });
     app.toast = None;
 
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(app.tab_slots[1].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(
+        app.tab_slots[1].id,
+    )));
     assert_eq!(app.active_tab_index(), 0);
     assert!(app.toast.is_some());
 
     app.toast = None;
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Press(app.tab_slots[1].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Press(
+        app.tab_slots[1].id,
+    )));
     assert_eq!(app.active_tab_index(), 0);
     assert!(app.tab_drag.is_none());
     assert!(app.toast.is_some());
@@ -587,11 +616,15 @@ fn switching_tabs_invalidates_inflight_dialog_serial() {
     settle(&mut app, |a| {
         a.tab.opening.is_none() && a.document().is_some_and(|d| d.path == doc_b)
     });
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(app.tab_slots[0].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(
+        app.tab_slots[0].id,
+    )));
     assert_eq!(app.active_tab_index(), 0);
 
     let serial_before = app.jobs.dialog_serial;
-    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(app.tab_slots[1].id)));
+    let _ = app.update(Message::Tabs(crate::ui::tabs::Message::Select(
+        app.tab_slots[1].id,
+    )));
     assert_eq!(app.active_tab_index(), 1);
     assert!(app.jobs.dialog_serial > serial_before);
 
@@ -667,7 +700,10 @@ fn ctrl_shift_t_reopens_the_newest_closed_tab_then_the_one_before_it() {
     );
     assert_eq!(app.closed_tabs, vec![older]);
     assert_eq!(app.opening_path(), Some(&newer));
-    assert_eq!(app.toast.as_ref().map(|toast| toast.tone), Some(Tone::Error));
+    assert_eq!(
+        app.toast.as_ref().map(|toast| toast.tone),
+        Some(Tone::Error)
+    );
 }
 
 #[test]
@@ -680,10 +716,7 @@ fn ctrl_w_quits_on_the_last_document_and_the_tab_button_keeps_the_window() {
     let id = app.tab_slots[0].id;
     let path = app.document().unwrap().path.clone();
 
-    let quit = app.key_pressed(
-        Key::Character("w".into()),
-        keyboard::Modifiers::COMMAND,
-    );
+    let quit = app.key_pressed(Key::Character("w".into()), keyboard::Modifiers::COMMAND);
     assert!(
         quit.units() > 0 && app.document().is_some() && app.dialog.is_none(),
         "Ctrl+W on the only document quits the window instead of opening the welcome screen"
@@ -705,10 +738,7 @@ fn ctrl_w_quits_on_the_last_document_and_the_tab_button_keeps_the_window() {
     settle(&mut app, |app| {
         app.document().is_some_and(|doc| doc.path == next)
     });
-    let _ = app.key_pressed(
-        Key::Character("w".into()),
-        keyboard::Modifiers::COMMAND,
-    );
+    let _ = app.key_pressed(Key::Character("w".into()), keyboard::Modifiers::COMMAND);
     assert_eq!(
         app.document().map(|doc| doc.path.as_path()),
         Some(sample.as_path())
@@ -750,8 +780,47 @@ fn welcome_reopens_the_tabs_that_were_open_at_quit_not_tabs_closed_in_session() 
 
     let _ = app.update(Message::ReopenLastSession);
     settle(&mut app, |a| a.document().is_some());
-    assert_eq!(app.document().map(|doc| doc.path.as_path()), Some(sample.as_path()));
+    assert_eq!(
+        app.document().map(|doc| doc.path.as_path()),
+        Some(sample.as_path())
+    );
     assert_eq!(app.tab_slots.len(), 2);
     assert_eq!(app.tab_slots[1].path.as_deref(), Some(next.as_path()));
 }
 
+#[test]
+fn reopened_document_does_not_keep_a_find_bar_whose_close_button_is_dead() {
+    let sample = fixture_path();
+    let (mut app, _) = App::boot(Options::default());
+    let _ = app.update(Message::Open(Some(sample.clone())));
+    settle(&mut app, |a| a.document().is_some());
+    let _ = app.update(Message::Find(crate::app::FindMessage::Open));
+    assert!(app.tab.find.open);
+    // The open spring settles at 1 while the bar is on screen.
+    app.motion.find.value = 1.0;
+
+    let _ = app.update(Message::CloseDocument);
+    assert!(app.document().is_none());
+    assert!(!app.tab.find.open);
+    assert_eq!(app.motion.find.target, 0.0);
+    assert_eq!(app.motion.find.value, 0.0);
+
+    app.last_session_tabs = vec![sample.clone()];
+    let _ = app.update(Message::ReopenLastSession);
+    settle(&mut app, |a| a.document().is_some());
+    assert_eq!(
+        app.document().map(|doc| doc.path.as_path()),
+        Some(sample.as_path())
+    );
+    assert!(!app.tab.find.open);
+    assert_eq!(app.motion.find.target, 0.0);
+    assert!(app.motion.find.value < 0.001);
+
+    // A bar still drawn because the spring was left open must answer Escape,
+    // which is what its close button sends.
+    app.motion.find.value = 1.0;
+    app.motion.find.target = 1.0;
+    let _ = app.update(Message::Escape);
+    assert!(!app.tab.find.open);
+    assert_eq!(app.motion.find.target, 0.0);
+}

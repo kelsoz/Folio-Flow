@@ -632,6 +632,18 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
             if points.is_empty() {
                 return;
             }
+            if !paths::freehand_is_uniform(points) {
+                let ribbon: Vec<paths::RibbonPoint> = points
+                    .iter()
+                    .map(|(point, pressure)| paths::RibbonPoint {
+                        at: tf.norm_to_screen(*point),
+                        radius: paths::ribbon_radius(stroke_px, *pressure),
+                    })
+                    .collect();
+                let path = paths::canvas_path(|sink| paths::emit_pressure_ribbon(sink, &ribbon));
+                frame.fill(&path, stroke_color);
+                return;
+            }
             if points.len() == 1 {
                 let p = tf.norm_to_screen(points[0].0);
                 frame.fill(&Path::circle(p, stroke_px * 0.5), stroke_color);

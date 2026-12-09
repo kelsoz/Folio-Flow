@@ -609,7 +609,7 @@ fn command_modifier_temporarily_switches_tools_to_select_and_maps_vectorcraft_cu
     // cleanly even if Ctrl/Cmd is released mid-drag), then returns to Freehand on release!
     assert!(
         state
-            .pointer_down_with_select(edge_hit, false, true)
+            .pointer_down_with_select(edge_hit, false, true, None)
             .consumed
     );
     assert_eq!(state.selected(), Some((0, rect_id)));
@@ -1081,6 +1081,80 @@ fn rotated_bubble_tail_drag_tracks_pointer_in_local_frame() {
 }
 
 #[test]
+fn mouse_freehand_stays_nominal_pressure_and_a_uniform_stroke() {
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+    state.update(AnnotationMessage::SelectTool(ToolId::Freehand));
+
+    let view = page_view();
+    assert!(
+        state
+            .pointer_down_with_select(
+                make_page_hit(0, view, Point::new(180.0, 220.0)),
+                false,
+                false,
+                None
+            )
+            .consumed
+    );
+    state.pointer_drag(
+        view.screen_to_paper_vis(Point::new(280.0, 260.0)),
+        view,
+        PointerMods::default(),
+    );
+    assert!(state.pointer_up().recorded_edit);
+
+    let Shape::Freehand { points } = &state.page_annotations(0).expect("stroke")[0].shape else {
+        panic!("freehand stroke");
+    };
+    assert!(points.len() >= 2);
+    assert!(
+        points
+            .iter()
+            .all(|(_, pressure)| (*pressure - 0.5).abs() < 1e-4),
+        "mouse stroke picked up pen pressure: {points:?}"
+    );
+    assert!(crate::annotation::paths::freehand_is_uniform(points));
+}
+
+#[test]
+fn freehand_pen_stores_pressure_and_a_pause_still_samples_a_harder_press() {
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+    state.update(AnnotationMessage::SelectTool(ToolId::Freehand));
+
+    let view = page_view();
+    let start = Point::new(180.0, 220.0);
+    let moved = Point::new(260.0, 240.0);
+    assert!(
+        state
+            .pointer_down_with_select(make_page_hit(0, view, start), false, false, Some(0.2))
+            .consumed
+    );
+    state.pointer_drag_with_pressure(moved, view, None, PointerMods::default(), Some(0.95));
+    // A second sample at the same place with a harder press must be kept.
+    state.pointer_drag_with_pressure(moved, view, None, PointerMods::default(), Some(0.2));
+    state.pointer_drag_with_pressure(moved, view, None, PointerMods::default(), Some(0.95));
+    assert!(state.pointer_up().recorded_edit);
+
+    let Shape::Freehand { points } = &state.page_annotations(0).expect("stroke")[0].shape else {
+        panic!("freehand stroke");
+    };
+    assert!(
+        points
+            .iter()
+            .any(|(_, pressure)| (*pressure - 0.2).abs() < 1e-4),
+        "light sample missing: {points:?}"
+    );
+    assert!(
+        points
+            .iter()
+            .any(|(_, pressure)| (*pressure - 0.95).abs() < 1e-4),
+        "heavy sample missing: {points:?}"
+    );
+}
+
+#[test]
 fn highlight_tool_switches_cursor_and_draws_translucent_brush_on_non_text() {
     use crate::app::native_window::CustomCursor;
 
@@ -1108,7 +1182,7 @@ fn highlight_tool_switches_cursor_and_draws_translucent_brush_on_non_text() {
     assert_eq!(brush_cur.custom, CustomCursor::HighlightBrush);
 
     // Pressing & dragging over non-text draws a translucent freehand highlight stroke.
-    let down = state.pointer_down_with_select(hit, false, false);
+    let down = state.pointer_down_with_select(hit, false, false, None);
     assert!(down.consumed);
     state.pointer_drag(
         view.screen_to_paper_vis(Point::new(260.0, 210.0)),

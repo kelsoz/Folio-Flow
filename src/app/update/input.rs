@@ -234,6 +234,7 @@ impl App {
                 at,
                 granularity,
                 extend,
+                pressure,
             } => {
                 if let Some(page) = self.tab.viewer.hit_page(at) {
                     self.tab.viewer.focus_page(page);
@@ -267,6 +268,7 @@ impl App {
                             hit,
                             double_click,
                             temp_select,
+                            pressure,
                         );
                         if outcome.recorded_edit {
                             self.record_annotation_undo();
@@ -292,7 +294,7 @@ impl App {
                     self.tab.viewer.press(at, granularity, extend);
                 }
             }
-            Interaction::Dragged { at } => {
+            Interaction::Dragged { at, pressure } => {
                 if let Some((start, granularity)) = self.tab.annotation.text_highlight_drag() {
                     let pages = self.text_highlight_pages(start, at, granularity);
                     self.tab.annotation.update_text_highlight(pages);
@@ -334,9 +336,13 @@ impl App {
                                     ),
                                 )
                             });
-                        self.tab
-                            .annotation
-                            .pointer_drag_with_target(at, origin_view, target, mods);
+                        self.tab.annotation.pointer_drag_with_pressure(
+                            at,
+                            origin_view,
+                            target,
+                            mods,
+                            pressure,
+                        );
                     }
                 } else {
                     self.tab.viewer.drag(at);
@@ -425,7 +431,9 @@ impl App {
         } else if self.tab.crop.is_some() {
             self.tab.crop = None;
             return Task::none();
-        } else if self.tab.find.open {
+        } else if self.tab.find.open || self.motion.find.target > 0.0 {
+            // `target` still open covers a bar left on screen after the find
+            // session was cleared. Its close button sends Escape.
             return self.close_find();
         } else if self.tab.annotation.is_text_editing() {
             if self.tab.annotation.commit_text_edit() {

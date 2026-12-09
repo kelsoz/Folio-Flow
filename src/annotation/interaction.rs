@@ -17,6 +17,7 @@ use super::hit_test::hit_annotation;
 use super::model::{
     Annotation, AnnotationId, AnnotationStyle, PageSourceId, Shape, TextKind, measure_text_px,
 };
+use super::paths::NOMINAL_PRESSURE;
 use super::tool::ToolId;
 
 /// Handle hit radius in logical screen pixels (matches VectorCraft `select.rs`).
@@ -31,6 +32,8 @@ const MIN_DRAW_PX: f32 = 2.0;
 pub const AREA_TEXT_DRAG_PX: f32 = 8.0;
 /// Minimum spacing (logical px) between sampled freehand pen points.
 const FREEHAND_SAMPLE_PX: f32 = 2.0;
+/// Pressure change that records a sample even when the pen barely moved.
+const FREEHAND_PRESSURE_STEP: f32 = 0.08;
 /// VectorCraft `typewidget.rs` offset (screen px) outside the right side of a text box.
 pub const TYPE_WIDGET_OFFSET_PX: f32 = 14.0;
 /// VectorCraft `typewidget.rs` hit radius (screen px).
@@ -164,8 +167,9 @@ pub enum ActiveDrag {
         last_vis: VisPoint,
         current_vis: VisPoint,
         style: AnnotationStyle,
-        /// Sampled visual-space points for `Freehand`.
-        points_vis: Vec<VisPoint>,
+        /// Sampled visual-space points for `Freehand`, with stylus pressure.
+        /// Mouse input stores [`NOMINAL_PRESSURE`].
+        points_vis: Vec<(VisPoint, f32)>,
         /// Live preview annotation rendered on top of committed annotations.
         preview: Option<Annotation>,
     },
@@ -437,7 +441,7 @@ pub fn build_draw_annotation(
     tool: ToolId,
     start_vis: VisPoint,
     current_vis: VisPoint,
-    points_vis: &[VisPoint],
+    points_vis: &[(VisPoint, f32)],
     style: AnnotationStyle,
     tf: PaperFrame,
     mods: PointerMods,
@@ -492,14 +496,17 @@ pub fn build_draw_annotation(
                 if start_vis.distance(end) < min_vis {
                     return None;
                 }
-                vec![(tf.vis_to_norm(start_vis), 0.5), (tf.vis_to_norm(end), 0.5)]
+                vec![
+                    (tf.vis_to_norm(start_vis), NOMINAL_PRESSURE),
+                    (tf.vis_to_norm(end), NOMINAL_PRESSURE),
+                ]
             } else {
                 if points_vis.len() < 2 {
                     return None;
                 }
                 points_vis
                     .iter()
-                    .map(|p| (tf.vis_to_norm(*p), 0.5))
+                    .map(|(point, pressure)| (tf.vis_to_norm(*point), *pressure))
                     .collect()
             };
             Shape::Freehand { points: pts }
@@ -560,14 +567,33 @@ pub fn drag_endpoint(
     updated
 }
 
-/// Appends a sampled freehand point when pointer travel exceeds [`FREEHAND_SAMPLE_PX`].
-pub fn push_freehand_sample(points: &mut Vec<VisPoint>, next: VisPoint, tf: PaperFrame) {
+/// Pressure written into a freehand sample. Only [`ToolId::Freehand`] keeps a
+/// reported stylus value; every other tool, and the mouse, stays nominal.
+pub fn stored_freehand_pressure(tool: ToolId, pressure: Option<f32>) -> f32 {
+    if tool == ToolId::Freehand {
+        pressure.unwrap_or(NOMINAL_PRESSURE)
+    } else {
+        NOMINAL_PRESSURE
+    }
+}
+
+/// Appends a sampled freehand point when the pointer travels
+/// [`FREEHAND_SAMPLE_PX`] or the pressure changes by [`FREEHAND_PRESSURE_STEP`].
+pub fn push_freehand_sample(
+    points: &mut Vec<(VisPoint, f32)>,
+    next: VisPoint,
+    pressure: f32,
+    tf: PaperFrame,
+) {
     let min_step = tf.px_to_vis(FREEHAND_SAMPLE_PX);
+    let pressure_changed = points
+        .last()
+        .is_some_and(|(_, previous)| (previous - pressure).abs() >= FREEHAND_PRESSURE_STEP);
     if points
         .last()
-        .is_none_or(|prev| prev.distance(next) >= min_step)
+        .is_none_or(|(previous, _)| previous.distance(next) >= min_step || pressure_changed)
     {
-        points.push(next);
+        points.push((next, pressure));
     }
 }
 

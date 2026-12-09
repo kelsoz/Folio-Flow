@@ -588,6 +588,27 @@ fn draw_single_annotation(
             if points.is_empty() {
                 return;
             }
+            if !paths::freehand_is_uniform(points) {
+                let ribbon: Vec<paths::RibbonPoint> = points
+                    .iter()
+                    .map(|(point, pressure)| paths::RibbonPoint {
+                        at: tf.norm_to_screen(*point),
+                        radius: paths::ribbon_radius(stroke_px, *pressure),
+                    })
+                    .collect();
+                if let Some(path) =
+                    paths::skia_path(|sink| paths::emit_pressure_ribbon(sink, &ribbon))
+                {
+                    pixmap.fill_path(
+                        &path,
+                        &paint_for(stroke_color),
+                        FillRule::Winding,
+                        xform,
+                        None,
+                    );
+                }
+                return;
+            }
             if points.len() == 1 {
                 let p = tf.norm_to_screen(points[0].0);
                 if let Some(path) = ellipse_skia_path(p.x, p.y, stroke_px * 0.5, stroke_px * 0.5) {

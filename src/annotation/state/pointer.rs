@@ -14,7 +14,7 @@ use super::super::interaction::{
     AREA_TEXT_DRAG_PX, ActiveDrag, PageHit, PointerMods, SelectionHandle, TextEditTarget,
     bubble_tail_info, build_draw_annotation, drag_bubble_tail, drag_endpoint,
     exceeded_move_threshold, hit_selection_handle, hit_topmost_annotation, hit_type_widget,
-    push_freehand_sample,
+    push_freehand_sample, stored_freehand_pressure,
 };
 use super::super::model::{Annotation, AnnotationId, PageSourceId, Shape, TextKind};
 use super::super::tool::ToolId;
@@ -312,16 +312,19 @@ impl AnnotationState {
     /// selection / link clicking (1B).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn pointer_down(&mut self, hit: PageHit, double_click: bool) -> PointerDownOutcome {
-        self.pointer_down_with_select(hit, double_click, false)
+        self.pointer_down_with_select(hit, double_click, false, None)
     }
 
     /// Handles a left mouse press on a page with optional temporary `Ctrl`/`Cmd`
     /// Select-tool lending (Illustrator / VectorCraft behaviour).
+    ///
+    /// `pressure` is the stylus force at this point (`0.0..=1.0`). `None` is a mouse.
     pub fn pointer_down_with_select(
         &mut self,
         hit: PageHit,
         double_click: bool,
         temp_select: bool,
+        pressure: Option<f32>,
     ) -> PointerDownOutcome {
         if !self.mode_open {
             return PointerDownOutcome::default();
@@ -586,7 +589,7 @@ impl AnnotationState {
             last_vis: hit.point_vis,
             current_vis: hit.point_vis,
             style,
-            points_vis: vec![hit.point_vis],
+            points_vis: vec![(hit.point_vis, stored_freehand_pressure(tool, pressure))],
             preview: None,
         });
         PointerDownOutcome {
@@ -648,6 +651,18 @@ impl AnnotationState {
         target: Option<(PageSourceId, PageView)>,
         mods: PointerMods,
     ) {
+        self.pointer_drag_with_pressure(screen_pos, origin_view, target, mods, None);
+    }
+
+    /// [`Self::pointer_drag_with_target`] with the stylus pressure at `screen_pos`.
+    pub fn pointer_drag_with_pressure(
+        &mut self,
+        screen_pos: Point,
+        origin_view: PageView,
+        target: Option<(PageSourceId, PageView)>,
+        mods: PointerMods,
+        pressure: Option<f32>,
+    ) {
         let paper = origin_view.paper_frame();
         let point_vis = origin_view.screen_to_paper_vis(screen_pos);
         let tf = paper;
@@ -676,7 +691,12 @@ impl AnnotationState {
                 *last_vis = point_vis;
                 *current_vis = point_vis;
                 if matches!(*tool, ToolId::Freehand | ToolId::Highlight) && !mods.shift {
-                    push_freehand_sample(points_vis, point_vis, tf);
+                    push_freehand_sample(
+                        points_vis,
+                        point_vis,
+                        stored_freehand_pressure(*tool, pressure),
+                        tf,
+                    );
                 }
                 *preview = build_draw_annotation(
                     AnnotationId(0),

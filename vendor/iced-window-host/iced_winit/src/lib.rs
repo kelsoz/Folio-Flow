@@ -28,6 +28,7 @@ pub use winit;
 
 pub mod clipboard;
 pub mod conversion;
+pub mod stylus;
 
 mod error;
 mod proxy;
@@ -1185,6 +1186,18 @@ async fn run_instance<P>(
                                 &window_event,
                             );
 
+                            if let winit::event::WindowEvent::Touch(touch) =
+                                &window_event
+                            {
+                                for event in stylus::ingest(
+                                    id,
+                                    touch,
+                                    window.state.scale_factor(),
+                                ) {
+                                    events.push((id, event));
+                                }
+                            }
+
                             if let Some(event) = conversion::window_event(
                                 window_event,
                                 window.state.scale_factor(),
@@ -1225,6 +1238,8 @@ async fn run_instance<P>(
                             if window_events.is_empty() && messages.is_empty() {
                                 continue;
                             }
+
+                            stylus::set_active_window(id);
 
                             let (ui_state, statuses) = user_interfaces
                                 .get_mut(&id)
@@ -1339,6 +1354,8 @@ async fn run_instance<P>(
                                 Control::ChangeFlow(ControlFlow::Wait),
                             );
                         }
+
+                        stylus::finish_frame();
                     }
                     _ => {}
                 }

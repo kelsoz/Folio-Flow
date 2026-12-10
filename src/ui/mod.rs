@@ -497,17 +497,24 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     }
 
     let find_progress = app.motion.find.value.clamp(0.0, 1.0);
-    if !app.immersive
+    // Immersive mode hides the toolbar, but Ctrl+F still opens this bar.
+    // Presentation swallows the shortcut and keeps the slide clear.
+    if !app.presenting()
         && (app.tab.find.open || find_progress > 0.001)
         && app.tab.viewer.document().is_some()
     {
+        let find_top = if app.immersive {
+            theme::edge_for(app.chrome_style, size.width)
+        } else {
+            top_layout.content_top + 8.0
+        };
         layers = layers.push(
             container(find_bar(app))
                 .width(Fill)
                 .height(Fill)
                 .align_right(Fill)
                 .padding(Padding {
-                    top: top_layout.content_top + 8.0,
+                    top: find_top,
                     right: theme::edge_for(app.chrome_style, size.width)
                         + (1.0 - find_progress) * 420.0,
                     ..Padding::ZERO
@@ -1883,6 +1890,58 @@ mod tests {
             })
             .collect();
         assert_eq!(sizes, [size]);
+    }
+
+    #[test]
+    fn immersive_mode_still_shows_the_find_bar() {
+        let (mut app, _) = App::boot(Options::default());
+        app.immersive = true;
+        app.tab.viewer.set_document(Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                };
+                3
+            ],
+            outline: Vec::new(),
+        }));
+        let size = Size::new(1360.0, 870.0);
+        let edge = theme::edge_for(app.chrome_style, size.width);
+        // Close sits in the bar's top-right corner: window edge, bar padding, control.
+        let close = Point::new(
+            size.width - edge - 6.0 - theme::CONTROL / 2.0,
+            edge + 6.0 + theme::CONTROL / 2.0,
+        );
+
+        let closed = {
+            let mut simulator =
+                iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+            simulator.point_at(close);
+            simulator.simulate(iced_test::simulator::click());
+            simulator
+                .into_messages()
+                .any(|message| matches!(message, Message::Escape))
+        };
+        assert!(!closed, "find bar stays hidden until Ctrl+F opens it");
+
+        app.tab.find.open = true;
+        app.motion.find.value = 1.0;
+        app.motion.find.target = 1.0;
+        let mut simulator =
+            iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+        simulator.point_at(close);
+        simulator.simulate(iced_test::simulator::click());
+        let messages: Vec<_> = simulator.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|message| matches!(message, Message::Escape)),
+            "find bar close control should be reachable in immersive mode, got {messages:?}"
+        );
     }
 
     /// Start-up renders the first screen before there is a window to lay

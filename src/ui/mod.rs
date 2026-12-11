@@ -1459,14 +1459,16 @@ fn welcome_tips(app: &App) -> Option<Element<'_, Message>> {
     if tips.is_empty() {
         return None;
     }
-    let tip = &tips[app.welcome_tip % tips.len()];
+    let current = &tips[app.welcome_tip % tips.len()];
     let count = tips.len();
     let palette = app.palette;
     let lang = app.language;
     let can_step = count > 1;
-    let step = |label, delta| {
-        button(text(label).size(theme::TEXT_CAPTION).color(palette.muted))
-            .padding([3, 8])
+    let step = |icon: Icon, delta| {
+        button(container(icon.view(13.0, palette.muted)).center(22))
+            .width(22)
+            .height(22)
+            .padding(0)
             .on_press_maybe(can_step.then_some(Message::WelcomeTip(delta)))
             .style(move |_, status| theme::ghost_button(palette, status, false))
     };
@@ -1478,18 +1480,15 @@ fn welcome_tips(app: &App) -> Option<Element<'_, Message>> {
                     .size(theme::TEXT_CHROME)
                     .font(strong())
                     .color(palette.muted),
-                text(lang.pick(tip.zh.as_str(), tip.en.as_str()))
+                text(lang.pick(current.zh.as_str(), current.en.as_str()))
                     .size(theme::TEXT_UI)
                     .color(palette.text)
                     .align_x(Center)
                     .width(Fill)
                     .wrapping(text::Wrapping::WordOrGlyph),
-                row![
-                    step(lang.pick("上一条", "Previous"), -1),
-                    step(lang.pick("下一条", "Next"), 1),
-                ]
-                .spacing(8)
-                .align_y(Center),
+                row![step(Icon::ArrowLeft, -1), step(Icon::ArrowRight, 1),]
+                    .spacing(8)
+                    .align_y(Center),
             ]
             .spacing(6)
             .align_x(Center)
@@ -2728,35 +2727,51 @@ mod tests {
             ..iced::Settings::default()
         };
         let window = Size::new(900.0, 720.0);
-        let shows = |app: &App, sentence: &str, title: &str, next: &str| {
+        let shows = |app: &App, sentence: &str, title: &str| {
             let mut ui = iced_test::Simulator::with_size(settings.clone(), window, app.view());
             assert!(ui.find(title).is_ok(), "missing {title}");
             assert!(ui.find(sentence).is_ok(), "missing {sentence}");
-            assert!(ui.find(next).is_ok(), "missing {next}");
         };
+        let click_step =
+            |ui: &mut iced_test::Simulator<'_, Message>, sentence: &str, forward: bool| {
+                let label = ui.find(sentence).expect("tip sentence");
+                let bounds = label.visible_bounds().expect("tip sentence bounds");
+                // The arrow buttons sit in a centered row just under the sentence.
+                let at = Point::new(
+                    bounds.center().x + if forward { 15.0 } else { -15.0 },
+                    bounds.y + bounds.height + 17.0,
+                );
+                ui.point_at(at);
+                ui.simulate([
+                    iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                ]);
+            };
 
-        shows(&app, tips[0].zh.as_str(), "使用TIPS", "下一条");
+        shows(&app, tips[0].zh.as_str(), "使用TIPS");
         let mut ui = iced_test::Simulator::with_size(settings.clone(), window, app.view());
-        ui.click("下一条").unwrap();
+        click_step(&mut ui, tips[0].zh.as_str(), true);
         let stepped: Vec<_> = ui.into_messages().collect();
         assert!(
             stepped
                 .iter()
-                .any(|message| matches!(message, Message::WelcomeTip(1)))
+                .any(|message| matches!(message, Message::WelcomeTip(1))),
+            "the next arrow should step the tip, got {stepped:?}"
         );
         let _ = app.update(Message::WelcomeTip(1));
-        shows(&app, tips[1].zh.as_str(), "使用TIPS", "下一条");
+        shows(&app, tips[1].zh.as_str(), "使用TIPS");
 
         let _ = app.update(Message::SetLanguage(Language::En));
         assert_eq!(app.welcome_tip, 1, "switching language keeps the same tip");
-        shows(&app, tips[1].en.as_str(), "Tips", "Next");
+        shows(&app, tips[1].en.as_str(), "Tips");
         let mut english = iced_test::Simulator::with_size(settings, window, app.view());
         assert!(english.find(tips[1].zh.as_str()).is_err());
-        english.click("Previous").unwrap();
+        click_step(&mut english, tips[1].en.as_str(), false);
         let back: Vec<_> = english.into_messages().collect();
         assert!(
             back.iter()
-                .any(|message| matches!(message, Message::WelcomeTip(-1)))
+                .any(|message| matches!(message, Message::WelcomeTip(-1))),
+            "the previous arrow should step the tip, got {back:?}"
         );
         let _ = app.update(Message::WelcomeTip(-1));
         assert_eq!(app.welcome_tip, 0);

@@ -30,5 +30,37 @@
   {
     "zh": "按 F5 从第一页放映，Shift+F5 则从当前这一页开始。",
     "en": "F5 presents from the first page. Shift+F5 starts on the page you are reading."
+  },
+  {
+    "zh": "左手边的 Tab 键，可以快捷切换沉浸模式哦。",
+    "en": "The Tab key toggles immersive mode."
+  },
+  {
+    "zh": "你知道吗，页面特别多的时候，滚轮在 0.5 秒内连续滚动会自己加速。",
+    "en": "On a long document, rolling the wheel again within half a second speeds the scroll up."
+  },
+  {
+    "zh": "设置里可以选择你习惯的左键：用来选择，或者用来平移。",
+    "en": "In Settings, choose whether the left button selects text or pans the page."
+  },
+  {
+    "zh": "如果想每次打开都回到上次读到的地方，在设置里打开「记住阅读位置」。",
+    "en": "To reopen a document where you left off, turn on Remember reading position in Settings."
+  },
+  {
+    "zh": "滚轮默认平滑滚动。如果习惯一页一页翻，试试上下方向键。",
+    "en": "The wheel scrolls smoothly. To move one page at a time, try the up and down arrow keys."
+  },
+  {
+    "zh": "工具栏上的裁切进去之后，可以用横切或竖切把一页分成两页，方便打印试卷。",
+    "en": "Open Crop on the toolbar, then use Horizontal or Vertical to split a page in two before printing a worksheet."
+  },
+  {
+    "zh": "如果想复制当前 PDF 路径，Windows 按 Ctrl+Shift+C，macOS 按 Cmd+Option+C。",
+    "en": "To copy the current PDF path, press Ctrl+Shift+C on Windows, or Cmd+Option+C on macOS."
+  },
+  {
+    "zh": "有探索精神？可以去设置 → 关于 → 隐藏选项里看看。",
+    "en": "Feeling curious? Take a look in Settings → About → Hidden options."
   }
 ]

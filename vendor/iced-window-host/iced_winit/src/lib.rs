@@ -1999,17 +1999,20 @@ fn system_information(
     }
 }
 
+#[cfg(windows)]
 #[derive(Clone, Copy)]
 struct NativeWindowCreated {
     prepare: fn(isize),
     reveal: fn(isize),
 }
 
+#[cfg(windows)]
 static NATIVE_WINDOW_CREATED: std::sync::Mutex<Option<NativeWindowCreated>> =
     std::sync::Mutex::new(None);
 
 /// `prepare` runs before the window is shown and `reveal` runs after.
 /// On Windows the argument is an `HWND`.
+#[cfg(windows)]
 pub fn on_native_window_created(prepare: fn(isize), reveal: fn(isize)) {
     if let Ok(mut slot) = NATIVE_WINDOW_CREATED.lock() {
         *slot = Some(NativeWindowCreated { prepare, reveal });

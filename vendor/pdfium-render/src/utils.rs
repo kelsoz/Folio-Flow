@@ -1,5 +1,6 @@
 pub(crate) mod pixels {
 
+    #[cfg(any(feature = "image_api", test))]
     const BYTES_PER_GRAYSCALE_PIXEL: usize = 1;
     const BYTES_PER_THREE_CHANNEL_PIXEL: usize = 3;
     const BYTES_PER_FOUR_CHANNEL_PIXEL: usize = 4;
@@ -140,6 +141,7 @@ pub(crate) mod pixels {
     /// The number of empty alignment bytes to be skipped is determined from the given width
     /// and stride parameters.
     #[inline]
+    #[cfg(any(feature = "image_api", test))]
     pub(crate) fn aligned_grayscale_to_unaligned(
         grayscale: &[u8],
         width: usize,

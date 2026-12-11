@@ -17,10 +17,13 @@ use crate::pdf::document::{page::object::PdfPageObject, PdfDocument};
 /// More information on content markers and PDF's concept of "marked content" in general
 /// in The PDF Reference, Sixth Edition, in Section 10.5, beginning on page 850.
 pub struct PdfPageObjectMark<'a> {
+    // The high-level page object API does not expose content marks yet.
+    #[allow(dead_code)]
     handle: FPDF_PAGEOBJECTMARK,
     lifetime: PhantomData<&'a FPDF_PAGEOBJECTMARK>,
 }
 
+#[allow(dead_code)]
 impl<'a> PdfPageObjectMark<'a> {
     pub(crate) fn from_pdfium(handle: FPDF_PAGEOBJECTMARK) -> Self {
         PdfPageObjectMark {

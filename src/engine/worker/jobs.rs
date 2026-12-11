@@ -72,6 +72,18 @@ impl<'p> Session<'_, 'p> {
                 }
             }
             Job::Estimate { request, settings } => {
+                if page_count == 0 {
+                    (self.emit)(Event::RasterEstimated {
+                        doc: self.info.id,
+                        request,
+                        bytes: Err(crate::i18n::pick(
+                            "文档没有页面，无法估算导出体积",
+                            "The document has no pages to estimate",
+                        )
+                        .into()),
+                    });
+                    return;
+                }
                 let mut samples = vec![0, page_count / 2, page_count.saturating_sub(1)];
                 samples.sort_unstable();
                 samples.dedup();

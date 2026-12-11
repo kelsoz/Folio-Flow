@@ -2506,6 +2506,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn estimating_a_document_without_pages_fails_instead_of_dying() {
+        let pdfium = super::worker::pdfium().as_ref().expect("pdfium for test");
+        let empty = pdfium.create_new_pdf().expect("create empty pdf");
+        let path = std::env::temp_dir().join(format!("folio-zero-pages-{}.pdf", std::process::id()));
+        std::fs::write(&path, empty.save_to_bytes().expect("serialize empty pdf")).unwrap();
+
+        let fixture = open_path(path.clone());
+        assert!(fixture.doc.pages.is_empty());
+
+        // Used to index pages[0] of an empty list and kill the worker,
+        // leaving the request unanswered forever.
+        fixture.engine.estimate_raster(
+            11,
+            raster::Settings {
+                format: raster::Format::Pdf,
+                dpi: 144.0,
+                quality: 75,
+            },
+        );
+        let (request, bytes) = fixture.wait(|event| {
+            if let Event::RasterEstimated { request, bytes, .. } = event {
+                Some((request, bytes))
+            } else {
+                None
+            }
+        });
+        assert_eq!(request, 11);
+        assert!(bytes.is_err(), "{bytes:?}");
+
+        drop(fixture);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     #[cfg(windows)]
     fn failed_replace_keeps_unsaved_edits_for_retry() {
         use std::os::windows::fs::OpenOptionsExt;

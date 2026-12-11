@@ -2112,6 +2112,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn searching_for_nothing_searchable_still_completes() {
+        let fixture = open_fixture();
+
+        // A lone combining mark passes the find bar's non-empty check but
+        // folds to nothing; the search must still finish.
+        let found = search(&fixture, 9, "\u{301}", 0);
+
+        assert!(found.is_empty());
+    }
+
+    #[test]
     fn carries_on_across_a_change_of_handle() {
         let fixture = open_fixture();
 

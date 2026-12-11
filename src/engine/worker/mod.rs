@@ -730,13 +730,27 @@ impl<'p> Session<'_, 'p> {
                 Task::Search(request) => {
                     let last = (self.info.pages.len() as u32).saturating_sub(1);
 
-                    self.search = text::Needle::new(&request.query).map(|needle| Search {
-                        id: request.id,
-                        needle,
-                        from: request.from.min(last),
-                        done: 0,
-                        found: 0,
-                    });
+                    match text::Needle::new(&request.query) {
+                        Some(needle) => {
+                            self.search = Some(Search {
+                                id: request.id,
+                                needle,
+                                from: request.from.min(last),
+                                done: 0,
+                                found: 0,
+                            });
+                        }
+                        // Nothing survives folding (e.g. a lone combining
+                        // mark): finish at once instead of leaving the find
+                        // bar waiting for a SearchDone that never comes.
+                        None => {
+                            (self.emit)(Event::SearchDone {
+                                doc: self.info.id,
+                                search: request.id,
+                                capped: false,
+                            });
+                        }
+                    }
                 }
                 Task::SearchStep => self.search_step(),
                 Task::Edit(edit) => self.apply_edit(edit),

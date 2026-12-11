@@ -92,6 +92,8 @@ pub struct App {
     /// Welcome card currently under the pointer. Its corner buttons are hidden
     /// otherwise, except a pinned document keeps its pin visible.
     pub(crate) recent_hover: Option<PathBuf>,
+    /// Which sentence `assets/welcome-tips.json` is showing.
+    pub(crate) welcome_tip: usize,
     /// Tabs closed in this window, oldest first. Ctrl+Shift+T reopens the newest.
     pub(crate) closed_tabs: Vec<PathBuf>,
     /// Documents that were open when the app last quit. The welcome button reopens these.
@@ -305,6 +307,7 @@ impl App {
                 crate::preferences::load_pinned_files()
             },
             recent_hover: None,
+            welcome_tip: 0,
             closed_tabs: Vec::new(),
             last_session_tabs: if cfg!(test) {
                 Vec::new()

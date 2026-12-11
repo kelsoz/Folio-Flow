@@ -874,3 +874,41 @@ fn a_stationary_pointer_keeps_the_close_button_as_the_next_tab_slides_in() {
     assert!(app.hovered_tab.is_none());
     assert!(app.tab_pointer.is_none());
 }
+
+#[test]
+fn ctrl_t_opens_the_welcome_page_beside_the_current_tab() {
+    let (mut app, _) = App::boot(Options::default());
+    assert_eq!(app.live_tab_count(), 0);
+    let _ = app.open_new_tab();
+    assert_eq!(
+        app.live_tab_count(),
+        0,
+        "the empty window is already the welcome page"
+    );
+
+    app.bind_welcome_tab_for_test("open.pdf");
+    let first = app.tab_slots[0].id;
+    let _ = app.open_new_tab();
+    assert_eq!(app.live_tab_count(), 2);
+    assert!(app.should_show_tab_bar());
+    assert_ne!(app.tab_slots[app.active_tab_index()].id, first);
+    assert!(app.tab_slots[app.active_tab_index()].path.is_none());
+    assert!(app.document().is_none());
+    assert_eq!(
+        app.tab_slots[0].path.as_deref(),
+        Some(std::path::Path::new("open.pdf"))
+    );
+
+    let _ = app.open_new_tab();
+    assert_eq!(
+        app.live_tab_count(),
+        2,
+        "a second press stays on the welcome tab"
+    );
+
+    let _ = app.select_tab(0);
+    assert_eq!(app.active_tab_index(), 0);
+    let _ = app.open_new_tab();
+    assert_eq!(app.live_tab_count(), 2);
+    assert!(app.tab_slots[app.active_tab_index()].path.is_none());
+}

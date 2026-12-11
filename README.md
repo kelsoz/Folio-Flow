@@ -120,6 +120,7 @@ brew upgrade --cask folio-flow
 | 操作 | 快捷键 |
 |---|---|
 | 打开 / 关闭当前标签或文档 | `Ctrl+O` / `Ctrl+W` |
+| 新标签页（欢迎页） | `Ctrl+T` |
 | 切换下一个 / 上一个标签页 | `Ctrl+PageDown` / `Ctrl+PageUp`，也可用 `Ctrl+Tab` / `Ctrl+Shift+Tab`（两个系统均用 Ctrl） |
 | 跳到指定标签页 | `Ctrl+1` 至 `Ctrl+8` 按顺序选择，`Ctrl+9` 选最后一个 |
 | 复制当前文件路径 | Windows 按 `Ctrl+Shift+C`，macOS 按 `Cmd+Option+C` |

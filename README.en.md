@@ -120,6 +120,7 @@ Download `Folio-Flow-…-Linux-x64.tar.gz` from [GitHub Releases](https://github
 | Action | Shortcut |
 |---|---|
 | Open / Close current tab or document | `Ctrl+O` / `Ctrl+W` |
+| New tab (welcome page) | `Ctrl+T` |
 | Next / previous tab | `Ctrl+PageDown` / `Ctrl+PageUp` or `Ctrl+Tab` / `Ctrl+Shift+Tab` (Control on both platforms) |
 | Select tab by position | `Ctrl+1` through `Ctrl+8` select in order. `Ctrl+9` selects the last tab. |
 | Copy current file path | `Ctrl+Shift+C` on Windows, `Cmd+Option+C` on macOS |

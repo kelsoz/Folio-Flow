@@ -317,6 +317,8 @@ pub enum Message {
         path: PathBuf,
         hovered: bool,
     },
+    /// Step the welcome-page tip. Negative is the previous tip.
+    WelcomeTip(i8),
     ClearRecentFiles,
     Export,
     Print,

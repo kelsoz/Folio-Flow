@@ -13,12 +13,15 @@ pub mod surface;
 pub mod tabs;
 pub mod tactile;
 pub mod theme;
+pub(crate) mod tips;
 pub mod transition;
 pub mod viewer;
 
 use std::time::{Duration, Instant};
 
+use iced::advanced::Renderer as _;
 use iced::advanced::layout::{self, Layout};
+use iced::advanced::overlay;
 use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell};
@@ -1370,11 +1373,38 @@ fn find_bar(app: &App) -> Element<'_, Message> {
     mouse_area(bar).interaction(mouse::Interaction::Idle).into()
 }
 
+/// Welcome page shown for an empty window and for a Ctrl+T tab.
+///
+/// Fixed sections keep the height they measure. Push another one when a new
+/// block is added; icon size, copy, and spacing changes do not need a
+/// hand-tuned reserve. The recent grid is the single budgeted section: it
+/// is offered whatever height the fixed sections leave. The group stays
+/// vertically centered while it fits, and scrolls once it does not.
 fn welcome(app: &App, window: Size) -> Element<'_, Message> {
+    let top = app.top_chrome_layout_at(window.width).content_top;
+    let mut page = WelcomePage::new().push(welcome_hero(app));
+    if !app.listed_recent_files().is_empty() {
+        page = page.budget(|bounds| welcome_recent(app, bounds));
+    }
+    if let Some(tips) = welcome_tips(app) {
+        page = page.push(tips);
+    }
+
+    container(page)
+        .width(Fill)
+        .height(Fill)
+        .padding(Padding {
+            top,
+            bottom: 16.0,
+            left: 28.0,
+            right: 28.0,
+        })
+        .into()
+}
+
+fn welcome_hero(app: &App) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
-    let top = app.top_chrome_layout_at(window.width).content_top;
-
     let open = tactile::press_bounce(
         button(
             text(lang.pick("打开文件", "Open file"))
@@ -1403,10 +1433,10 @@ fn welcome(app: &App, window: Size) -> Element<'_, Message> {
         }),
     );
 
-    let mut body = column![
-        Icon::Document.view(40.0, palette.faint),
+    column![
+        icon::app_icon(64.0),
         space().height(6),
-        text(lang.pick("尚未打开文档", "No document open"))
+        text(lang.pick("欢迎使用 Folio Flow", "Welcome to Folio Flow"))
             .size(theme::TEXT_TITLE)
             .font(strong())
             .color(palette.text),
@@ -1420,25 +1450,475 @@ fn welcome(app: &App, window: Size) -> Element<'_, Message> {
         row![open, reopen].spacing(8).align_y(Center),
     ]
     .spacing(6)
-    .align_x(Center);
-    if !app.listed_recent_files().is_empty() {
-        body = body
-            .push(space().height(16))
-            .push(welcome_recent(app, window, top));
+    .align_x(Center)
+    .into()
+}
+
+fn welcome_tips(app: &App) -> Option<Element<'_, Message>> {
+    let tips = tips::all();
+    if tips.is_empty() {
+        return None;
+    }
+    let tip = &tips[app.welcome_tip % tips.len()];
+    let count = tips.len();
+    let palette = app.palette;
+    let lang = app.language;
+    let can_step = count > 1;
+    let step = |label, delta| {
+        button(text(label).size(theme::TEXT_CAPTION).color(palette.muted))
+            .padding([3, 8])
+            .on_press_maybe(can_step.then_some(Message::WelcomeTip(delta)))
+            .style(move |_, status| theme::ghost_button(palette, status, false))
+    };
+
+    Some(
+        container(
+            column![
+                text(lang.pick("使用TIPS", "Tips"))
+                    .size(theme::TEXT_CHROME)
+                    .font(strong())
+                    .color(palette.muted),
+                text(lang.pick(tip.zh.as_str(), tip.en.as_str()))
+                    .size(theme::TEXT_UI)
+                    .color(palette.text)
+                    .align_x(Center)
+                    .width(Fill)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                row![
+                    step(lang.pick("上一条", "Previous"), -1),
+                    step(lang.pick("下一条", "Next"), 1),
+                ]
+                .spacing(8)
+                .align_y(Center),
+            ]
+            .spacing(6)
+            .align_x(Center)
+            .width(Fill),
+        )
+        .width(Fill)
+        .max_width(460)
+        .align_x(Center)
+        .into(),
+    )
+}
+
+#[derive(Default)]
+struct WelcomeScroll {
+    offset: f32,
+    max_offset: f32,
+}
+
+/// Stacks welcome sections, centers them when they fit, and scrolls when a
+/// future section makes the page taller than the window.
+struct WelcomePage<'a> {
+    sections: Vec<Element<'a, Message>>,
+    /// The section offered the height left after the others are measured.
+    budgeted: Option<usize>,
+    spacing: f32,
+}
+
+impl<'a> WelcomePage<'a> {
+    fn new() -> Self {
+        Self {
+            sections: Vec::new(),
+            budgeted: None,
+            spacing: 22.0,
+        }
     }
 
-    container(body)
-        .width(Fill)
-        .height(Fill)
-        .align_x(Center)
-        .align_y(Center)
-        .padding(Padding {
-            top,
-            bottom: 16.0,
-            left: 28.0,
-            right: 28.0,
-        })
-        .into()
+    fn push(mut self, section: impl Into<Element<'a, Message>>) -> Self {
+        self.sections.push(section.into());
+        self
+    }
+
+    fn budget(mut self, view: impl Fn(Size) -> Element<'a, Message> + 'a) -> Self {
+        debug_assert!(
+            self.budgeted.is_none(),
+            "the welcome page budgets one section"
+        );
+        self.budgeted = Some(self.sections.len());
+        self.sections.push(Element::new(BudgetedSection::new(view)));
+        self
+    }
+}
+
+impl<'a> From<WelcomePage<'a>> for Element<'a, Message> {
+    fn from(page: WelcomePage<'a>) -> Self {
+        Element::new(page)
+    }
+}
+
+struct BudgetedSection<'a> {
+    view: Box<dyn Fn(Size) -> Element<'a, Message> + 'a>,
+    content: Element<'a, Message>,
+}
+
+impl<'a> BudgetedSection<'a> {
+    fn new(view: impl Fn(Size) -> Element<'a, Message> + 'a) -> Self {
+        Self {
+            view: Box::new(view),
+            content: space().into(),
+        }
+    }
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for WelcomePage<'_> {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<WelcomeScroll>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(WelcomeScroll::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.sections.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&self.sections);
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Fill, Fill)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let max = limits.max();
+        let width = max.width;
+        let viewport_h = max.height;
+        let loose = layout::Limits::new(Size::ZERO, Size::new(width, 8_192.0));
+        let mut nodes = Vec::with_capacity(self.sections.len());
+        let mut heights = Vec::with_capacity(self.sections.len());
+
+        for (index, (section, state)) in
+            self.sections.iter_mut().zip(&mut tree.children).enumerate()
+        {
+            if self.budgeted == Some(index) {
+                nodes.push(layout::Node::new(Size::ZERO));
+                heights.push(0.0);
+                continue;
+            }
+            let node = section.as_widget_mut().layout(state, renderer, &loose);
+            heights.push(node.size().height);
+            nodes.push(node);
+        }
+
+        if let Some(index) = self.budgeted {
+            let gaps = self.spacing * self.sections.len().saturating_sub(1) as f32;
+            let used: f32 = heights.iter().sum();
+            let leftover = viewport_h - used - gaps;
+            // A short remainder still gets a readable grid; the page scrolls
+            // to reveal it instead of crushing the cards.
+            let budget = if leftover >= 96.0 { leftover } else { 200.0 };
+            let offered = layout::Limits::new(Size::ZERO, Size::new(width, budget.max(1.0)));
+            let node = self.sections[index].as_widget_mut().layout(
+                &mut tree.children[index],
+                renderer,
+                &offered,
+            );
+            heights[index] = node.size().height;
+            nodes[index] = node;
+        }
+
+        let content_h =
+            heights.iter().sum::<f32>() + self.spacing * heights.len().saturating_sub(1) as f32;
+        let scroll = tree.state.downcast_mut::<WelcomeScroll>();
+        scroll.max_offset = (content_h - viewport_h).max(0.0);
+        scroll.offset = scroll.offset.clamp(0.0, scroll.max_offset);
+        let mut y = if scroll.max_offset > 0.0 {
+            -scroll.offset
+        } else {
+            ((viewport_h - content_h) * 0.5).max(0.0)
+        };
+
+        let mut placed = Vec::with_capacity(nodes.len());
+        for (index, node) in nodes.into_iter().enumerate() {
+            if index > 0 {
+                y += self.spacing;
+            }
+            let x = ((width - node.size().width) * 0.5).max(0.0);
+            let height = node.size().height;
+            placed.push(node.move_to(iced::Point::new(x, y)));
+            y += height;
+        }
+
+        layout::Node::with_children(Size::new(width, viewport_h), placed)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            self.sections
+                .iter_mut()
+                .zip(&mut tree.children)
+                .zip(layout.children())
+                .for_each(|((child, state), layout)| {
+                    child
+                        .as_widget_mut()
+                        .operate(state, layout, renderer, operation);
+                });
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &iced::Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        if cursor.is_over(bounds)
+            && let iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) = event
+        {
+            let scroll = tree.state.downcast_mut::<WelcomeScroll>();
+            if scroll.max_offset > 0.0 {
+                let delta_y = match *delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y * 48.0,
+                    mouse::ScrollDelta::Pixels { y, .. } => y,
+                };
+                let next = (scroll.offset - delta_y).clamp(0.0, scroll.max_offset);
+                if (next - scroll.offset).abs() > f32::EPSILON {
+                    scroll.offset = next;
+                    shell.request_redraw();
+                }
+                shell.capture_event();
+                return;
+            }
+        }
+
+        for ((child, state), child_layout) in self
+            .sections
+            .iter_mut()
+            .zip(&mut tree.children)
+            .zip(layout.children())
+        {
+            child.as_widget_mut().update(
+                state,
+                event,
+                child_layout,
+                welcome_child_cursor(cursor, bounds, child_layout),
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let bounds = layout.bounds();
+        self.sections
+            .iter()
+            .zip(&tree.children)
+            .zip(layout.children())
+            .map(|((child, state), child_layout)| {
+                child.as_widget().mouse_interaction(
+                    state,
+                    child_layout,
+                    welcome_child_cursor(cursor, bounds, child_layout),
+                    viewport,
+                    renderer,
+                )
+            })
+            .max()
+            .unwrap_or_default()
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let Some(clip) = layout.bounds().intersection(viewport) else {
+            return;
+        };
+        renderer.with_layer(clip, |renderer| {
+            for ((child, state), child_layout) in self
+                .sections
+                .iter()
+                .zip(&tree.children)
+                .zip(layout.children())
+                .filter(|(_, child_layout)| child_layout.bounds().intersects(&clip))
+            {
+                child
+                    .as_widget()
+                    .draw(state, renderer, theme, style, child_layout, cursor, &clip);
+            }
+        });
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        overlay::from_children(
+            &mut self.sections,
+            tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+fn welcome_child_cursor(
+    cursor: mouse::Cursor,
+    page: Rectangle,
+    child: Layout<'_>,
+) -> mouse::Cursor {
+    match child.bounds().intersection(&page) {
+        Some(visible) if cursor.is_over(visible) => cursor,
+        _ => mouse::Cursor::Unavailable,
+    }
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for BudgetedSection<'_> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, _tree: &mut Tree) {}
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Shrink, Length::Shrink)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content = (self.view)(limits.max());
+        tree.diff_children(std::slice::from_ref(&self.content));
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, &limits.loose())
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &iced::Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
 }
 
 const RECENT_GRID_GAP: f32 = 12.0;
@@ -1492,14 +1972,9 @@ fn recent_card_size(bounds: Size, columns: usize, rows: usize) -> Size {
     )
 }
 
-fn welcome_recent_bounds(window: Size, content_top: f32) -> Size {
-    // Icon, title, hint, open button, the "Recent" label, and the gaps between them.
-    let reserved = 40.0 + 6.0 + 17.0 + 16.0 + 10.0 + 34.0 + 16.0 + 18.0 + 36.0;
-    Size::new(
-        (window.width - 56.0).max(120.0),
-        (window.height - content_top - 16.0 - reserved).max(72.0),
-    )
-}
+/// Label plus the gap under it. The grid is sized from the space the page
+/// actually left, minus this heading, so a title-size change stays local.
+const RECENT_HEADING_BLOCK: f32 = 32.0;
 
 /// How many lines a centered filename needs, capped so a long name stays inside the card.
 fn recent_label_lines(label: &str, width: f32, size: f32) -> f32 {
@@ -1551,7 +2026,7 @@ fn recent_corner<'a>(
     .into()
 }
 
-fn welcome_recent(app: &App, window: Size, content_top: f32) -> Element<'_, Message> {
+fn welcome_recent(app: &App, bounds: Size) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
     let enabled = !app.document_busy();
@@ -1562,7 +2037,13 @@ fn welcome_recent(app: &App, window: Size, content_top: f32) -> Element<'_, Mess
         .zip(labels)
         .map(|(path, label)| (path.clone(), label, app.is_recent_pinned(path)))
         .collect();
-    let grid = recent_grid(entries.len(), welcome_recent_bounds(window, content_top));
+    let grid = recent_grid(
+        entries.len(),
+        Size::new(
+            bounds.width,
+            (bounds.height - RECENT_HEADING_BLOCK).max(32.0),
+        ),
+    );
     let icon_size = (grid.card.height * 0.32).clamp(28.0, 44.0);
     let name_size = theme::TEXT_UI;
 
@@ -2208,6 +2689,77 @@ mod tests {
         assert_eq!(accel.scale(-1.0, paused), 1.0);
         let _ = accel.scale(-1.0, paused + Duration::from_millis(20));
         assert_eq!(accel.scale(1.0, paused + Duration::from_millis(40)), 1.0);
+    }
+
+    #[test]
+    fn welcome_title_and_recent_cards_survive_a_short_window() {
+        let (mut app, _) = App::boot(Options::default());
+        app.recent_files = (0..10)
+            .map(|i| PathBuf::from(format!("C:/notes/file-{i}.pdf")))
+            .collect();
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: font(),
+                ..iced::Settings::default()
+            },
+            Size::new(900.0, 520.0),
+            app.view(),
+        );
+        assert!(ui.find("欢迎使用 Folio Flow").is_ok());
+        assert!(ui.find("file-0.pdf").is_ok());
+        assert!(ui.find("file-9.pdf").is_ok());
+        ui.click("打开文件").unwrap();
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|message| matches!(message, Message::OpenDialog))
+        );
+    }
+
+    #[test]
+    fn welcome_tips_follow_the_ui_language_and_keep_their_place() {
+        use crate::i18n::Language;
+
+        let tips = tips::all();
+        let (mut app, _) = App::boot(Options::default());
+        let settings = iced::Settings {
+            default_font: font(),
+            ..iced::Settings::default()
+        };
+        let window = Size::new(900.0, 720.0);
+        let shows = |app: &App, sentence: &str, title: &str, next: &str| {
+            let mut ui = iced_test::Simulator::with_size(settings.clone(), window, app.view());
+            assert!(ui.find(title).is_ok(), "missing {title}");
+            assert!(ui.find(sentence).is_ok(), "missing {sentence}");
+            assert!(ui.find(next).is_ok(), "missing {next}");
+        };
+
+        shows(&app, tips[0].zh.as_str(), "使用TIPS", "下一条");
+        let mut ui = iced_test::Simulator::with_size(settings.clone(), window, app.view());
+        ui.click("下一条").unwrap();
+        let stepped: Vec<_> = ui.into_messages().collect();
+        assert!(
+            stepped
+                .iter()
+                .any(|message| matches!(message, Message::WelcomeTip(1)))
+        );
+        let _ = app.update(Message::WelcomeTip(1));
+        shows(&app, tips[1].zh.as_str(), "使用TIPS", "下一条");
+
+        let _ = app.update(Message::SetLanguage(Language::En));
+        assert_eq!(app.welcome_tip, 1, "switching language keeps the same tip");
+        shows(&app, tips[1].en.as_str(), "Tips", "Next");
+        let mut english = iced_test::Simulator::with_size(settings, window, app.view());
+        assert!(english.find(tips[1].zh.as_str()).is_err());
+        english.click("Previous").unwrap();
+        let back: Vec<_> = english.into_messages().collect();
+        assert!(
+            back.iter()
+                .any(|message| matches!(message, Message::WelcomeTip(-1)))
+        );
+        let _ = app.update(Message::WelcomeTip(-1));
+        assert_eq!(app.welcome_tip, 0);
     }
 
     #[test]

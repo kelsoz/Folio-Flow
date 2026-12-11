@@ -64,6 +64,7 @@ pub(super) enum ShortcutAction {
     CopyDocumentPath,
     CloseTab,
     ReopenClosedTab,
+    NewTab,
     StartPresentation {
         from_current: bool,
     },
@@ -345,6 +346,7 @@ fn global_document_scope(
         Key::Character(ch) if modifiers.shift() && ch.eq_ignore_ascii_case("t") => {
             ShortcutAction::ReopenClosedTab
         }
+        Key::Character(ch) if ch.eq_ignore_ascii_case("t") => ShortcutAction::NewTab,
         Key::Character("}" | "]") if modifiers.shift() => ShortcutAction::StepTab(1),
         Key::Character("{" | "[") if modifiers.shift() => ShortcutAction::StepTab(-1),
         _ => return KeyOutcome::Pass,
@@ -738,7 +740,26 @@ mod tests {
                 &Key::Character("t".into()),
                 keyboard::Modifiers::COMMAND
             ),
-            None
+            Some(ShortcutAction::NewTab)
+        );
+        assert_eq!(
+            resolve(
+                ShortcutContext::default(),
+                &Key::Character("T".into()),
+                keyboard::Modifiers::COMMAND
+            ),
+            Some(ShortcutAction::NewTab)
+        );
+        assert_eq!(
+            resolve(
+                ShortcutContext {
+                    annotation_mode: true,
+                    ..ShortcutContext::default()
+                },
+                &Key::Character("t".into()),
+                keyboard::Modifiers::COMMAND
+            ),
+            Some(ShortcutAction::NewTab)
         );
     }
 

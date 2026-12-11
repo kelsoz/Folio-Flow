@@ -33,6 +33,7 @@
 | 物理输入 | 上下文 | 捕获 / 分发位置 | 消息 | 业务动作 |
 |---|---|---|---|---|
 | Command+O | 普通阅读 / 整理 | `document_shortcut` | `OpenDialog` | 关闭更多菜单，选择 PDF |
+| Command+T | 普通阅读 / 整理 | `key_pressed` | 无独立消息 | 打开欢迎页作为新标签；已有欢迎标签时切回去。Shift+Command+T 仍是重开刚关闭的标签 |
 | Command+P | 普通阅读 / 整理 | `document_shortcut` | `Print` | 获取原生窗口句柄并打开系统打印流程 |
 | Command+E | 普通阅读 / 整理 | `document_shortcut` | `Export` | 打开导出弹窗 |
 | Command+B | 普通阅读 / 整理 | `document_shortcut` | `ToggleSidebar` | 切换侧栏并更新动画目标 |

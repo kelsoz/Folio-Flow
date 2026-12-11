@@ -378,6 +378,15 @@ impl App {
                 self.handle_recent_card_hover(path, hovered);
                 Task::none()
             }
+            Message::WelcomeTip(delta) => {
+                let count = crate::ui::tips::all().len();
+                if count > 1 {
+                    let len = count as i32;
+                    let next = (self.welcome_tip as i32 + i32::from(delta)).rem_euclid(len);
+                    self.welcome_tip = next as usize;
+                }
+                Task::none()
+            }
             Message::ClearRecentFiles => {
                 self.handle_clear_recent_files();
                 Task::none()

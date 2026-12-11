@@ -3083,7 +3083,7 @@ fn language_switch_updates_toasts_and_views() {
             size,
             app.view(),
         );
-        assert!(ui.find("No document open").is_ok());
+        assert!(ui.find("Welcome to Folio Flow").is_ok());
         assert!(ui.find("Settings…").is_ok());
         assert!(ui.find("Close Document").is_ok());
         assert!(ui.find("Export…").is_ok());

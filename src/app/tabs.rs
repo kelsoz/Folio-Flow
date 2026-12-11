@@ -903,6 +903,66 @@ impl App {
         slot.map_or_else(Task::none, |slot| self.select_tab(slot))
     }
 
+    /// A live tab that is still the welcome page: no path and no document.
+    fn existing_blank_tab(&self) -> Option<usize> {
+        if self.options.demo_tabs {
+            return None;
+        }
+        self.tab_slots.iter().position(|slot| {
+            !slot.closing
+                && slot.path.is_none()
+                && self
+                    .tab
+                    .get(slot.id)
+                    .is_none_or(|session| session.document_path().is_none())
+        })
+    }
+
+    /// Ctrl/Cmd+T. The new tab is the welcome page, beside any documents
+    /// already open. A second press returns to the welcome tab that is
+    /// already there. The empty window is already that page.
+    pub(super) fn open_new_tab(&mut self) -> Task<Message> {
+        if self.tab_transition_blocked() {
+            self.notify(
+                self.language.pick(
+                    "请等待当前操作完成后再打开标签页",
+                    "Please wait for the current operation to finish before opening a tab",
+                ),
+                Tone::Info,
+            );
+            return Task::none();
+        }
+        if self.document().is_none() && self.tab.opening.is_none() && self.live_tab_count() == 0 {
+            return Task::none();
+        }
+        self.immersive = false;
+        if let Some(index) = self.existing_blank_tab() {
+            let task = self.select_tab(index);
+            self.reveal_active_tab();
+            return task;
+        }
+
+        let sidebar_open = self.tab.reader_sidebar_open;
+        self.sync_active_tab_slot();
+        self.touch_active_tab_seq();
+        if self.tab.current.is_some() {
+            self.deactivate_tab();
+        }
+        let title = self.language.pick("新标签页", "New Tab").to_string();
+        let mut slot = TabSlot::active(title, None);
+        if !cfg!(test) && !self.tab_slots.is_empty() {
+            slot.width.start(1.0, motion::duration::TAB_OPEN);
+        }
+        let id = slot.id;
+        let mut session = self.new_tab_session();
+        session.reader_sidebar_open = sidebar_open;
+        self.tab.loaded.insert(id, session);
+        self.tab_slots.push(slot);
+        let task = self.activate_loaded_tab(id);
+        self.reveal_active_tab();
+        task
+    }
+
     pub(super) fn open_in_tab(&mut self, path: PathBuf) -> Task<Message> {
         if self.tab_transition_blocked() {
             self.notify(

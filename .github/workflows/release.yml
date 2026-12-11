@@ -103,6 +103,15 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
+      - name: Download PDFium
+        run: bash ./scripts/fetch-pdfium.sh macos
+
+      - name: Run tests
+        run: cargo test --locked -- --test-threads=1
+
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
       - name: Build, verify, and archive Universal app
         run: |
           set -euo pipefail
@@ -167,6 +176,9 @@ jobs:
 
       - name: Check formatting
         run: cargo fmt --check
+
+      - name: Run tests
+        run: cargo test --locked -- --test-threads=1
 
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings

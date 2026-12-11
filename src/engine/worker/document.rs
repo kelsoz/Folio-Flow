@@ -175,6 +175,12 @@ impl<'p> Session<'_, 'p> {
         }
         let stamped = self.document_with_annotations(annotations.as_ref())?;
         let doc_to_save = stamped.as_ref().unwrap_or(&self.document);
+        if let Some(error) = refuse_mismatched_document(
+            doc_to_save.pages().len() as usize,
+            self.info.pages.len(),
+        ) {
+            return Err(error);
+        }
         if same_file(&dest, &self.info.path) {
             let temp = stage_save(doc_to_save, &dest)?;
             drop(stamped);
@@ -888,6 +894,22 @@ pub(super) fn stage_save(document: &PdfDocument, dest: &Path) -> Result<PathBuf,
     }
 
     saved.map(|()| temp)
+}
+
+/// A placeholder left behind by a failed `replace_document` holds no pages
+/// while `info` still lists the old ones. Refuse to save through it:
+/// publishing would overwrite the intact file with an empty PDF.
+pub(super) fn refuse_mismatched_document(actual: usize, expected: usize) -> Option<String> {
+    if actual == expected {
+        return None;
+    }
+    Some(
+        crate::i18n::pick(
+            "文档状态不一致，已拒绝保存以免覆盖原文件；请重新打开文档",
+            "The document state is inconsistent, so saving was refused to protect the original file; please reopen the document",
+        )
+        .into(),
+    )
 }
 
 pub(super) fn refuse_derived_overwrite(source: &Path, dest: &Path) -> Option<String> {

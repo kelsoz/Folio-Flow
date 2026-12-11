@@ -1,8 +1,21 @@
-use super::document::{atomic_write, create_temporary, same_file, temporary_path};
+use super::document::{
+    atomic_write, create_temporary, refuse_mismatched_document, same_file, temporary_path,
+};
 use super::extract::ViewMap;
 use super::*;
 use crate::engine::text::Rect;
 use std::io::Write;
+
+#[test]
+fn a_document_whose_pages_disagree_with_its_info_is_refused() {
+    // The placeholder a failed replace leaves behind holds no pages while
+    // the recorded info still lists the old ones; saving through it would
+    // overwrite the intact file with an empty PDF.
+    assert!(refuse_mismatched_document(3, 3).is_none());
+    assert!(refuse_mismatched_document(0, 3).is_some());
+    assert!(refuse_mismatched_document(2, 3).is_some());
+    assert!(refuse_mismatched_document(4, 3).is_some());
+}
 
 #[test]
 fn temporary_creation_retries_without_deleting_a_collision() {

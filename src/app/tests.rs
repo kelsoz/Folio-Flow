@@ -2402,10 +2402,10 @@ fn shows_a_document_given_at_start_up() {
 
 #[test]
 fn window_title_uses_the_file_name() {
-    let path = std::path::Path::new(r"C:\docs\国海证券品牌视觉规范手册2026年12月.pdf");
+    let path = PathBuf::from("docs").join("示例文档 01.pdf");
     assert_eq!(
-        super::window_document_name(path).as_deref(),
-        Some("国海证券品牌视觉规范手册2026年12月.pdf")
+        super::window_document_name(&path).as_deref(),
+        Some("示例文档 01.pdf")
     );
 }
 
@@ -3889,8 +3889,9 @@ fn welcome_recent_card_delete_shows_only_while_hovered_and_drops_that_file() {
 #[test]
 fn pinned_welcome_files_stay_in_front_and_cannot_be_dropped() {
     let (mut app, _) = App::boot(Options::default());
-    let pinned = PathBuf::from("C:/notes/pinned.pdf");
-    let other = PathBuf::from("C:/notes/other.pdf");
+    let notes = std::env::temp_dir().join("folio-test-notes");
+    let pinned = notes.join("pinned.pdf");
+    let other = notes.join("other.pdf");
     app.recent_files = vec![other.clone(), pinned.clone()];
 
     let _ = app.update(Message::ToggleRecentPin(pinned.clone()));
@@ -3906,7 +3907,7 @@ fn pinned_welcome_files_stay_in_front_and_cannot_be_dropped() {
     assert_eq!(app.recent_files, vec![other.clone()]);
 
     for index in 0..12 {
-        app.record_recent(PathBuf::from(format!("C:/notes/new-{index}.pdf")));
+        app.record_recent(notes.join(format!("new-{index}.pdf")));
     }
     assert_eq!(app.pinned_files, vec![pinned.clone()]);
     assert_eq!(app.recent_files.len(), crate::preferences::MAX_RECENT_FILES);
@@ -3928,7 +3929,9 @@ fn pinned_welcome_files_stay_in_front_and_cannot_be_dropped() {
 #[test]
 fn welcome_pin_stays_visible_and_the_close_button_does_not() {
     let (mut app, _) = App::boot(Options::default());
-    let pinned = PathBuf::from("C:/notes/brand.pdf");
+    let pinned = std::env::temp_dir()
+        .join("folio-test-notes")
+        .join("brand.pdf");
     app.recent_files = vec![pinned.clone()];
     let settings = iced::Settings {
         default_font: ui::font(),

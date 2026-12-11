@@ -370,6 +370,10 @@ impl App {
                 self.handle_remove_recent(path);
                 Task::none()
             }
+            Message::ToggleRecentPin(path) => {
+                self.handle_toggle_recent_pin(path);
+                Task::none()
+            }
             Message::RecentCardHover { path, hovered } => {
                 self.handle_recent_card_hover(path, hovered);
                 Task::none()
@@ -520,6 +524,10 @@ impl App {
                 Task::none()
             }
             Message::Tabs(message) => self.handle_tabs(message),
+            Message::TabPointer(point) => {
+                self.note_tab_pointer(point);
+                Task::none()
+            }
             Message::CopyDocumentPath => self.copy_document_path(),
             Message::MergeAllWindows => self.merge_all_windows(),
             Message::Screenshot(shot) => self.handle_screenshot(shot),

@@ -22,6 +22,9 @@ pub(super) struct WindowsChromePlan {
     pub show_undo_redo: bool,
     pub center_level: CenterLevel,
     pub right_actions: usize,
+    /// Crowded tabs keep the pin and drop the other action buttons first.
+    /// A narrow single-document window keeps Settings instead.
+    pub keep_pin: bool,
     /// When `true` (single-document symmetrical layout), the left and right
     /// outer slots both use `Length::Fill` so the center capsule is dead-center.
     pub symmetric: bool,
@@ -60,6 +63,7 @@ fn plan_single_doc(app: &App, avail: f32) -> WindowsChromePlan {
             show_undo_redo: true,
             center_level: CenterLevel::Full,
             right_actions: 5,
+            keep_pin: false,
             symmetric: true,
         };
     }
@@ -77,6 +81,7 @@ fn plan_single_doc(app: &App, avail: f32) -> WindowsChromePlan {
                 show_undo_redo: target_left >= 210.0,
                 center_level: CenterLevel::Full,
                 right_actions,
+                keep_pin: false,
                 symmetric: (target_left - rw).abs() < 0.5,
             };
         }
@@ -96,6 +101,7 @@ fn plan_single_doc(app: &App, avail: f32) -> WindowsChromePlan {
                 show_undo_redo: target_left >= 210.0,
                 center_level,
                 right_actions,
+                keep_pin: false,
                 symmetric: (target_left - rw).abs() < 0.5,
             };
         }
@@ -109,13 +115,15 @@ fn plan_single_doc(app: &App, avail: f32) -> WindowsChromePlan {
         show_undo_redo: false,
         center_level,
         right_actions,
+        keep_pin: false,
         symmetric: false,
     }
 }
 
 fn plan_multi_tab(app: &App, avail: f32, tab_count: usize) -> WindowsChromePlan {
-    // Choose toolbar density from the window width alone. More documents use
-    // spare drag space, then narrower slots, then the overflow viewport.
+    // Tabs keep a usable width before the toolbars do. The right capsule gives
+    // up every action except the pin, then the center capsule gives up the
+    // percentage and the slider. Anything still left over goes to the tab strip.
     let available = avail - 2.0 * 24.0; // keep two usable window drag handles
     let min_left = WIN_LEFT_LEADING + 2.0 * crate::ui::tabs::WIN_TAB_MIN_WIDTH;
     let budget = |level, actions| {
@@ -123,24 +131,39 @@ fn plan_multi_tab(app: &App, avail: f32, tab_count: usize) -> WindowsChromePlan 
     };
     let full = CenterLevel::Full;
     let show_undo_redo = budget(full, 5) >= min_left + WIN_LEFT_UNDO_REDO;
-    let (center_level, right_actions) = (0..=5)
-        .rev()
-        .map(|actions| (full, actions))
-        .chain(CENTER_LEVELS.into_iter().skip(1).map(|level| (level, 0)))
-        .find(|&(level, actions)| budget(level, actions) >= min_left)
-        .unwrap_or((CenterLevel::AnchorsOnly, 0));
     let controls = WIN_LEFT_LEADING
         + if show_undo_redo {
             WIN_LEFT_UNDO_REDO
         } else {
             0.0
         };
+    let tabs_needed = controls + tab_count as f32 * crate::ui::tabs::WIN_TAB_MIN_WIDTH;
+    let ideal_left = controls + tab_count as f32 * TAB_IDEAL_WIDTH;
+    let fits = |level, actions, need| budget(level, actions) >= need;
+
+    let crowded = !fits(full, 5, tabs_needed);
+    let (center_level, right_actions) = if !crowded {
+        (full, 5)
+    } else if let Some(actions) = (1..=5)
+        .rev()
+        .find(|&actions| fits(full, actions, tabs_needed))
+    {
+        (full, actions)
+    } else if fits(CenterLevel::NoZoom, 1, min_left) {
+        (CenterLevel::NoZoom, 1)
+    } else {
+        CENTER_LEVELS
+            .into_iter()
+            .map(|level| (level, 0))
+            .find(|&(level, actions)| fits(level, actions, min_left))
+            .unwrap_or((CenterLevel::AnchorsOnly, 0))
+    };
     WindowsChromePlan {
-        left_width: (controls + tab_count as f32 * TAB_IDEAL_WIDTH)
-            .min(budget(center_level, right_actions).max(controls + 48.0)),
+        left_width: ideal_left.min(budget(center_level, right_actions).max(controls + 48.0)),
         show_undo_redo,
         center_level,
         right_actions,
+        keep_pin: true,
         symmetric: false,
     }
 }
@@ -199,7 +222,7 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
         palette,
     );
     let right_capsule = capsule(
-        action_capsule_limited(app, p.right_actions),
+        action_capsule_limited(app, p.right_actions, p.keep_pin),
         Length::Shrink,
         height,
         palette,
@@ -280,18 +303,32 @@ mod tests {
         assert_eq!(wide_multi.center_level, CenterLevel::Full);
         assert_eq!(wide_multi.right_actions, 5);
 
-        // More tabs consume the available width without folding more tools.
-        app.tab_slots = (0..20)
+        // A dozen documents no longer leave the right and center toolbars full.
+        // The pin and the three window buttons stay; the percentage and slider go.
+        app.tab_slots = (0..12)
             .map(|i| TabSlot::demo(format!("doc-{i}.pdf"), false))
             .collect();
         let many = plan(&app, 1360.0);
-        assert_eq!(many.right_actions, wide_multi.right_actions);
-        assert_eq!(many.center_level, wide_multi.center_level);
-        assert_eq!(many.show_undo_redo, wide_multi.show_undo_redo);
+        assert!(many.keep_pin);
+        assert_eq!(many.right_actions, 1);
+        assert_eq!(many.center_level, CenterLevel::NoZoom);
+        assert!(many.left_width > wide_multi.left_width);
+        assert!(super::super::controls::action_visible_at(
+            crate::app::ToolbarControl::Pin,
+            1,
+            true
+        ));
+        for control in [
+            crate::app::ToolbarControl::Search,
+            crate::app::ToolbarControl::Theme,
+            crate::app::ToolbarControl::Compress,
+            crate::app::ToolbarControl::Export,
+        ] {
+            assert!(!super::super::controls::action_visible_at(control, 1, true));
+        }
         let wide = plan(&app, 2560.0);
         assert!(wide.left_width > 2560.0 * 0.52);
-        assert_eq!(wide.center_level, CenterLevel::Full);
-        assert_eq!(wide.right_actions, 5);
+        assert!(wide.left_width > many.left_width);
         let narrow = plan(&app, 780.0);
         assert!(!narrow.show_undo_redo);
         assert_eq!(narrow.right_actions, 0);

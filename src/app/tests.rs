@@ -3887,6 +3887,150 @@ fn welcome_recent_card_delete_shows_only_while_hovered_and_drops_that_file() {
 }
 
 #[test]
+fn pinned_welcome_files_stay_in_front_and_cannot_be_dropped() {
+    let (mut app, _) = App::boot(Options::default());
+    let pinned = PathBuf::from("C:/notes/pinned.pdf");
+    let other = PathBuf::from("C:/notes/other.pdf");
+    app.recent_files = vec![other.clone(), pinned.clone()];
+
+    let _ = app.update(Message::ToggleRecentPin(pinned.clone()));
+    assert_eq!(app.pinned_files, vec![pinned.clone()]);
+    assert_eq!(app.recent_files, vec![other.clone()]);
+    assert_eq!(
+        app.listed_recent_files(),
+        vec![pinned.clone(), other.clone()]
+    );
+
+    app.record_recent(pinned.clone());
+    assert_eq!(app.pinned_files, vec![pinned.clone()]);
+    assert_eq!(app.recent_files, vec![other.clone()]);
+
+    for index in 0..12 {
+        app.record_recent(PathBuf::from(format!("C:/notes/new-{index}.pdf")));
+    }
+    assert_eq!(app.pinned_files, vec![pinned.clone()]);
+    assert_eq!(app.recent_files.len(), crate::preferences::MAX_RECENT_FILES);
+    assert!(!app.recent_files.iter().any(|path| path == &pinned));
+    assert_eq!(app.listed_recent_files()[0], pinned);
+
+    let _ = app.update(Message::RemoveRecent(pinned.clone()));
+    assert_eq!(app.pinned_files, vec![pinned.clone()]);
+
+    let _ = app.update(Message::ClearRecentFiles);
+    assert!(app.recent_files.is_empty());
+    assert_eq!(app.listed_recent_files(), vec![pinned.clone()]);
+
+    let _ = app.update(Message::ToggleRecentPin(pinned.clone()));
+    assert!(app.pinned_files.is_empty());
+    assert_eq!(app.recent_files, vec![pinned.clone()]);
+}
+
+#[test]
+fn welcome_pin_stays_visible_and_the_close_button_does_not() {
+    let (mut app, _) = App::boot(Options::default());
+    let pinned = PathBuf::from("C:/notes/brand.pdf");
+    app.recent_files = vec![pinned.clone()];
+    let settings = iced::Settings {
+        default_font: ui::font(),
+        ..iced::Settings::default()
+    };
+
+    let mut resting = iced_test::Simulator::with_size(settings.clone(), WINDOW, app.view());
+    let label = resting.find("brand.pdf").expect("recent card label");
+    let bounds = label.visible_bounds().unwrap();
+    let pin_at = Point::new(bounds.x + 5.0, bounds.y - 69.0);
+    resting.point_at(pin_at);
+    resting.simulate([
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+            iced::mouse::Button::Left,
+        )),
+    ]);
+    let resting_click: Vec<_> = resting.into_messages().collect();
+    assert!(
+        !resting_click
+            .iter()
+            .any(|message| matches!(message, Message::ToggleRecentPin(_))),
+        "an unpinned card hides its pin until hover, bounds {bounds:?}, click {pin_at:?}, got {resting_click:?}"
+    );
+
+    let _ = app.update(Message::RecentCardHover {
+        path: pinned.clone(),
+        hovered: true,
+    });
+    let mut hovered = iced_test::Simulator::with_size(settings.clone(), WINDOW, app.view());
+    let label = hovered.find("brand.pdf").expect("hovered recent card");
+    let bounds = label.visible_bounds().unwrap();
+    let pin_at = Point::new(bounds.x + 5.0, bounds.y - 69.0);
+    hovered.point_at(pin_at);
+    hovered.simulate([
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+            iced::mouse::Button::Left,
+        )),
+    ]);
+    let pinned_click: Vec<_> = hovered.into_messages().collect();
+    assert!(
+        pinned_click.iter().any(|message| matches!(
+            message,
+            Message::ToggleRecentPin(path) if path == &pinned
+        )),
+        "hovering a recent card should expose the pin, bounds {bounds:?}, click {pin_at:?}, got {pinned_click:?}"
+    );
+    assert!(
+        !pinned_click
+            .iter()
+            .any(|message| matches!(message, Message::OpenRecent(_)))
+    );
+
+    let _ = app.update(Message::ToggleRecentPin(pinned.clone()));
+    app.recent_hover = None;
+    let mut pinned_ui = iced_test::Simulator::with_size(settings, WINDOW, app.view());
+    let label = pinned_ui.find("brand.pdf").expect("pinned recent card");
+    let bounds = label.visible_bounds().unwrap();
+    let pin_at = Point::new(bounds.x + 5.0, bounds.y - 69.0);
+    let remove_at = Point::new(bounds.x + bounds.width - 5.0, bounds.y - 69.0);
+    pinned_ui.point_at(remove_at);
+    pinned_ui.simulate([
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+            iced::mouse::Button::Left,
+        )),
+    ]);
+    let removed: Vec<_> = pinned_ui.into_messages().collect();
+    assert!(
+        !removed
+            .iter()
+            .any(|message| matches!(message, Message::RemoveRecent(_))),
+        "a pinned card has no delete button, got {removed:?}"
+    );
+
+    let mut pinned_ui = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: ui::font(),
+            ..iced::Settings::default()
+        },
+        WINDOW,
+        app.view(),
+    );
+    pinned_ui.point_at(pin_at);
+    pinned_ui.simulate([
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+            iced::mouse::Button::Left,
+        )),
+    ]);
+    let unpin: Vec<_> = pinned_ui.into_messages().collect();
+    assert!(
+        unpin.iter().any(|message| matches!(
+            message,
+            Message::ToggleRecentPin(path) if path == &pinned
+        )),
+        "the pin stays clickable without hovering, bounds {bounds:?}, click {pin_at:?}, got {unpin:?}"
+    );
+}
+
+#[test]
 fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edits() {
     let (mut app, _) = App::boot(Options {
         file: Some(fixture_path()),

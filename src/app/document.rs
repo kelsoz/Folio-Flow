@@ -85,15 +85,47 @@ impl App {
         if self.options.screenshot.is_some() || self.options.scroll_test.is_some() {
             return;
         }
+        if self.is_recent_pinned(&path) {
+            return;
+        }
         if crate::preferences::record_recent_file(&mut self.recent_files, path) && !cfg!(test) {
             let _ = crate::preferences::save_recent_files(&self.recent_files);
         }
     }
 
     pub(super) fn remove_recent(&mut self, path: &std::path::Path) {
+        if self.is_recent_pinned(path) {
+            return;
+        }
         if crate::preferences::remove_recent_file(&mut self.recent_files, path) && !cfg!(test) {
             let _ = crate::preferences::save_recent_files(&self.recent_files);
         }
+    }
+
+    pub(crate) fn is_recent_pinned(&self, path: &std::path::Path) -> bool {
+        let key = crate::instance::normalize_document_key(path);
+        self.pinned_files
+            .iter()
+            .any(|pinned| crate::instance::normalize_document_key(pinned) == key)
+    }
+
+    /// Pinned documents first, then the ordinary recent list.
+    pub(crate) fn listed_recent_files(&self) -> Vec<PathBuf> {
+        let mut listed = self.pinned_files.clone();
+        for path in &self.recent_files {
+            if !self.is_recent_pinned(path) {
+                listed.push(path.clone());
+            }
+        }
+        listed
+    }
+
+    pub(super) fn save_recent_lists(&self) {
+        if cfg!(test) {
+            return;
+        }
+        let _ = crate::preferences::save_recent_files(&self.recent_files);
+        let _ = crate::preferences::save_pinned_files(&self.pinned_files);
     }
 
     pub(super) fn open(&mut self, path: PathBuf) {

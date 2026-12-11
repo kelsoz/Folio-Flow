@@ -16,7 +16,7 @@ fn pin_button_toggles_without_an_open_document_in_both_toolbars() {
         assert!(!app.always_on_top);
         for expected in [true, false] {
             let toolbar = if compact {
-                super::controls::action_capsule_limited(&app, 3)
+                super::controls::action_capsule_limited(&app, 3, false)
             } else {
                 super::controls::action_tools(&app)
             };

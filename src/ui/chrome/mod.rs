@@ -49,6 +49,8 @@ pub(super) enum CenterLevel {
     Full,
     NoFit,
     NoSlider,
+    /// Percentage readout and slider are gone. Fit, edit, and view controls stay.
+    NoZoom,
     NoEdit,
     AnchorsOnly,
 }
@@ -93,13 +95,15 @@ fn read_tools_width_at(
         width += TOOL_GAP + DIVIDER_WIDTH;
     }
 
-    // Zoom / grid readout (and optional slider track)
-    width += TOOL_GAP + SLIDER_LABEL_WIDTH;
-    if matches!(level, CenterLevel::Full | CenterLevel::NoFit) {
-        width += SLIDER_GAP + SLIDER_WIDTH;
+    // Zoom / grid readout (and optional slider track). Crowded tabs drop both.
+    if level != CenterLevel::NoZoom {
+        width += TOOL_GAP + SLIDER_LABEL_WIDTH;
+        if matches!(level, CenterLevel::Full | CenterLevel::NoFit) {
+            width += SLIDER_GAP + SLIDER_WIDTH;
+        }
     }
 
-    if level == CenterLevel::Full {
+    if matches!(level, CenterLevel::Full | CenterLevel::NoZoom) {
         // Reader shows `[FitWidth, FitPage]`; Organizer replaces the exact same
         // 2-button slot with the centered `"已选 N 页"` readout so switching
         // view modes never shifts the center capsule width.

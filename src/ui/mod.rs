@@ -1187,7 +1187,7 @@ fn recent_submenu(app: &App, width: f32) -> Element<'_, Message> {
     let enabled = !app.document_busy();
 
     let mut items = column![].spacing(3).width(width);
-    if app.recent_files.is_empty() {
+    if app.listed_recent_files().is_empty() {
         items = items.push(
             container(
                 text(lang.pick("暂无最近打开的文档", "No recent documents"))
@@ -1198,18 +1198,22 @@ fn recent_submenu(app: &App, width: f32) -> Element<'_, Message> {
             .width(Fill),
         );
     } else {
-        let labels = crate::preferences::recent_display_labels(&app.recent_files);
+        let listed = app.listed_recent_files();
+        let labels = crate::preferences::recent_display_labels(&listed);
         let current_key = app
             .tab
             .viewer
             .document()
             .map(|doc| crate::instance::normalize_document_key(&doc.path));
 
-        for (path, label) in app.recent_files.iter().zip(labels) {
+        for (path, label) in listed.iter().zip(labels) {
             let is_current = current_key.as_deref()
                 == Some(crate::instance::normalize_document_key(path).as_str());
             let color = if enabled { palette.text } else { palette.faint };
             let mut line = row![].spacing(6).align_y(Center);
+            if app.is_recent_pinned(path) {
+                line = line.push(Icon::Pin.view(12.0, palette.accent));
+            }
             if is_current {
                 line = line.push(text("●").size(8).color(palette.accent));
             }
@@ -1239,18 +1243,20 @@ fn recent_submenu(app: &App, width: f32) -> Element<'_, Message> {
             );
         }
 
-        items = items
-            .push(
-                container(space().height(1))
-                    .width(Fill)
-                    .style(move |_| theme::rule(palette)),
-            )
-            .push(menu_item(
-                lang.pick("清除最近记录", "Clear Recent"),
-                "",
-                Some(Message::ClearRecentFiles),
-                palette,
-            ));
+        if !app.recent_files.is_empty() {
+            items = items
+                .push(
+                    container(space().height(1))
+                        .width(Fill)
+                        .style(move |_| theme::rule(palette)),
+                )
+                .push(menu_item(
+                    lang.pick("清除最近记录", "Clear Recent"),
+                    "",
+                    Some(Message::ClearRecentFiles),
+                    palette,
+                ));
+        }
     }
 
     container(items)
@@ -1415,7 +1421,7 @@ fn welcome(app: &App, window: Size) -> Element<'_, Message> {
     ]
     .spacing(6)
     .align_x(Center);
-    if !app.recent_files.is_empty() {
+    if !app.listed_recent_files().is_empty() {
         body = body
             .push(space().height(16))
             .push(welcome_recent(app, window, top));
@@ -1518,12 +1524,44 @@ fn same_recent(left: &std::path::Path, right: &std::path::Path) -> bool {
     crate::instance::normalize_document_key(left) == crate::instance::normalize_document_key(right)
 }
 
+fn recent_corner<'a>(
+    palette: Palette,
+    icon: Icon,
+    color: Color,
+    message: Message,
+    tip: &'a str,
+    align_x: iced::alignment::Horizontal,
+) -> Element<'a, Message> {
+    let control = button(container(icon.view(11.0, color)).center(RECENT_REMOVE_SIZE))
+        .width(RECENT_REMOVE_SIZE)
+        .height(RECENT_REMOVE_SIZE)
+        .padding(0)
+        .on_press(message)
+        .style(move |_, status| theme::recent_card_remove(palette, status));
+    container(
+        tooltip(control, hint(palette, tip), tooltip::Position::Bottom)
+            .gap(6)
+            .delay(Duration::from_millis(400)),
+    )
+    .width(Fill)
+    .height(Fill)
+    .align_x(align_x)
+    .align_y(iced::Top)
+    .padding(6)
+    .into()
+}
+
 fn welcome_recent(app: &App, window: Size, content_top: f32) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
     let enabled = !app.document_busy();
-    let labels = crate::preferences::recent_display_labels(&app.recent_files);
-    let entries: Vec<_> = app.recent_files.iter().zip(labels).collect();
+    let listed = app.listed_recent_files();
+    let labels = crate::preferences::recent_display_labels(&listed);
+    let entries: Vec<(std::path::PathBuf, String, bool)> = listed
+        .iter()
+        .zip(labels)
+        .map(|(path, label)| (path.clone(), label, app.is_recent_pinned(path)))
+        .collect();
     let grid = recent_grid(entries.len(), welcome_recent_bounds(window, content_top));
     let icon_size = (grid.card.height * 0.32).clamp(28.0, 44.0);
     let name_size = theme::TEXT_UI;
@@ -1536,8 +1574,9 @@ fn welcome_recent(app: &App, window: Size, content_top: f32) -> Element<'_, Mess
             break;
         }
         let mut line = row![].spacing(RECENT_GRID_GAP);
-        for (path, label) in &entries[start..end] {
-            let path = (*path).clone();
+        for (path, label, pinned) in &entries[start..end] {
+            let path = path.clone();
+            let pinned = *pinned;
             let label = label.clone();
             let color = if enabled { palette.text } else { palette.faint };
             let pad_x = 12.0;
@@ -1569,46 +1608,53 @@ fn welcome_recent(app: &App, window: Size, content_top: f32) -> Element<'_, Mess
             .align_x(Center)
             .align_y(Center);
             let full_path = path.to_string_lossy().into_owned();
-            let show_remove = app
+            let show_hover = app
                 .recent_hover
                 .as_ref()
                 .is_some_and(|hovered| same_recent(hovered, &path));
+            let show_remove = show_hover && !pinned;
+            let show_pin = pinned || show_hover;
             let hover_path = path.clone();
             let leave_path = path.clone();
-            let remove_path = path.clone();
+            let open_path = path.clone();
             let card = button(body)
                 .width(Length::Fixed(grid.card.width))
                 .height(Length::Fixed(grid.card.height))
                 .padding([pad_y, pad_x])
-                .on_press_maybe(enabled.then(move || Message::OpenRecent(path)))
+                .on_press_maybe(enabled.then(move || Message::OpenRecent(open_path)))
                 .style(move |_, status| theme::recent_card(palette, status));
             let card = tooltip(card, hint(palette, full_path), tooltip::Position::Bottom)
                 .gap(6)
                 .delay(Duration::from_millis(400));
-            let card: Element<'_, Message> = if show_remove {
-                let remove = button(
-                    container(Icon::Close.view(11.0, palette.text)).center(RECENT_REMOVE_SIZE),
-                )
-                .width(RECENT_REMOVE_SIZE)
-                .height(RECENT_REMOVE_SIZE)
-                .padding(0)
-                .on_press(Message::RemoveRecent(remove_path))
-                .style(move |_, status| theme::recent_card_remove(palette, status));
-                let overlay = container(
-                    tooltip(
-                        remove,
-                        hint(palette, lang.pick("从最近打开中移除", "Remove from recent")),
-                        tooltip::Position::Bottom,
-                    )
-                    .gap(6)
-                    .delay(Duration::from_millis(400)),
-                )
-                .width(Fill)
-                .height(Fill)
-                .align_x(iced::Right)
-                .align_y(iced::Top)
-                .padding(6);
-                stack![card, overlay]
+            let card: Element<'_, Message> = if show_pin || show_remove {
+                let mut layers = stack![card];
+                if show_pin {
+                    let pin_tip = if pinned {
+                        lang.pick("取消固定", "Unpin")
+                    } else {
+                        lang.pick("固定在欢迎页", "Pin to the welcome page")
+                    };
+                    let pin_color = if pinned { palette.accent } else { palette.text };
+                    layers = layers.push(recent_corner(
+                        palette,
+                        Icon::Pin,
+                        pin_color,
+                        Message::ToggleRecentPin(path.clone()),
+                        pin_tip,
+                        iced::Left,
+                    ));
+                }
+                if show_remove {
+                    layers = layers.push(recent_corner(
+                        palette,
+                        Icon::Close,
+                        palette.text,
+                        Message::RemoveRecent(path),
+                        lang.pick("从最近打开中移除", "Remove from recent"),
+                        iced::Right,
+                    ));
+                }
+                layers
                     .width(Length::Fixed(grid.card.width))
                     .height(Length::Fixed(grid.card.height))
                     .into()

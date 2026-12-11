@@ -633,15 +633,12 @@ pub fn windows_inline_strip<'a>(
             tab_pressable
         };
 
-        let hover_tracked = mouse_area(slot_content)
-            .on_enter(AppMessage::Tabs(Message::Hover {
-                id: app.tab_slots[index].id,
-                hovered: true,
-            }))
-            .on_exit(AppMessage::Tabs(Message::Hover {
-                id: app.tab_slots[index].id,
-                hovered: false,
-            }));
+        let hover_tracked = tab_pointer_area(
+            slot_content,
+            app.tab_slots[index].id,
+            track.origin + cursor_x,
+            rect.y + rect.height / 2.0,
+        );
 
         if use_translated_stack {
             let is_dragged_here = drag.is_some_and(|drag| drag.id == app.tab_slots[index].id);
@@ -713,6 +710,7 @@ pub fn windows_inline_strip<'a>(
                 }),
             );
         }
+        cursor_x += slot_width;
     }
 
     let strip_content: Element<'a, AppMessage> = if use_translated_stack {
@@ -729,7 +727,7 @@ pub fn windows_inline_strip<'a>(
     };
 
     if track.arrow == 0.0 {
-        return strip_content;
+        return strip_pointer_gate(strip_content);
     }
 
     let arrow = |icon: Icon, dx: f32, enabled: bool| {
@@ -745,17 +743,42 @@ pub fn windows_inline_strip<'a>(
     };
     let viewport =
         super::wheel_gate::tab_viewport(strip_content, track.viewport, track.content, track.offset);
-    iced::widget::row![
-        arrow(Icon::ArrowLeft, -WIN_TAB_MIN_WIDTH, track.offset > 0.0),
-        viewport,
-        arrow(
-            Icon::ArrowRight,
-            WIN_TAB_MIN_WIDTH,
-            track.offset < track.max_offset()
-        )
-    ]
-    .height(height)
-    .into()
+    strip_pointer_gate(
+        iced::widget::row![
+            arrow(Icon::ArrowLeft, -WIN_TAB_MIN_WIDTH, track.offset > 0.0),
+            viewport,
+            arrow(
+                Icon::ArrowRight,
+                WIN_TAB_MIN_WIDTH,
+                track.offset < track.max_offset()
+            )
+        ]
+        .height(height),
+    )
+}
+
+/// Remembers the window position of a stationary cursor so a tab that slides
+/// underneath still shows its close button.
+fn tab_pointer_area<'a>(
+    content: impl Into<Element<'a, AppMessage>>,
+    id: crate::app::tabs::TabId,
+    window_left: f32,
+    window_y: f32,
+) -> Element<'a, AppMessage> {
+    mouse_area(content)
+        .on_enter(AppMessage::Tabs(Message::Hover { id, hovered: true }))
+        .on_exit(AppMessage::Tabs(Message::Hover { id, hovered: false }))
+        .on_move(move |local| {
+            AppMessage::TabPointer(Some(iced::Point::new(window_left + local.x, window_y)))
+        })
+        .into()
+}
+
+/// Clears the stored tab pointer once the cursor leaves the whole strip.
+fn strip_pointer_gate<'a>(content: impl Into<Element<'a, AppMessage>>) -> Element<'a, AppMessage> {
+    mouse_area(content)
+        .on_exit(AppMessage::TabPointer(None))
+        .into()
 }
 
 fn ghost_crosses_window(

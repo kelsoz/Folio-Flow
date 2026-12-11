@@ -12,6 +12,9 @@ use crate::ui::dialog::ExportFormat;
 use crate::ui::theme::ChromeStyle;
 
 pub const MAX_RECENT_FILES: usize = 10;
+/// Pinned welcome documents sit outside the recent cap. A further pin releases
+/// the oldest pin back into the recent list instead of deleting it.
+pub const MAX_PINNED_FILES: usize = 24;
 const VALID_EXPORT_SCALES: [f32; 4] = [1.0, 1.5, 2.0, 3.0];
 const VALID_EXPORT_QUALITIES: [u8; 3] = [60, 75, 90];
 
@@ -675,6 +678,57 @@ pub fn remove_recent_file(paths: &mut Vec<PathBuf>, path: &Path) -> bool {
     paths.len() != before
 }
 
+fn same_recent_path(left: &Path, right: &Path) -> bool {
+    crate::instance::normalize_document_key(left) == crate::instance::normalize_document_key(right)
+}
+
+/// Drops recent entries that are already pinned so a document is listed once.
+pub fn drop_pinned_from_recent(recent: &mut Vec<PathBuf>, pinned: &[PathBuf]) {
+    recent.retain(|path| !pinned.iter().any(|pin| same_recent_path(pin, path)));
+}
+
+/// Moves `path` to the front of `pinned` and out of `recent`.
+///
+/// When the pin list is already full, the oldest pin returns to the front of
+/// the recent list.
+pub fn pin_recent_file(
+    recent: &mut Vec<PathBuf>,
+    pinned: &mut Vec<PathBuf>,
+    path: PathBuf,
+) -> bool {
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    let cleaned = clean_recent_path(path);
+    let already = pinned.iter().any(|pin| same_recent_path(pin, &cleaned));
+    drop_pinned_from_recent(recent, std::slice::from_ref(&cleaned));
+    if already {
+        return false;
+    }
+    pinned.retain(|pin| !same_recent_path(pin, &cleaned));
+    pinned.insert(0, cleaned);
+    while pinned.len() > MAX_PINNED_FILES {
+        if let Some(oldest) = pinned.pop() {
+            record_recent_file(recent, oldest);
+        }
+    }
+    true
+}
+
+/// Returns a pinned document to the front of the recent list.
+pub fn unpin_recent_file(
+    recent: &mut Vec<PathBuf>,
+    pinned: &mut Vec<PathBuf>,
+    path: &Path,
+) -> bool {
+    let Some(index) = pinned.iter().position(|pin| same_recent_path(pin, path)) else {
+        return false;
+    };
+    let removed = pinned.remove(index);
+    record_recent_file(recent, removed);
+    true
+}
+
 /// Builds concise menu labels for recent documents, appending the parent folder
 /// name only when multiple entries share the same file name.
 pub fn recent_display_labels(paths: &[PathBuf]) -> Vec<String> {
@@ -738,6 +792,28 @@ pub fn load_recent_files() -> Vec<PathBuf> {
 
 pub fn save_recent_files(paths: &[PathBuf]) -> io::Result<()> {
     write_recent_files(&config_path("recent.json")?, paths)
+}
+
+pub fn load_pinned_files() -> Vec<PathBuf> {
+    config_path("pinned.json")
+        .ok()
+        .map(|path| read_pinned_files(&path))
+        .unwrap_or_default()
+}
+
+pub fn save_pinned_files(paths: &[PathBuf]) -> io::Result<()> {
+    write_pinned_files(&config_path("pinned.json")?, paths)
+}
+
+fn read_pinned_files(path: &Path) -> Vec<PathBuf> {
+    read_json_file::<Vec<PathBuf>>(path)
+        .map(|paths| sanitize_path_list(paths, MAX_PINNED_FILES))
+        .unwrap_or_default()
+}
+
+fn write_pinned_files(path: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    let cleaned = sanitize_path_list(paths.to_vec(), MAX_PINNED_FILES);
+    write_json_file(path, &cleaned)
 }
 
 fn read_recent_files(path: &Path) -> Vec<PathBuf> {
@@ -911,6 +987,39 @@ mod tests {
         assert!(super::remove_recent_file(&mut list, &promoted));
         assert_eq!(list.len(), super::MAX_RECENT_FILES - 1);
         assert!(!super::remove_recent_file(&mut list, &promoted));
+
+        let pinned_path = root.join("keep.pdf");
+        let mut pinned = Vec::new();
+        assert!(super::pin_recent_file(
+            &mut list,
+            &mut pinned,
+            pinned_path.clone()
+        ));
+        assert_eq!(pinned, vec![pinned_path.clone()]);
+        assert!(!list.iter().any(|path| path == &pinned_path));
+        assert!(!super::pin_recent_file(
+            &mut list,
+            &mut pinned,
+            pinned_path.clone()
+        ));
+        for index in 0..super::MAX_RECENT_FILES {
+            super::record_recent_file(&mut list, root.join(format!("fresh-{index}.pdf")));
+        }
+        assert_eq!(pinned, vec![pinned_path.clone()]);
+        assert_eq!(list.len(), super::MAX_RECENT_FILES);
+        assert!(super::unpin_recent_file(
+            &mut list,
+            &mut pinned,
+            &pinned_path
+        ));
+        assert!(pinned.is_empty());
+        assert_eq!(list[0], pinned_path);
+        let pinned_file = root.join("pinned.json");
+        super::write_pinned_files(&pinned_file, &list).unwrap();
+        assert_eq!(
+            super::read_pinned_files(&pinned_file).len(),
+            list.len().min(super::MAX_PINNED_FILES)
+        );
 
         std::fs::write(&path, "not valid json").unwrap();
         assert!(super::read_recent_files(&path).is_empty());

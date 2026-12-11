@@ -86,7 +86,11 @@ pub struct App {
     /// True when this process already has another window. The host updates it.
     sibling_windows: bool,
     pub recent_files: Vec<PathBuf>,
-    /// Welcome card currently under the pointer. Its remove button is hidden otherwise.
+    /// Welcome documents kept in front of the recent list. They are not evicted
+    /// by new history and cannot be removed until they are unpinned.
+    pub pinned_files: Vec<PathBuf>,
+    /// Welcome card currently under the pointer. Its corner buttons are hidden
+    /// otherwise, except a pinned document keeps its pin visible.
     pub(crate) recent_hover: Option<PathBuf>,
     /// Tabs closed in this window, oldest first. Ctrl+Shift+T reopens the newest.
     pub(crate) closed_tabs: Vec<PathBuf>,
@@ -121,6 +125,10 @@ pub struct App {
     pub(crate) tab_activation_seq: u64,
     /// Identity of the tab currently under the pointer (drives the left `×` button & divider hiding).
     pub(crate) hovered_tab: Option<tabs::TabId>,
+    /// Last pointer position over the tab strip, in window coordinates.
+    /// A closing tab slides the next one under a stationary cursor. Iced does not
+    /// emit enter or exit for that move, so the close button is re-armed from here.
+    pub(crate) tab_pointer: Option<Point>,
     /// Active drag-to-tear-off gesture on the tab bar.
     pub(crate) tab_drag: Option<tabs::TabDrag>,
 }
@@ -291,6 +299,11 @@ impl App {
             } else {
                 crate::preferences::load_recent_files()
             },
+            pinned_files: if cfg!(test) {
+                Vec::new()
+            } else {
+                crate::preferences::load_pinned_files()
+            },
             recent_hover: None,
             closed_tabs: Vec::new(),
             last_session_tabs: if cfg!(test) {
@@ -334,8 +347,11 @@ impl App {
             tab_scroll_x: 0.0,
             tab_activation_seq: 0,
             hovered_tab: None,
+            tab_pointer: None,
             tab_drag: None,
         };
+
+        crate::preferences::drop_pinned_from_recent(&mut app.recent_files, &app.pinned_files);
 
         if process_entry && !cfg!(test) {
             crate::instance::register_current_window();

@@ -18,11 +18,34 @@ impl App {
 
     pub(super) fn handle_clear_recent_files(&mut self) {
         self.recent_files.clear();
-        self.recent_hover = None;
+        if self
+            .recent_hover
+            .as_ref()
+            .is_some_and(|hovered| !self.is_recent_pinned(hovered))
+        {
+            self.recent_hover = None;
+        }
         self.recent_menu_open = false;
         if !cfg!(test) {
             let _ = crate::preferences::save_recent_files(&self.recent_files);
         }
+    }
+
+    pub(super) fn handle_toggle_recent_pin(&mut self, path: PathBuf) {
+        if self.is_recent_pinned(&path) {
+            crate::preferences::unpin_recent_file(
+                &mut self.recent_files,
+                &mut self.pinned_files,
+                &path,
+            );
+        } else {
+            crate::preferences::pin_recent_file(
+                &mut self.recent_files,
+                &mut self.pinned_files,
+                path,
+            );
+        }
+        self.save_recent_lists();
     }
 
     pub(super) fn handle_remove_recent(&mut self, path: PathBuf) {

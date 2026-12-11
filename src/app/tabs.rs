@@ -494,9 +494,51 @@ impl App {
             }
         }
         if removed_any {
-            self.hovered_tab = None;
+            if self.tab_pointer.is_none() {
+                self.hovered_tab = None;
+            }
             self.sync_instance_documents();
         }
+        // The strip moved under a cursor that never left. Re-arm the close button
+        // on whichever live tab now covers that point.
+        self.retarget_tab_hover();
+    }
+
+    pub(super) fn note_tab_pointer(&mut self, point: Option<Point>) {
+        self.tab_pointer = point;
+        if point.is_none() {
+            self.hovered_tab = None;
+            return;
+        }
+        self.retarget_tab_hover();
+    }
+
+    /// Points the close button at the live tab under [`Self::tab_pointer`].
+    pub(super) fn retarget_tab_hover(&mut self) {
+        if self.tab_drag.is_some() {
+            return;
+        }
+        let Some(point) = self.tab_pointer else {
+            return;
+        };
+        let strip = ui::tabs::bar_rect(self, self.window_size.width);
+        if !strip.contains(point) {
+            self.tab_pointer = None;
+            self.hovered_tab = None;
+            return;
+        }
+        self.hovered_tab = ui::tabs::drag_slots(self)
+            .into_iter()
+            .find_map(|(index, x, width)| {
+                (point.x >= x && point.x < x + width)
+                    .then(|| {
+                        self.tab_slots
+                            .get(index)
+                            .filter(|slot| !slot.closing)
+                            .map(|slot| slot.id)
+                    })
+                    .flatten()
+            });
     }
 
     fn touch_active_tab_seq(&mut self) {
@@ -962,41 +1004,43 @@ impl App {
         self.tab_drag = None;
         self.remember_closed_tab(self.closed_tab_path(index));
 
-        if cfg!(test) {
+        let task = if cfg!(test) {
             if index != self.active_tab_index() {
                 let slot = self.tab_slots.remove(index);
                 self.tab.loaded.remove(&slot.id);
                 self.sync_instance_documents();
-                return Task::none();
+                Task::none()
+            } else {
+                self.save_reading();
+                let removed = self.tab_slots.remove(index).id;
+                let next = index.min(self.tab_slots.len() - 1);
+                self.activate_slot_after_removal(removed, next)
             }
-            self.save_reading();
-            let removed = self.tab_slots.remove(index).id;
-            let next = index.min(self.tab_slots.len() - 1);
-            return self.activate_slot_after_removal(removed, next);
-        }
-
-        if index != self.active_tab_index() {
+        } else if index != self.active_tab_index() {
             self.tab.loaded.remove(&self.tab_slots[index].id);
             self.tab_slots[index].closing = true;
             self.tab_slots[index]
                 .width
                 .retarget(0.0, motion::duration::TAB_CLOSE);
             self.sync_instance_documents();
-            return Task::none();
-        }
-
-        self.save_reading();
-        let next = self.nearest_live_tab(index);
-        let removed = self.tab_slots[index].id;
-        self.tab_slots[index].closing = true;
-        self.tab_slots[index]
-            .width
-            .retarget(0.0, motion::duration::TAB_CLOSE);
-
-        let Some(next) = next else {
-            return self.close_current_document();
+            Task::none()
+        } else {
+            self.save_reading();
+            let next = self.nearest_live_tab(index);
+            let removed = self.tab_slots[index].id;
+            self.tab_slots[index].closing = true;
+            self.tab_slots[index]
+                .width
+                .retarget(0.0, motion::duration::TAB_CLOSE);
+            let Some(next) = next else {
+                return self.close_current_document();
+            };
+            self.activate_slot_after_removal(removed, next)
         };
-        self.activate_slot_after_removal(removed, next)
+        // Tests remove the slot immediately. A running close keeps the old width
+        // until the next frame, which leaves the pointer in the shrinking gap.
+        self.retarget_tab_hover();
+        task
     }
 
     fn nearest_live_tab(&self, excluding: usize) -> Option<usize> {

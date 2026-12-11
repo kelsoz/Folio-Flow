@@ -31,7 +31,7 @@ impl App {
                 || (self.window_rt.process_entry
                     && !cfg!(test)
                     && crate::instance::has_other_live_windows()),
-            recent_files: self.recent_files.clone(),
+            recent_files: self.listed_recent_files(),
         }
     }
 
@@ -64,7 +64,7 @@ impl App {
 
         match command {
             MenuCommand::OpenRecent(index) => {
-                if let Some(path) = self.recent_files.get(index).cloned() {
+                if let Some(path) = self.listed_recent_files().get(index).cloned() {
                     self.handle(Message::OpenRecent(path))
                 } else {
                     Task::none()
@@ -333,6 +333,9 @@ impl App {
             self.hovered_tab = Some(id);
         } else if self.hovered_tab == Some(id) {
             self.hovered_tab = None;
+            // The widget that slid away reports exit. The cursor itself did not
+            // move, so put the close button on the tab that now covers it.
+            self.retarget_tab_hover();
         }
     }
 

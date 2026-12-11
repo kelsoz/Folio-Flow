@@ -248,6 +248,8 @@ pub enum Message {
     Dialog(crate::ui::dialog::Message),
     Crop(crate::ui::crop::Message),
     Tabs(crate::ui::tabs::Message),
+    /// Pointer position over the tab strip, or `None` once it leaves that strip.
+    TabPointer(Option<Point>),
     Find(FindMessage),
     SetView(ViewMode),
     SetReadingLayout(bool),
@@ -308,6 +310,8 @@ pub enum Message {
     OpenRecent(PathBuf),
     /// Drop one path from the recent-file list.
     RemoveRecent(PathBuf),
+    /// Pin or unpin a welcome-page document. Pinned documents stay at the front.
+    ToggleRecentPin(PathBuf),
     /// The pointer entered or left a welcome-page recent card.
     RecentCardHover {
         path: PathBuf,

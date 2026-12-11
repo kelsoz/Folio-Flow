@@ -242,39 +242,85 @@ pub(super) fn read_tools_at(
     tools = tools.push(view_segment).push(divider(palette));
 
     let show_slider = matches!(level, CenterLevel::Full | CenterLevel::NoFit);
-    match mode {
-        ViewMode::Reader => {
-            let zoom = app.tab.viewer.zoom();
-            let readout = format!("{:.0}%", zoom * 100.0);
-            if show_slider {
-                let zoom_slider = slider(MIN_ZOOM..=MAX_ZOOM, zoom, Message::ZoomTo)
-                    .step(0.01_f32)
-                    // Ctrl+click jumps here. On macOS the same gesture is Command+click.
-                    .default(1.0_f32)
+    if level != CenterLevel::NoZoom {
+        match mode {
+            ViewMode::Reader => {
+                let zoom = app.tab.viewer.zoom();
+                let readout = format!("{:.0}%", zoom * 100.0);
+                if show_slider {
+                    let zoom_slider = slider(MIN_ZOOM..=MAX_ZOOM, zoom, Message::ZoomTo)
+                        .step(0.01_f32)
+                        // Ctrl+click jumps here. On macOS the same gesture is Command+click.
+                        .default(1.0_f32)
+                        .width(SLIDER_WIDTH)
+                        .height(24)
+                        .style(move |_, status| slider_style(palette, status));
+
+                    tools = tools.push(labeled_slider(
+                        app,
+                        ToolbarControl::Zoom,
+                        readout,
+                        Message::ZoomReset,
+                        lang.pick("原始大小  Ctrl+0", "Actual size  Ctrl+0"),
+                        zoom_slider.into(),
+                        Some(zoom_from_wheel),
+                    ));
+                } else {
+                    tools = tools.push(compact_readout(
+                        app,
+                        ToolbarControl::Zoom,
+                        readout,
+                        Message::ZoomReset,
+                        lang.pick("原始大小  Ctrl+0", "Actual size  Ctrl+0"),
+                        Some(zoom_from_wheel),
+                    ));
+                }
+            }
+            ViewMode::Organizer => {
+                let readout = format!(
+                    "{:.0}%",
+                    (app.tab.organizer.track / organizer::DEFAULT_TRACK) * 100.0
+                );
+                if show_slider {
+                    let grid_slider = slider(
+                        organizer::MIN_TRACK..=organizer::MAX_TRACK,
+                        app.tab.organizer.track,
+                        |track| Message::Organizer(crate::ui::organizer::Message::GridSize(track)),
+                    )
+                    .step(10.0_f32)
                     .width(SLIDER_WIDTH)
                     .height(24)
                     .style(move |_, status| slider_style(palette, status));
 
-                tools = tools.push(labeled_slider(
-                    app,
-                    ToolbarControl::Zoom,
-                    readout,
-                    Message::ZoomReset,
-                    lang.pick("原始大小  Ctrl+0", "Actual size  Ctrl+0"),
-                    zoom_slider.into(),
-                    Some(zoom_from_wheel),
-                ));
-            } else {
-                tools = tools.push(compact_readout(
-                    app,
-                    ToolbarControl::Zoom,
-                    readout,
-                    Message::ZoomReset,
-                    lang.pick("原始大小  Ctrl+0", "Actual size  Ctrl+0"),
-                    Some(zoom_from_wheel),
-                ));
+                    tools = tools.push(labeled_slider(
+                        app,
+                        ToolbarControl::Grid,
+                        readout,
+                        Message::Organizer(crate::ui::organizer::Message::GridSize(
+                            organizer::DEFAULT_TRACK,
+                        )),
+                        lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
+                        grid_slider.into(),
+                        None,
+                    ));
+                } else {
+                    tools = tools.push(compact_readout(
+                        app,
+                        ToolbarControl::Grid,
+                        readout,
+                        Message::Organizer(crate::ui::organizer::Message::GridSize(
+                            organizer::DEFAULT_TRACK,
+                        )),
+                        lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
+                        None,
+                    ));
+                }
             }
-            if level == CenterLevel::Full {
+        }
+    }
+    if matches!(level, CenterLevel::Full | CenterLevel::NoZoom) {
+        match mode {
+            ViewMode::Reader => {
                 tools = tools
                     .push(tool(
                         app,
@@ -293,47 +339,7 @@ pub(super) fn read_tools_at(
                         doc.is_some() && app.tab.viewer.is_fitted_to_current(Fit::Page),
                     ));
             }
-        }
-        ViewMode::Organizer => {
-            let readout = format!(
-                "{:.0}%",
-                (app.tab.organizer.track / organizer::DEFAULT_TRACK) * 100.0
-            );
-            if show_slider {
-                let grid_slider = slider(
-                    organizer::MIN_TRACK..=organizer::MAX_TRACK,
-                    app.tab.organizer.track,
-                    |track| Message::Organizer(crate::ui::organizer::Message::GridSize(track)),
-                )
-                .step(10.0_f32)
-                .width(SLIDER_WIDTH)
-                .height(24)
-                .style(move |_, status| slider_style(palette, status));
-
-                tools = tools.push(labeled_slider(
-                    app,
-                    ToolbarControl::Grid,
-                    readout,
-                    Message::Organizer(crate::ui::organizer::Message::GridSize(
-                        organizer::DEFAULT_TRACK,
-                    )),
-                    lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
-                    grid_slider.into(),
-                    None,
-                ));
-            } else {
-                tools = tools.push(compact_readout(
-                    app,
-                    ToolbarControl::Grid,
-                    readout,
-                    Message::Organizer(crate::ui::organizer::Message::GridSize(
-                        organizer::DEFAULT_TRACK,
-                    )),
-                    lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
-                    None,
-                ));
-            }
-            if level == CenterLevel::Full {
+            ViewMode::Organizer => {
                 let selection = lang.selected_pages(app.tab.organizer.selected.len());
                 tools = tools.push(
                     container(
@@ -495,17 +501,35 @@ pub(super) fn action_tools(app: &App) -> Element<'_, Message> {
     items.width(Length::Shrink).into()
 }
 
-/// Action-tool drop priority when the Windows top bar narrows:
-/// drop Compress -> Export -> Pin -> Search -> Settings, keeping
-/// Minimize / Maximize / Close visible at all widths.
-pub(super) fn action_visible_at(control: ToolbarControl, kept_count: usize) -> bool {
-    let min_count = match control {
-        ToolbarControl::Theme => 1,  // Settings stays longest
-        ToolbarControl::Search => 2, // Find
-        ToolbarControl::Pin => 3,
-        ToolbarControl::Export => 4,   // Export
-        ToolbarControl::Compress => 5, // Compress drops first
-        _ => 1,
+/// Action-tool drop priority when the Windows top bar narrows.
+///
+/// A narrow window drops Compress, then Export, then Pin, then Search, and
+/// keeps Settings longest. Crowded tabs do the opposite with the pin: Search,
+/// Settings, Compress, and Export go first, and the pin stays beside Minimize,
+/// Maximize, and Close.
+pub(super) fn action_visible_at(
+    control: ToolbarControl,
+    kept_count: usize,
+    keep_pin: bool,
+) -> bool {
+    let min_count = if keep_pin {
+        match control {
+            ToolbarControl::Pin => 1,
+            ToolbarControl::Export => 2,
+            ToolbarControl::Compress => 3,
+            ToolbarControl::Theme => 4,
+            ToolbarControl::Search => 5,
+            _ => 1,
+        }
+    } else {
+        match control {
+            ToolbarControl::Theme => 1,  // Settings stays longest
+            ToolbarControl::Search => 2, // Find
+            ToolbarControl::Pin => 3,
+            ToolbarControl::Export => 4,   // Export
+            ToolbarControl::Compress => 5, // Compress drops first
+            _ => 1,
+        }
     };
     kept_count >= min_count
 }
@@ -519,14 +543,18 @@ pub(super) fn action_capsule_width(kept_actions: usize) -> f32 {
     }
 }
 
-pub(super) fn action_capsule_limited(app: &App, kept_actions: usize) -> Element<'_, Message> {
+pub(super) fn action_capsule_limited(
+    app: &App,
+    kept_actions: usize,
+    keep_pin: bool,
+) -> Element<'_, Message> {
     if kept_actions == 0 {
         return window_controls(app);
     }
     let palette = app.palette;
     let mut items = row![].spacing(TOOL_GAP).align_y(Center);
     for item in ACTION_ITEMS {
-        if action_visible_at(item.control, kept_actions) {
+        if action_visible_at(item.control, kept_actions, keep_pin) {
             items = items.push(item.view(app));
         }
     }

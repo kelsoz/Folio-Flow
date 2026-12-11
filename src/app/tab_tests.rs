@@ -824,3 +824,53 @@ fn reopened_document_does_not_keep_a_find_bar_whose_close_button_is_dead() {
     assert!(!app.tab.find.open);
     assert_eq!(app.motion.find.target, 0.0);
 }
+
+#[test]
+fn a_stationary_pointer_keeps_the_close_button_as_the_next_tab_slides_in() {
+    let (mut app, _) = App::boot(Options {
+        chrome: Some(theme::ChromeStyle::Windows),
+        window_size: Some(Size::new(1360.0, 870.0)),
+        ..Options::default()
+    });
+    app.tab_slots = (0..10)
+        .map(|i| tabs::TabSlot::demo(format!("doc-{i}.pdf"), false))
+        .collect();
+    app.active_tab_id = Some(app.tab_slots[0].id);
+
+    let (_, left, _) = ui::tabs::drag_slots(&app)[2];
+    let strip = ui::tabs::bar_rect(&app, app.window_size.width);
+    // Center of the left-aligned close button (inset 5, size 18).
+    let point = Point::new(left + 5.0 + 9.0, strip.y + strip.height / 2.0);
+    let closing = app.tab_slots[2].id;
+    let _ = app.update(Message::TabPointer(Some(point)));
+    assert_eq!(app.hovered_tab, Some(closing));
+
+    // The closing tab has collapsed under the cursor. Its slot is still present,
+    // the way it is on the last frames of the width animation.
+    app.tab_slots[2].closing = true;
+    app.tab_slots[2].width.retarget(0.0, Duration::ZERO);
+    app.retarget_tab_hover();
+
+    let hovered = app
+        .hovered_tab
+        .expect("the tab under the cursor shows its close button");
+    assert_ne!(hovered, closing);
+    let (index, slot_left, _) = ui::tabs::drag_slots(&app)
+        .into_iter()
+        .find(|(_, x, width)| point.x >= *x && point.x < *x + *width)
+        .expect("the pointer still lies on a live tab");
+    assert_eq!(app.tab_slots[index].id, hovered);
+    assert!(
+        point.x >= slot_left + 5.0 && point.x < slot_left + 5.0 + 18.0,
+        "the close button should sit under the unmoved pointer, slot_left={slot_left} point={}",
+        point.x
+    );
+
+    app.advance_tab_animations(Instant::now());
+    assert!(app.tab_slots.iter().all(|slot| slot.id != closing));
+    assert_eq!(app.hovered_tab, Some(hovered));
+
+    let _ = app.update(Message::TabPointer(Some(Point::new(0.0, 0.0))));
+    assert!(app.hovered_tab.is_none());
+    assert!(app.tab_pointer.is_none());
+}

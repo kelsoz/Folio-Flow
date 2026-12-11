@@ -357,7 +357,9 @@ fn find_scope(ctx: ShortcutContext, key: &Key, modifiers: keyboard::Modifiers) -
     let switch_to_reader = ctx.view_mode == ViewMode::Organizer;
     let step = step_match(&modifiers);
     match key.as_ref() {
-        Key::Character(ch) if ch.eq_ignore_ascii_case("g") && modifiers.command() && ctx.find_open => {
+        Key::Character(ch)
+            if ch.eq_ignore_ascii_case("g") && modifiers.command() && ctx.find_open =>
+        {
             KeyOutcome::Action(ShortcutAction::FindStep {
                 step,
                 switch_to_reader,

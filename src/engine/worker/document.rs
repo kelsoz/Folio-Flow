@@ -175,10 +175,9 @@ impl<'p> Session<'_, 'p> {
         }
         let stamped = self.document_with_annotations(annotations.as_ref())?;
         let doc_to_save = stamped.as_ref().unwrap_or(&self.document);
-        if let Some(error) = refuse_mismatched_document(
-            doc_to_save.pages().len() as usize,
-            self.info.pages.len(),
-        ) {
+        if let Some(error) =
+            refuse_mismatched_document(doc_to_save.pages().len() as usize, self.info.pages.len())
+        {
             return Err(error);
         }
         if same_file(&dest, &self.info.path) {

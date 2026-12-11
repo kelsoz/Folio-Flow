@@ -2509,7 +2509,8 @@ pub(crate) mod tests {
     fn estimating_a_document_without_pages_fails_instead_of_dying() {
         let pdfium = super::worker::pdfium().as_ref().expect("pdfium for test");
         let empty = pdfium.create_new_pdf().expect("create empty pdf");
-        let path = std::env::temp_dir().join(format!("folio-zero-pages-{}.pdf", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("folio-zero-pages-{}.pdf", std::process::id()));
         std::fs::write(&path, empty.save_to_bytes().expect("serialize empty pdf")).unwrap();
 
         let fixture = open_path(path.clone());

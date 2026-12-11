@@ -328,13 +328,19 @@ fn global_document_scope(
         Key::Character("e") => ShortcutAction::Export,
         Key::Character("b") => ShortcutAction::ToggleSidebar,
         Key::Character("f") => ShortcutAction::Find,
-        Key::Character("s") if modifiers.shift() => ShortcutAction::SaveAs,
-        Key::Character("s") => ShortcutAction::Save,
-        Key::Character("z") if modifiers.shift() => ShortcutAction::Redo,
-        Key::Character("z") => ShortcutAction::Undo,
-        Key::Character("y") => ShortcutAction::Redo,
-        Key::Character("r") if modifiers.shift() => ShortcutAction::Rotate(-1),
-        Key::Character("r") => ShortcutAction::Rotate(1),
+        Key::Character(ch) if modifiers.shift() && ch.eq_ignore_ascii_case("s") => {
+            ShortcutAction::SaveAs
+        }
+        Key::Character(ch) if ch.eq_ignore_ascii_case("s") => ShortcutAction::Save,
+        Key::Character(ch) if modifiers.shift() && ch.eq_ignore_ascii_case("z") => {
+            ShortcutAction::Redo
+        }
+        Key::Character(ch) if ch.eq_ignore_ascii_case("z") => ShortcutAction::Undo,
+        Key::Character(ch) if ch.eq_ignore_ascii_case("y") => ShortcutAction::Redo,
+        Key::Character(ch) if modifiers.shift() && ch.eq_ignore_ascii_case("r") => {
+            ShortcutAction::Rotate(-1)
+        }
+        Key::Character(ch) if ch.eq_ignore_ascii_case("r") => ShortcutAction::Rotate(1),
         Key::Character("w") => ShortcutAction::CloseTab,
         Key::Character(ch) if modifiers.shift() && ch.eq_ignore_ascii_case("t") => {
             ShortcutAction::ReopenClosedTab
@@ -351,7 +357,7 @@ fn find_scope(ctx: ShortcutContext, key: &Key, modifiers: keyboard::Modifiers) -
     let switch_to_reader = ctx.view_mode == ViewMode::Organizer;
     let step = step_match(&modifiers);
     match key.as_ref() {
-        Key::Character("g") if modifiers.command() && ctx.find_open => {
+        Key::Character(ch) if ch.eq_ignore_ascii_case("g") && modifiers.command() && ctx.find_open => {
             KeyOutcome::Action(ShortcutAction::FindStep {
                 step,
                 switch_to_reader,
@@ -731,6 +737,48 @@ mod tests {
                 keyboard::Modifiers::COMMAND
             ),
             None
+        );
+    }
+
+    #[test]
+    fn shifted_letter_shortcuts_match_the_delivered_uppercase() {
+        let chord = keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT;
+        let plain = keyboard::Modifiers::COMMAND;
+        let ctx = reader_ctx();
+        // Holding Shift makes the platform deliver the uppercase letter.
+        for (key, modifiers, expected) in [
+            ("S", chord, ShortcutAction::SaveAs),
+            ("s", chord, ShortcutAction::SaveAs),
+            ("S", plain, ShortcutAction::Save),
+            ("Z", chord, ShortcutAction::Redo),
+            ("z", chord, ShortcutAction::Redo),
+            ("R", chord, ShortcutAction::Rotate(-1)),
+            ("r", chord, ShortcutAction::Rotate(-1)),
+            ("R", plain, ShortcutAction::Rotate(1)),
+        ] {
+            assert_eq!(
+                resolve(ctx, &Key::Character(key.into()), modifiers),
+                Some(expected),
+                "{key} with {modifiers:?}"
+            );
+        }
+        let finding = ShortcutContext {
+            find_open: true,
+            ..reader_ctx()
+        };
+        assert_eq!(
+            resolve(finding, &Key::Character("G".into()), chord),
+            Some(ShortcutAction::FindStep {
+                step: -1,
+                switch_to_reader: false
+            })
+        );
+        assert_eq!(
+            resolve(finding, &Key::Character("g".into()), chord),
+            Some(ShortcutAction::FindStep {
+                step: -1,
+                switch_to_reader: false
+            })
         );
     }
 

@@ -130,6 +130,8 @@ impl ShortcutAction {
         use super::Message;
         match self {
             Self::CloseDialog => Some(Message::Dialog(crate::ui::dialog::Message::Close)),
+            Self::NewTab => Some(Message::Tabs(crate::ui::tabs::Message::New)),
+            Self::CloseTab => Some(Message::Tabs(crate::ui::tabs::Message::CloseActive)),
             Self::OpenDialog => Some(Message::OpenDialog),
             Self::Print => Some(Message::Print),
             Self::Export => Some(Message::Export),

@@ -129,8 +129,7 @@ impl App {
     }
 
     pub(super) fn open(&mut self, path: PathBuf) {
-        let from_welcome =
-            self.document().is_none() && self.tab.opening.is_none() && self.live_tab_count() == 0;
+        let from_welcome = self.document().is_none() && self.tab.opening.is_none();
         if from_welcome
             && self.tab.view_mode == ViewMode::Reader
             && !crate::formats::is_image(&path)

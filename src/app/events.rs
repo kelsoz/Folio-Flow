@@ -914,9 +914,7 @@ impl App {
                 let tab = &mut *self.tab;
                 tab.organizer.move_by(delta, count, &tab.order);
             }
-            ShortcutAction::CloseTab => return self.close_document_shortcut(),
             ShortcutAction::ReopenClosedTab => return self.reopen_closed_tab(),
-            ShortcutAction::NewTab => return self.open_new_tab(),
             ShortcutAction::OrganizerOpenFocused => {
                 if let Some(source) = self.tab.organizer.focused()
                     && self.viewer_slot(source).is_some()

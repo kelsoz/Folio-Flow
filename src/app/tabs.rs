@@ -361,10 +361,12 @@ pub(super) fn same_document_path(a: &Path, b: &Path) -> bool {
 }
 
 impl App {
+    pub(super) fn active_live_tab(&self) -> Option<usize> {
+        self.active_tab_id.and_then(|id| self.live_tab_index(id))
+    }
+
     pub(crate) fn active_tab_index(&self) -> usize {
-        self.active_tab_id
-            .and_then(|id| self.live_tab_index(id))
-            .unwrap_or_default()
+        self.active_live_tab().unwrap_or_default()
     }
 
     pub(crate) fn live_tab_index(&self, id: TabId) -> Option<usize> {
@@ -644,8 +646,15 @@ impl App {
         } else {
             self.sidebar.clear_document();
         }
-        self.sidebar.open = self.tab.view_mode == ViewMode::Reader && self.tab.reader_sidebar_open;
-        self.motion.set_sidebar(self.sidebar.open);
+        if self.document().is_none() && self.tab.opening.is_none() {
+            // The welcome page has no sidebar to animate. Keep the reader preference.
+            self.sidebar.open = false;
+            self.motion.sidebar = crate::motion::Spring::new(0.0);
+        } else {
+            self.sidebar.open =
+                self.tab.view_mode == ViewMode::Reader && self.tab.reader_sidebar_open;
+            self.motion.set_sidebar(self.sidebar.open);
+        }
         self.motion.set_annotation(self.tab.annotation.mode_open);
         self.motion
             .set_annotation_popover(self.tab.annotation.should_show_properties());

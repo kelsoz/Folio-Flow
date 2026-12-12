@@ -529,20 +529,6 @@ impl App {
         self.request_leave(LeaveAction::CloseDocument)
     }
 
-    /// Ctrl/Cmd+W. Closing the last open document quits this window. Closing a
-    /// tab from its button still leaves the empty window in place.
-    pub(in crate::app) fn close_document_shortcut(&mut self) -> Task<Message> {
-        self.close_more_menu();
-        if self.document().is_none() {
-            return Task::none();
-        }
-        if self.live_tab_count() <= 1 {
-            self.request_leave(LeaveAction::Close)
-        } else {
-            self.request_leave(LeaveAction::CloseDocument)
-        }
-    }
-
     pub(super) fn handle_save_as(&mut self) -> Task<Message> {
         let Some(doc) = self.document().cloned() else {
             return Task::none();

@@ -1360,9 +1360,9 @@ mod tests {
         let hits_sink = hits.clone();
         let request_dir = dir.clone();
         install_inbox_listener(Box::new(move || {
-            hits_sink.fetch_add(1, Ordering::SeqCst);
             let got = take_pending_open_requests_in(&request_dir, std::process::id());
             seen_sink.lock().expect("seen").extend(got);
+            hits_sink.fetch_add(1, Ordering::SeqCst);
         }));
 
         notify_inbox(std::process::id());

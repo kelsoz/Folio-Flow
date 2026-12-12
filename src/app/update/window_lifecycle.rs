@@ -11,6 +11,7 @@ impl App {
         };
         macos_menu::MenuState {
             language: self.language,
+            can_close_tab: self.active_live_tab().is_some() && !self.tab_transition_blocked(),
             has_document,
             busy: self.document_busy(),
             dirty: self.is_dirty(),

@@ -192,8 +192,11 @@ mod windows_impl {
         // 4. Plain Unicode text (CF_UNICODETEXT).
         if let Some(bytes) = read_format_bytes(CF_UNICODETEXT) {
             let u16s: Vec<u16> = bytes
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
                 .take_while(|&ch| ch != 0)
                 .collect();
             let text = String::from_utf16_lossy(&u16s).replace("\r\n", "\n");

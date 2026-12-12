@@ -33,6 +33,7 @@ tiff = "0.11"
 lru = "0.18"
 log = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "tiff"] }
+zune-jpeg = "0.5"
 dxpdf = "0.8.1"
 # Legacy Word 97–2003 `.doc` (OLE) → `.docx`. `dxpdf` only reads OOXML packages.
 # Default features are the docx reader/writer; the PDF renderer stays off.

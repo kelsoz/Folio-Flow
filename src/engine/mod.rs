@@ -2594,6 +2594,191 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn png_alpha_and_odd_width_survive_pdf_roundtrip() {
+        let path = std::env::temp_dir().join(format!("folio-alpha-{}.png", std::process::id()));
+        let pdf = path.with_extension("pdf");
+        image::RgbaImage::from_fn(63, 20, |x, _| {
+            let alpha = match x {
+                0..=20 => 0,
+                21..=41 => 128,
+                _ => 255,
+            };
+            image::Rgba([255, 0, 0, alpha])
+        })
+        .save(&path)
+        .unwrap();
+        let fixture = open_path(path.clone());
+        std::fs::remove_file(path).unwrap();
+        let bitmap = image_tile(&fixture, 1.0, 0, 0);
+        assert_eq!((bitmap.width, bitmap.height), (63, 20));
+        for (x, expected) in [(10, 255), (30, 127), (50, 0)] {
+            let i = (10 * 63 + x) * 4;
+            assert_eq!(&bitmap.rgba[i..i + 4], &[255, expected, expected, 255]);
+        }
+        fixture.engine.save(pdf.clone());
+        fixture.wait(|event| matches!(event, Event::Saved { .. }).then_some(()));
+        drop(fixture);
+        let saved = open_path(pdf.clone());
+        assert_eq!(image_tile(&saved, 1.0, 0, 0).rgba, bitmap.rgba);
+        drop(saved);
+        std::fs::remove_file(pdf).unwrap();
+    }
+
+    #[test]
+    fn ordinary_jpeg_is_embedded_and_exif_rotation_still_applies() {
+        let image = image::RgbImage::from_fn(80, 40, |x, _| {
+            if x < 40 {
+                image::Rgb([230, 20, 30])
+            } else {
+                image::Rgb([10, 50, 220])
+            }
+        });
+        let mut bytes = raster::jpeg(&image, 95).unwrap();
+        let path = std::env::temp_dir().join(format!("folio-direct-{}.jpg", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        let fixture = open_path(path.clone());
+        let saved = path.with_extension("pdf");
+        fixture.engine.save(saved.clone());
+        fixture.wait(|event| match event {
+            Event::Saved { .. } => Some(()),
+            _ => None,
+        });
+        let pdf = std::fs::read(&saved).unwrap();
+        assert!(pdf.windows(bytes.len()).any(|window| window == bytes));
+        std::fs::remove_file(saved).unwrap();
+        drop(fixture);
+
+        // EXIF little-endian IFD with a single Orientation=6 (90° clockwise).
+        let exif = b"\xff\xe1\x00\x22Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        bytes.splice(2..2, exif.iter().copied());
+        std::fs::write(&path, bytes).unwrap();
+        let rotated = open_path(path.clone());
+        std::fs::remove_file(path).unwrap();
+        let bitmap = image_tile(&rotated, 1.0, 0, 0);
+        assert_eq!((bitmap.width, bitmap.height), (40, 80));
+        assert!(bitmap.rgba[0] > 200);
+        assert!(bitmap.rgba[bitmap.rgba.len() - 2] > 200);
+    }
+
+    #[test]
+    fn tiled_scroll_png_roundtrips_as_one_page_in_both_directions() {
+        for (w, h) in [(17003, 32), (32, 17003)] {
+            let path =
+                std::env::temp_dir().join(format!("folio-scroll-{}-{w}.png", std::process::id()));
+            let pdf = path.with_extension("pdf");
+            image::RgbaImage::from_fn(w, h, |x, y| {
+                if x + y < 4096 {
+                    image::Rgba([255, 0, 0, 128])
+                } else {
+                    image::Rgba([0, 0, 255, 255])
+                }
+            })
+            .save(&path)
+            .unwrap();
+            let fixture = open_path(path.clone());
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(fixture.doc.pages.len(), 1);
+            let first = image_tile(&fixture, 1., 0, 0);
+            assert_eq!(&first.rgba[..4], &[255, 127, 127, 255]);
+            fixture.engine.save(pdf.clone());
+            fixture.wait(|event| matches!(event, Event::Saved { .. }).then_some(()));
+            drop(fixture);
+            let saved = open_path(pdf.clone());
+            assert_eq!(saved.doc.pages.len(), 1);
+            assert_eq!(image_tile(&saved, 1., 0, 0).rgba, first.rgba);
+            for index in [8, 33] {
+                let (col, row) = if w > h { (index, 0) } else { (0, index) };
+                let tile = image_tile(&saved, 1., col, row);
+                for (i, p) in tile.rgba.as_chunks::<4>().0.iter().enumerate() {
+                    let x = u32::from(col) * TILE + i as u32 % tile.width;
+                    let y = u32::from(row) * TILE + i as u32 / tile.width;
+                    let expected = if x + y < 4096 {
+                        [255, 127, 127, 255]
+                    } else {
+                        [0, 0, 255, 255]
+                    };
+                    assert_eq!(*p, expected, "{w}x{h} at ({x},{y})");
+                }
+            }
+            drop(saved);
+            std::fs::remove_file(pdf).unwrap();
+        }
+    }
+
+    #[test]
+    fn tiled_jpeg_respects_all_exif_orientations() {
+        let image = image::RgbImage::from_fn(17000, 32, |x, y| {
+            image::Rgb([
+                if x < 8500 { 240 } else { 10 },
+                if y < 16 { 240 } else { 10 },
+                10,
+            ])
+        });
+        let bytes = raster::jpeg(&image, 95).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("folio-exif-scroll-{}.jpg", std::process::id()));
+        for orientation in 1..=8 {
+            let mut exif = *b"\xff\xe1\x00\x22Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+            exif[28] = orientation;
+            let mut tagged = bytes.clone();
+            tagged.splice(2..2, exif);
+            std::fs::write(&path, tagged).unwrap();
+            let fixture = open_path(path.clone());
+            let bitmap = image_tile(&fixture, 1., 0, 0);
+            let mut reference = image::DynamicImage::ImageRgb8(image.clone());
+            reference
+                .apply_orientation(image::metadata::Orientation::from_exif(orientation).unwrap());
+            let reference = reference.into_rgb8();
+            assert_eq!(fixture.doc.pages[0].width, reference.width() as f32);
+            let i = (bitmap.width as usize * 5 + 5) * 4;
+            for c in 0..3 {
+                assert!(
+                    bitmap.rgba[i + c].abs_diff(reference.get_pixel(5, 5)[c]) < 10,
+                    "orientation {orientation}"
+                );
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn wide_jpeg_renders_beyond_the_old_side_limit() {
+        let path = std::env::temp_dir().join(format!("folio-wide-{}.jpg", std::process::id()));
+        image::RgbImage::from_pixel(44531, 16, image::Rgb([30, 60, 180]))
+            .save(&path)
+            .unwrap();
+        let fixture = open_path(path.clone());
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(fixture.doc.pages[0].width, 44531.0);
+        let bitmap = image_tile(&fixture, 1.0, 86, 0);
+        assert!(
+            bitmap
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[0] < 60 && p[2] > 140)
+        );
+    }
+
+    fn image_tile(fixture: &Fixture, scale: f32, col: u16, row: u16) -> Bitmap {
+        let key = TileKey {
+            page: 0,
+            scale: scale.to_bits(),
+            col,
+            row,
+        };
+        fixture.want(Wanted {
+            tiles: vec![key],
+            ..Wanted::default()
+        });
+        fixture.wait(|event| match event {
+            Event::Tile { bitmap, .. } => Some(bitmap),
+            _ => None,
+        })
+    }
+
+    #[test]
     fn open_static_images_and_preserve_jpeg_print_size() {
         let root = std::env::temp_dir().join(format!("folio-image-formats-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();

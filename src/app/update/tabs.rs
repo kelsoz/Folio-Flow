@@ -8,6 +8,18 @@ use crate::ui::tabs;
 impl super::super::App {
     pub(super) fn handle_tabs(&mut self, message: tabs::Message) -> Task<Message> {
         match message {
+            tabs::Message::New => self.open_new_tab(),
+            tabs::Message::CloseActive => {
+                self.close_more_menu();
+                let Some(index) = self.active_live_tab() else {
+                    return Task::none();
+                };
+                if self.live_tab_count() == 1 {
+                    self.request_leave(super::super::LeaveAction::Close)
+                } else {
+                    self.request_close_tab(index)
+                }
+            }
             tabs::Message::Select(id) => self
                 .live_tab_index(id)
                 .map_or_else(Task::none, |index| self.select_tab(index)),

@@ -876,7 +876,7 @@ fn a_stationary_pointer_keeps_the_close_button_as_the_next_tab_slides_in() {
 }
 
 #[test]
-fn ctrl_t_opens_the_welcome_page_beside_the_current_tab() {
+fn command_t_opens_the_welcome_page_beside_the_current_tab() {
     let (mut app, _) = App::boot(Options::default());
     assert_eq!(app.live_tab_count(), 0);
     let _ = app.open_new_tab();
@@ -888,7 +888,7 @@ fn ctrl_t_opens_the_welcome_page_beside_the_current_tab() {
 
     app.bind_welcome_tab_for_test("open.pdf");
     let first = app.tab_slots[0].id;
-    let _ = app.open_new_tab();
+    let _ = app.key_pressed(Key::Character("t".into()), keyboard::Modifiers::COMMAND);
     assert_eq!(app.live_tab_count(), 2);
     assert!(app.should_show_tab_bar());
     assert_ne!(app.tab_slots[app.active_tab_index()].id, first);
@@ -908,7 +908,67 @@ fn ctrl_t_opens_the_welcome_page_beside_the_current_tab() {
 
     let _ = app.select_tab(0);
     assert_eq!(app.active_tab_index(), 0);
-    let _ = app.open_new_tab();
+    let _ = app.update(Message::MenuCommand(macos_menu::MenuCommand::NewTab));
     assert_eq!(app.live_tab_count(), 2);
     assert!(app.tab_slots[app.active_tab_index()].path.is_none());
+}
+
+#[test]
+fn mac_welcome_tab_uses_full_width_and_preserves_reader_sidebar() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        chrome: Some(theme::ChromeStyle::MacOs),
+        ..Options::default()
+    });
+    settle(&mut app, |a| a.document().is_some());
+    app.tab.reader_sidebar_open = true;
+    app.sidebar.open = true;
+    app.motion.sidebar = crate::motion::Spring::new(1.0);
+    for width in [960.0, 1440.0] {
+        let _ = app.open_new_tab();
+        assert!(!app.sidebar.open);
+        let bar = ui::tabs::bar_rect(&app, width);
+        assert_eq!(bar.x, theme::MAC_EDGE);
+        assert_eq!(bar.width, width - 2.0 * theme::MAC_EDGE);
+        let _ = app.select_tab(0);
+        assert!(app.sidebar.open);
+        assert_eq!(app.motion.sidebar.target, 1.0);
+    }
+    let _ = app.open_new_tab();
+    app.open(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/geometry.pdf"));
+    assert!(app.sidebar.open);
+}
+
+#[test]
+fn blank_tab_shares_close_routes_and_preserves_unsaved_neighbor() {
+    use macos_menu::{MenuCommand, item_enabled};
+    let (mut app, _) = App::boot(Options::default());
+    assert!(!item_enabled(MenuCommand::CloseTab, &app.menu_state()));
+    let _ = app.update(Message::Open(Some(fixture_path())));
+    settle(&mut app, |a| a.document().is_some());
+    let original = app.active_tab_id;
+    let _ = app.update(Message::Rotate(1));
+    settle(&mut app, |a| !a.document_busy());
+    assert!(app.is_dirty());
+
+    for route in 0..3 {
+        let _ = app.update(Message::MenuCommand(MenuCommand::NewTab));
+        let blank = app.active_tab_id.unwrap();
+        assert_eq!(app.live_tab_count(), 2);
+        assert!(app.document().is_none());
+        assert!(item_enabled(MenuCommand::CloseTab, &app.menu_state()));
+        assert!(!item_enabled(MenuCommand::SaveAs, &app.menu_state()));
+        let _ = match route {
+            0 => app.update(Message::MenuCommand(MenuCommand::CloseTab)),
+            1 => app.key_pressed(Key::Character("w".into()), keyboard::Modifiers::COMMAND),
+            _ => app.update(Message::Tabs(ui::tabs::Message::Close(blank))),
+        };
+        assert_eq!(app.live_tab_count(), 1);
+        assert_eq!(app.active_tab_id, original);
+        assert!(app.is_dirty());
+        assert!(app.dialog.is_none());
+        assert!(app.closed_tabs.is_empty());
+    }
+    let _ = app.update(Message::MenuCommand(MenuCommand::CloseTab));
+    assert!(app.dialog.is_some());
 }

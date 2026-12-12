@@ -21,6 +21,9 @@ pub enum Message {
     /// Immediate switch. The bar sends [`Message::Press`] so a click can become a drag.
     #[cfg_attr(not(test), allow(dead_code))]
     Select(crate::app::tabs::TabId),
+    New,
+    /// Keyboard or menu close also closes the window on its last tab.
+    CloseActive,
     Close(crate::app::tabs::TabId),
     Step(i8),
     Scroll(f32),

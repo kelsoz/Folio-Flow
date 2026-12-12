@@ -40,7 +40,7 @@
 
 ## macOS 构建前提
 
-- 使用仓库 `rust-toolchain.toml` 指定的 Rust 1.97.1。
+- 使用仓库 `rust-toolchain.toml` 指定的 Rust 1.100.1。
 - Intel 包使用 `x86_64-apple-darwin`；Apple Silicon 包使用 `aarch64-apple-darwin`。
 - 安装对应 target，例如 Apple Silicon 本机构建：
 

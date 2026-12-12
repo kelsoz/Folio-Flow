@@ -18,12 +18,13 @@ pub enum MenuCommand {
     About,
     Settings,
     Quit,
+    NewTab,
     Open,
     OpenRecent(usize),
     ClearRecent,
     Save,
     SaveAs,
-    CloseDocument,
+    CloseTab,
     Export,
     Compact,
     Print,
@@ -61,11 +62,12 @@ impl MenuCommand {
             Self::About => Some(Message::ShowAbout),
             Self::Settings => Some(Message::ShowSettings),
             Self::Quit => Some(Message::WindowAction(WindowAction::Close)),
+            Self::NewTab => Some(Message::Tabs(crate::ui::tabs::Message::New)),
+            Self::CloseTab => Some(Message::Tabs(crate::ui::tabs::Message::CloseActive)),
             Self::Open => Some(Message::OpenDialog),
             Self::ClearRecent => Some(Message::ClearRecentFiles),
             Self::Save => Some(Message::Save),
             Self::SaveAs => Some(Message::SaveAs),
-            Self::CloseDocument => Some(Message::CloseDocument),
             Self::Export => Some(Message::Export),
             Self::Compact => Some(Message::Compact),
             Self::Print => Some(Message::Print),
@@ -101,10 +103,11 @@ impl MenuCommand {
             Self::About => 1,
             Self::Settings => 2,
             Self::Quit => 3,
+            Self::NewTab => 18,
             Self::Open => 10,
             Self::Save => 11,
             Self::SaveAs => 12,
-            Self::CloseDocument => 13,
+            Self::CloseTab => 13,
             Self::Export => 14,
             Self::Compact => 15,
             Self::Print => 16,
@@ -146,10 +149,11 @@ impl MenuCommand {
             1 => Self::About,
             2 => Self::Settings,
             3 => Self::Quit,
+            18 => Self::NewTab,
             10 => Self::Open,
             11 => Self::Save,
             12 => Self::SaveAs,
-            13 => Self::CloseDocument,
+            13 => Self::CloseTab,
             14 => Self::Export,
             15 => Self::Compact,
             16 => Self::Print,
@@ -185,6 +189,7 @@ impl MenuCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuState {
     pub language: Language,
+    pub can_close_tab: bool,
     pub has_document: bool,
     pub busy: bool,
     pub dirty: bool,
@@ -214,14 +219,14 @@ pub(crate) fn item_enabled(cmd: MenuCommand, state: &MenuState) -> bool {
     match cmd {
         MenuCommand::About | MenuCommand::Settings => !state.presenting,
         MenuCommand::Quit => true,
-        MenuCommand::Open => interactive && !state.busy,
+        MenuCommand::NewTab | MenuCommand::Open => interactive && !state.busy,
         MenuCommand::OpenRecent(index) => {
             interactive && !state.busy && index < state.recent_files.len()
         }
         MenuCommand::ClearRecent => interactive && !state.recent_files.is_empty(),
         MenuCommand::Save => doc_ready && state.dirty,
+        MenuCommand::CloseTab => interactive && state.can_close_tab,
         MenuCommand::SaveAs
-        | MenuCommand::CloseDocument
         | MenuCommand::Export
         | MenuCommand::Compact
         | MenuCommand::Print
@@ -280,13 +285,14 @@ pub(crate) struct MenuLabels {
     pub quit: &'static str,
 
     pub file: &'static str,
+    pub new_tab: &'static str,
     pub open: &'static str,
     pub open_recent: &'static str,
     pub no_recent: &'static str,
     pub clear_recent: &'static str,
     pub save: &'static str,
     pub save_as: &'static str,
-    pub close_document: &'static str,
+    pub close_tab: &'static str,
     pub export: &'static str,
     pub compact: &'static str,
     pub print: &'static str,
@@ -337,13 +343,14 @@ pub(crate) fn labels(language: Language) -> MenuLabels {
         quit: language.pick("退出 Folio Flow", "Quit Folio Flow"),
 
         file: language.pick("文件", "File"),
+        new_tab: language.pick("新建标签页", "New Tab"),
         open: language.pick("打开…", "Open…"),
         open_recent: language.pick("最近打开", "Open Recent"),
         no_recent: language.pick("暂无最近打开的文档", "No Recent Documents"),
         clear_recent: language.pick("清除最近记录", "Clear Menu"),
         save: language.pick("保存", "Save"),
         save_as: language.pick("另存为…", "Save As…"),
-        close_document: language.pick("关闭当前文档", "Close Document"),
+        close_tab: language.pick("关闭标签页", "Close Tab"),
         export: language.pick("导出…", "Export…"),
         compact: language.pick("压缩 PDF…", "Compress PDF…"),
         print: language.pick("打印…", "Print…"),
@@ -960,6 +967,14 @@ mod platform {
             add_command_item(
                 file_menu,
                 target,
+                l.new_tab,
+                "t",
+                MOD_COMMAND,
+                MenuCommand::NewTab,
+            );
+            add_command_item(
+                file_menu,
+                target,
                 l.open,
                 "o",
                 MOD_COMMAND,
@@ -988,10 +1003,10 @@ mod platform {
             add_command_item(
                 file_menu,
                 target,
-                l.close_document,
+                l.close_tab,
                 "w",
                 MOD_COMMAND,
-                MenuCommand::CloseDocument,
+                MenuCommand::CloseTab,
             );
             add_separator(file_menu);
             add_command_item(
@@ -1425,6 +1440,7 @@ mod tests {
     fn sample_state() -> MenuState {
         MenuState {
             language: Language::Zh,
+            can_close_tab: true,
             has_document: true,
             busy: false,
             dirty: false,
@@ -1468,7 +1484,7 @@ mod tests {
         assert!(zh.quit.contains("Folio Flow"));
         assert!(en.quit.contains("Folio Flow"));
         assert_ne!(zh.settings, en.settings);
-        assert_ne!(zh.close_document, en.close_document);
+        assert_ne!(zh.close_tab, en.close_tab);
     }
 
     #[test]
@@ -1497,7 +1513,9 @@ mod tests {
         assert!(!item_enabled(MenuCommand::OpenRecent(0), &state));
         assert!(!item_enabled(MenuCommand::ClearRecent, &state));
         assert!(!item_enabled(MenuCommand::SaveAs, &state));
-        assert!(!item_enabled(MenuCommand::CloseDocument, &state));
+        assert!(item_enabled(MenuCommand::CloseTab, &state));
+        state.can_close_tab = false;
+        assert!(!item_enabled(MenuCommand::CloseTab, &state));
         assert!(item_enabled(MenuCommand::Settings, &state));
         assert!(item_enabled(MenuCommand::Quit, &state));
     }
@@ -1508,11 +1526,12 @@ mod tests {
             MenuCommand::About,
             MenuCommand::Settings,
             MenuCommand::Quit,
+            MenuCommand::NewTab,
             MenuCommand::Open,
             MenuCommand::ClearRecent,
             MenuCommand::Save,
             MenuCommand::SaveAs,
-            MenuCommand::CloseDocument,
+            MenuCommand::CloseTab,
             MenuCommand::Export,
             MenuCommand::Compact,
             MenuCommand::Print,

@@ -324,9 +324,12 @@ fn open_image<'p>(
 ) -> Result<(PdfDocument<'p>, Option<PdfDocument<'p>>), String> {
     let mut source = pdfium.create_new_pdf().map_err(|e| e.to_string())?;
     raster::append_image_file(&mut source, path)?;
-    let bytes = source.save_to_bytes().map_err(|e| e.to_string())?;
-    let document = pdfium
-        .load_pdf_from_byte_vec(bytes, None)
+    // Keep the original for undo, but avoid compressing and reloading a
+    // complete PDF just to create the editable working copy.
+    let mut document = pdfium.create_new_pdf().map_err(|e| e.to_string())?;
+    document
+        .pages_mut()
+        .append(&source)
         .map_err(|e| e.to_string())?;
     Ok((document, Some(source)))
 }

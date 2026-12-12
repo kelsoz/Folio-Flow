@@ -422,7 +422,7 @@ fn zoom_slider_drag_emits_continuous_values() {
 }
 
 #[test]
-fn zoom_readout_wheel_matches_the_page_and_ctrl_click_resets() {
+fn zoom_readout_wheel_matches_the_page_and_command_click_resets() {
     let expected =
         crate::ui::viewer::wheel_zoom_factor(mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 });
     let readout: Element<'_, Message> = mouse_area(
@@ -497,7 +497,7 @@ fn zoom_readout_wheel_matches_the_page_and_ctrl_click_resets() {
     ui.point_at(Point::new(SLIDER_WIDTH / 2.0, 12.0));
     ui.simulate([
         Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
-            iced::keyboard::Modifiers::CTRL,
+            iced::keyboard::Modifiers::COMMAND,
         )),
         Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
     ]);

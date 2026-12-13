@@ -115,6 +115,8 @@ brew upgrade --cask folio-flow
 
 前往 [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest) 下载 `Folio-Flow-…-Linux-x64.tar.gz`，解压后在该目录运行 `./folio`（请保留同目录的 `libpdfium.so`）。此构建尚未在 Linux 实机上测试。
 
+Linux 标注模式支持从剪贴板粘贴图片：可用环境为 X11 或支持 data-control 的 Wayland 合成器。暂不支持将图片文件拖入已打开的 PDF。
+
 ## 常用快捷键
 
 | 操作 | 快捷键 |

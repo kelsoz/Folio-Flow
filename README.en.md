@@ -115,6 +115,8 @@ Download `Folio-Flow-…-macOS-Universal.zip` from [GitHub Releases](https://git
 
 Download `Folio-Flow-…-Linux-x64.tar.gz` from [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest), extract it, and run `./folio` from that directory (keep `libpdfium.so` beside it). This build has not been tested on a real Linux machine.
 
+Pasting clipboard images in annotation mode works on X11 and on Wayland compositors with data-control support. Dragging an image onto an open PDF is not supported on Linux yet.
+
 ## Shortcuts
 
 | Action | Shortcut |

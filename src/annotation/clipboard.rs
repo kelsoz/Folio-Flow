@@ -4,8 +4,11 @@ use super::image_store::ImageBytes;
 
 #[derive(Debug, Clone)]
 pub enum ClipboardContent {
-    // Only Windows and macOS construct these. Linux still matches them when pasting.
-    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    // Only Windows, macOS and Linux construct image clipboard content.
+    #[cfg_attr(
+        not(any(windows, target_os = "macos", target_os = "linux")),
+        allow(dead_code)
+    )]
     Image {
         width: u32,
         height: u32,
@@ -28,11 +31,18 @@ pub fn read_clipboard() -> Option<ClipboardContent> {
     {
         macos_impl::read()
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_impl::read()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         None
     }
 }
+
+#[cfg(target_os = "linux")]
+mod linux_impl;
 
 #[cfg(windows)]
 mod windows_impl {

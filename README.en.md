@@ -111,9 +111,11 @@ Download `Folio-Flow-…-macOS-Universal.zip` from [GitHub Releases](https://git
 > ```
 > or allow it in **System Settings → Privacy & Security**.
 
-### Linux x64
+<a name="linux-x64"></a>
 
-Download `Folio-Flow-…-Linux-x64.tar.gz` from [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest), extract it, and run `./folio` from that directory (keep `libpdfium.so` beside it). This build has not been tested on a real Linux machine.
+### Linux x64 (Experimental)
+
+Download `Folio-Flow-…-Linux-x64.tar.gz` from [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest), extract it, and run `./folio` from that directory (keep `libpdfium.so` beside it). This build has not been tested on a real Linux machine. Some features may be unavailable, and feature parity with Windows and macOS is not guaranteed. Community reports and contributions are welcome.
 
 ## Shortcuts
 

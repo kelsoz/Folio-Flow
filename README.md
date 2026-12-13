@@ -111,9 +111,11 @@ brew upgrade --cask folio-flow
 > ```
 > 或在「系统设置 → 隐私与安全性」中点击「仍要打开」即可。
 
-### Linux x64
+<a name="linux-x64"></a>
 
-前往 [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest) 下载 `Folio-Flow-…-Linux-x64.tar.gz`，解压后在该目录运行 `./folio`（请保留同目录的 `libpdfium.so`）。此构建尚未在 Linux 实机上测试。
+### Linux x64（实验性构建）
+
+前往 [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest) 下载 `Folio-Flow-…-Linux-x64.tar.gz`，解压后在该目录运行 `./folio`（请保留同目录的 `libpdfium.so`）。此构建尚未在 Linux 实机上测试。部分功能可能不可用，不保证与 Windows、macOS 的功能一致。欢迎社区反馈及贡献。
 
 ## 常用快捷键
 

@@ -100,6 +100,8 @@ pub(crate) fn prepare_window_task(
         window::run(id, move |window| {
             shape_window(window, border_color, canvas_color, dark, process_entry);
             crate::trace::mark("window shown");
+            #[cfg(windows)]
+            snapshot("UI ready", window_handle(window));
         })
         .discard()
         .chain(window::set_mode(id, window::Mode::Windowed))
@@ -168,6 +170,14 @@ pub(crate) fn arm_startup_frame(border: u32, canvas: u32, dark: bool) {
     APP_BORDER_COLOR.store(border, Ordering::Release);
     CANVAS_COLOR.store(canvas, Ordering::Release);
     STARTUP_DARK.store(dark, Ordering::Release);
+    crate::trace::detail("theme", || {
+        format!(
+            "dark={dark} canvas_rgb=#{:02X}{:02X}{:02X}",
+            canvas & 255,
+            (canvas >> 8) & 255,
+            (canvas >> 16) & 255
+        )
+    });
 }
 
 /// Shapes a just-created window and hides it from DWM until [`reveal_native_window`].
@@ -186,6 +196,7 @@ pub(crate) fn acknowledge_native_window(hwnd: isize) {
         STARTUP_DARK.load(Ordering::Acquire),
         entry,
     );
+    snapshot("prepared", hwnd);
     set_cloaked(hwnd, true);
 }
 
@@ -196,9 +207,71 @@ pub(crate) fn reveal_native_window(hwnd: isize) {
     if hwnd == 0 {
         return;
     }
+    snapshot("before reveal", hwnd);
     paint_client(hwnd);
     set_cloaked(hwnd, false);
     crate::trace::mark("window acknowledged");
+    snapshot("revealed", hwnd);
+}
+
+#[cfg(windows)]
+fn snapshot(stage: &'static str, bits: isize) {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_CLOAKED, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWINDOWATTRIBUTE, DwmGetWindowAttribute,
+    };
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+        IsWindowVisible, IsZoomed, SM_REMOTESESSION,
+    };
+
+    crate::trace::detail(stage, || {
+        let hwnd = HWND(bits as _);
+        let attribute = |key: DWMWINDOWATTRIBUTE| {
+            let mut value = 0u32;
+            // SAFETY: these three DWM attributes all return a 32-bit value.
+            match unsafe {
+                DwmGetWindowAttribute(hwnd, key, (&raw mut value).cast(), size_of::<u32>() as u32)
+            } {
+                Ok(()) => value.to_string(),
+                Err(e) => format!("error({:#010x})", e.code().0),
+            }
+        };
+        let dimensions = |r: RECT| format!("{}x{}", r.right - r.left, r.bottom - r.top);
+        let mut outer = RECT::default();
+        let mut client = RECT::default();
+        // SAFETY: queried synchronously on the window thread with live output buffers.
+        unsafe {
+            let outer = GetWindowRect(hwnd, &mut outer)
+                .map(|_| dimensions(outer))
+                .unwrap_or_else(|_| "unknown".into());
+            let client = GetClientRect(hwnd, &mut client)
+                .map(|_| dimensions(client))
+                .unwrap_or_else(|_| "unknown".into());
+            format!(
+                "outer_px={outer} client_px={client} dpi={} visible={} maximized={} remote={} style={:#010x} exstyle={:#010x} cloaked={} corner_preference={} border_px={}",
+                GetDpiForWindow(hwnd),
+                IsWindowVisible(hwnd).as_bool(),
+                IsZoomed(hwnd).as_bool(),
+                GetSystemMetrics(SM_REMOTESESSION) != 0,
+                GetWindowLongW(hwnd, GWL_STYLE),
+                GetWindowLongW(hwnd, GWL_EXSTYLE),
+                attribute(DWMWA_CLOAKED),
+                attribute(DWMWA_WINDOW_CORNER_PREFERENCE),
+                attribute(DWMWA_VISIBLE_FRAME_BORDER_THICKNESS)
+            )
+        }
+    });
+}
+
+#[cfg(windows)]
+fn dwm_result(label: &'static str, result: windows::core::Result<()>) {
+    crate::trace::detail(label, || match result {
+        Ok(()) => "ok".into(),
+        Err(e) => format!("error({:#010x})", e.code().0),
+    });
 }
 
 #[cfg(windows)]
@@ -212,14 +285,17 @@ fn set_cloaked(hwnd_bits: isize, cloaked: bool) {
     let value = u32::from(cloaked);
     // SAFETY: `hwnd` is the live window, and `value` is the BOOL DWM expects.
     unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAK,
-            (&value as *const u32).cast(),
-            std::mem::size_of::<u32>() as u32,
+        dwm_result(
+            if cloaked { "cloak" } else { "uncloak" },
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAK,
+                (&value as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            ),
         );
         if cloaked {
-            let _ = DwmFlush();
+            dwm_result("cloak flush", DwmFlush());
         }
     }
 }
@@ -244,7 +320,8 @@ fn paint_client(hwnd_bits: isize) {
         if !hdc.is_invalid() {
             let mut rect = windows::Win32::Foundation::RECT::default();
             if GetClientRect(hwnd, &mut rect).is_ok() {
-                let _ = FillRect(hdc, &rect, brush);
+                let painted = FillRect(hdc, &rect, brush) != 0;
+                crate::trace::detail("paint", || format!("filled={painted}"));
             }
             let _ = ReleaseDC(Some(hwnd), hdc);
         }
@@ -263,13 +340,10 @@ fn shape_hwnd(
     use std::sync::atomic::Ordering;
 
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Dwm::{
-        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, DwmSetWindowAttribute,
-    };
+    use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     use windows::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
 
     let hwnd = HWND(hwnd_bits as *mut c_void);
-    let border_thickness = 1_u32;
     let dark_mode = u32::from(dark);
 
     CANVAS_COLOR.store(canvas_color, Ordering::Release);
@@ -286,19 +360,16 @@ fn shape_hwnd(
         if let Some(brush) = canvas_brush_for(canvas_color) {
             let _ = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush.0 as isize);
         }
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&dark_mode as *const u32).cast(),
-            std::mem::size_of::<u32>() as u32,
+        dwm_result(
+            "dark mode",
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark_mode as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            ),
         );
         apply_frame_border(hwnd);
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
-            (&border_thickness as *const u32).cast(),
-            std::mem::size_of::<u32>() as u32,
-        );
     }
 }
 
@@ -311,11 +382,14 @@ fn apply_frame_border(hwnd: windows::Win32::Foundation::HWND) {
     let color = effective_window_border(APP_BORDER_COLOR.load(Ordering::Acquire));
     // SAFETY: `hwnd` is the live window, and `color` is a COLORREF dword.
     unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR,
-            (&color as *const u32).cast(),
-            std::mem::size_of::<u32>() as u32,
+        dwm_result(
+            "border color",
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&color as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            ),
         );
     }
 }
@@ -1160,7 +1234,10 @@ fn install_frame_subclass(hwnd: windows::Win32::Foundation::HWND) {
         return;
     }
     // SAFETY: the callback and subclass id are static, and the handle is live.
-    if unsafe { SetWindowSubclass(hwnd, Some(frame_subclass), FRAME_SUBCLASS_ID, 0) }.as_bool() {
+    let installed =
+        unsafe { SetWindowSubclass(hwnd, Some(frame_subclass), FRAME_SUBCLASS_ID, 0) }.as_bool();
+    crate::trace::detail("frame subclass", || format!("installed={installed}"));
+    if installed {
         let _ =
             FRAME_SUBCLASS_HWND.compare_exchange(0, handle, Ordering::AcqRel, Ordering::Acquire);
     }

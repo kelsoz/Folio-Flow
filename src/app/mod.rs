@@ -105,6 +105,8 @@ pub struct App {
     reading_store: crate::reading::Store,
     reading_path: Option<PathBuf>,
     export_prefs: Option<crate::preferences::ExportPreferences>,
+    #[cfg(windows)]
+    print_prefs: Option<crate::preferences::PrintPreferences>,
     pub external_drop: file_drop::State,
     pub(crate) clone_drag_slot: Option<(file_drop::Zone, u32)>,
     pub dialog: Option<dialog::State>,
@@ -333,6 +335,8 @@ impl App {
                 crate::preferences::directory().map(|p| p.join("reading.json"))
             },
             export_prefs: None,
+            #[cfg(windows)]
+            print_prefs: None,
             external_drop: file_drop::State::default(),
             clone_drag_slot: None,
             dialog: None,

@@ -65,15 +65,34 @@ fn usage() -> String {
 }
 
 fn main() -> iced::Result {
+    let mut args = std::env::args().skip(1).peekable();
+    attach_console();
+    #[cfg(windows)]
+    let report = if args.peek().is_some_and(|a| a == "--diagnose") {
+        args.next();
+        match trace::start_report() {
+            Ok(path) => {
+                println!("Folio Flow startup report: {}", path.display());
+                Some(path)
+            }
+            Err(error) => {
+                eprintln!("Cannot create startup report: {error}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
     trace::init();
     app::macos_menu::init_process_name();
     i18n::set_current(preferences::load_language());
     trace::mark("preferences loaded");
 
     let mut options = app::Options::default();
-    let mut args = std::env::args().skip(1);
-
-    attach_console();
+    #[cfg(windows)]
+    if report.is_some() {
+        options.new_window = true;
+    }
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -170,7 +189,14 @@ fn main() -> iced::Result {
     trace::mark("graphics ready");
     discover_fonts(repair_assoc);
 
-    app::run(options)
+    #[cfg(windows)]
+    let interactive = options.screenshot.is_none() && options.scroll_test.is_none();
+    let result = app::run(options);
+    #[cfg(windows)]
+    if let Some(path) = report {
+        trace::finish_report(&path, result.is_ok(), interactive);
+    }
+    result
 }
 
 /// The text renderer reads the name of every installed font the first time
@@ -207,7 +233,7 @@ fn attach_console() {
         let prints = std::env::args().skip(1).any(|arg| {
             matches!(
                 arg.as_str(),
-                "-h" | "--help" | "--export-markdown" | "--bench"
+                "-h" | "--help" | "--export-markdown" | "--bench" | "--diagnose"
             )
         });
 

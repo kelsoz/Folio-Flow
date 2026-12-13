@@ -204,6 +204,37 @@ impl ExportPreferences {
     }
 }
 
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrintPreferences {
+    /// Last printer used, when it is still installed.
+    pub printer: Option<String>,
+    pub orientation: crate::engine::print::Orientation,
+    pub duplex: crate::engine::print::Duplex,
+    pub copies: u16,
+}
+
+#[cfg(windows)]
+impl Default for PrintPreferences {
+    fn default() -> Self {
+        Self {
+            printer: None,
+            orientation: crate::engine::print::Orientation::Auto,
+            duplex: crate::engine::print::Duplex::Simplex,
+            copies: 1,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl PrintPreferences {
+    fn sanitized(mut self) -> Self {
+        self.copies = self.copies.clamp(1, 999);
+        self
+    }
+}
+
 pub fn directory() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
@@ -588,6 +619,20 @@ fn read_export_preferences(path: &Path) -> Option<ExportPreferences> {
 
 fn write_export_preferences(path: &Path, prefs: ExportPreferences) -> io::Result<()> {
     write_json_file(path, &prefs.sanitized())
+}
+
+#[cfg(windows)]
+pub fn load_print_preferences() -> PrintPreferences {
+    config_path("print.json")
+        .ok()
+        .and_then(|path| read_json_file::<PrintPreferences>(&path))
+        .map(PrintPreferences::sanitized)
+        .unwrap_or_default()
+}
+
+#[cfg(windows)]
+pub fn save_print_preferences(prefs: PrintPreferences) -> io::Result<()> {
+    write_json_file(&config_path("print.json")?, &prefs.sanitized())
 }
 
 pub fn load_hidden_preferences() -> HiddenPreferences {

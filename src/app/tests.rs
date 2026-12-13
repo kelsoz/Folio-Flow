@@ -30,6 +30,82 @@ fn settle_thumbnails(app: &mut App) {
     });
 }
 
+#[cfg(windows)]
+#[test]
+fn print_preview_loads_missing_thumbnails_with_sidebar_closed() {
+    let (mut app, _) = App::boot(Options::default());
+    app.sidebar.open = false;
+    app.open(fixture_path());
+    settle(&mut app, |app| app.document().is_some());
+    let doc = app.document().unwrap().id;
+    let page_count = app.tab.viewer.page_count();
+    assert!(page_count > 1);
+    assert!(app.tab.viewer.thumbnail(page_count - 1).is_none());
+
+    app.show_dialog(dialog::Kind::Print);
+    app.dialog.as_mut().unwrap().print = Some(dialog::print::State::new(
+        doc,
+        0,
+        page_count,
+        0,
+        crate::preferences::PrintPreferences::default(),
+    ));
+    app.sync();
+    settle_thumbnails(&mut app);
+}
+
+#[cfg(windows)]
+#[test]
+fn print_preview_clicks_sync_with_manual_input() {
+    use dialog::print::{Message as Print, Scope};
+    let (mut app, _) = App::boot(Options::default());
+    app.open(fixture_path());
+    settle(&mut app, |app| app.document().is_some());
+    let doc = app.document().unwrap().id;
+    app.show_dialog(dialog::Kind::Print);
+    app.dialog.as_mut().unwrap().print =
+        Some(dialog::print::State::new(doc, 0, 3, 0, Default::default()));
+    app.dialog_motion = crate::motion::Tween::new(1.0);
+    let size = iced::Size::new(1360.0, 870.0);
+    let click = |app: &mut App, label: &'static str| {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: crate::ui::font(),
+                ..Default::default()
+            },
+            size,
+            dialog::view(app, size),
+        );
+        ui.click(label).unwrap();
+        let message = ui
+            .into_messages()
+            .find(|msg| {
+                matches!(
+                    msg,
+                    Message::Dialog(dialog::Message::Print(Print::TogglePage(_)))
+                )
+            })
+            .expect("thumbnail click");
+        let _ = app.update(message);
+    };
+    click(&mut app, "3");
+    let print = app.dialog.as_ref().unwrap().print.as_ref().unwrap();
+    assert_eq!(print.scope, Scope::Range);
+    assert_eq!(print.range, "3");
+    let _ = app.update(Message::Dialog(dialog::Message::Print(Print::Range(
+        "1-3".into(),
+    ))));
+    click(&mut app, "2");
+    let print = app.dialog.as_ref().unwrap().print.as_ref().unwrap();
+    assert_eq!(print.range, "1, 3");
+    assert_eq!(print.pages(), [0, 2]);
+    click(&mut app, "2");
+    assert_eq!(
+        app.dialog.as_ref().unwrap().print.as_ref().unwrap().range,
+        "1-3"
+    );
+}
+
 fn seed_thumbnails(app: &mut App) {
     for page in 0..app.tab.viewer.page_count() {
         app.tab.viewer.insert_thumbnail(
@@ -2012,6 +2088,7 @@ fn stale_file_picker_results_cannot_target_a_new_document() {
         path: Some(extracted.clone()),
         pages: vec![0],
     });
+    #[cfg(not(windows))]
     let _ = app.handle(Message::PrintTarget {
         tab: app.active_tab_id,
         doc: old_doc,

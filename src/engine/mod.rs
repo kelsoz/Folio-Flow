@@ -46,8 +46,11 @@ pub const THUMBNAIL_WIDTH: u32 = 640;
 pub const MATCH_LIMIT: usize = 20_000;
 
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
-/// Times the worker parsed a PDF from disk while opening a document.
-static DOCUMENT_LOADS: AtomicU64 = AtomicU64::new(0);
+// Count reads across all workers of one test, including replacement workers.
+#[cfg(test)]
+thread_local! {
+    static DOCUMENT_LOADS: Arc<AtomicU64> = Arc::default();
+}
 
 fn next_request_id() -> u64 {
     NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)
@@ -55,11 +58,7 @@ fn next_request_id() -> u64 {
 
 #[cfg(test)]
 pub(crate) fn document_load_count() -> u64 {
-    DOCUMENT_LOADS.load(Ordering::Relaxed)
-}
-
-pub(super) fn note_document_load() {
-    DOCUMENT_LOADS.fetch_add(1, Ordering::Relaxed);
+    DOCUMENT_LOADS.with(|loads| loads.load(Ordering::Relaxed))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -482,6 +481,8 @@ pub(crate) struct Queue {
 }
 
 pub(crate) struct Shared {
+    #[cfg(test)]
+    document_loads: Arc<AtomicU64>,
     pub queue: Mutex<Queue>,
     pub wake: Condvar,
     pub lcd_text: AtomicBool,
@@ -510,6 +511,8 @@ impl Engine {
     /// Starts the worker. `emit` is called on the worker thread.
     pub fn spawn(emit: impl Fn(Event) + Send + 'static) -> Self {
         let shared = Arc::new(Shared {
+            #[cfg(test)]
+            document_loads: DOCUMENT_LOADS.with(Arc::clone),
             queue: Mutex::new(Queue::default()),
             wake: Condvar::new(),
             lcd_text: AtomicBool::new(false),

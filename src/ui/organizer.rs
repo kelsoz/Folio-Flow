@@ -1266,7 +1266,11 @@ impl Canvas<'_> {
     }
 }
 
-fn fit_page(size: crate::engine::PageSize, max_width: f32, max_height: f32) -> (f32, f32) {
+pub(super) fn fit_page(
+    size: crate::engine::PageSize,
+    max_width: f32,
+    max_height: f32,
+) -> (f32, f32) {
     let scale = (max_width / size.width).min(max_height / size.height);
     (
         (size.width * scale).round().max(1.0),

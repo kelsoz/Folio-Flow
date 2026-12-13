@@ -201,7 +201,11 @@ pub(super) fn spawn_engine_for_tab(
         let active_flag = active_flag.clone();
         let pending = pending.clone();
         let waker = waker.clone();
+        #[cfg(test)]
+        let bind_clipboard = super::page_clipboard::bind_worker();
         move |event| {
+            #[cfg(test)]
+            bind_clipboard();
             let page_copied = matches!(event, engine::Event::PagesCopied { .. });
             super::page_clipboard::publish_event(&event);
             let _ = sender.send(event);

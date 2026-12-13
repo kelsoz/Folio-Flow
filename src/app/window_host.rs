@@ -1237,6 +1237,17 @@ pub(super) fn run(options: Options) -> iced::Result {
         ..window::Settings::default()
     };
 
+    #[cfg(windows)]
+    crate::trace::detail("requested", || {
+        format!(
+            "logical={}x{} file={} shadow={} round=true",
+            settings.size.width,
+            settings.size.height,
+            options.file.is_some(),
+            settings.platform_specific.undecorated_shadow
+        )
+    });
+
     iced::daemon(
         move || WindowHost::boot(options.clone(), settings.clone()),
         WindowHost::update,

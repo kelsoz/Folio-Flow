@@ -514,9 +514,22 @@ fn write_hkcu_string(subkey: &str, name: &str, value: &str) -> std::io::Result<(
 
 #[cfg(windows)]
 fn read_hkcu_string(subkey: &str, name: &str) -> Option<String> {
+    read_registry_string(
+        windows::Win32::System::Registry::HKEY_CURRENT_USER,
+        subkey,
+        name,
+    )
+}
+
+#[cfg(windows)]
+pub(crate) fn read_registry_string(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+    name: &str,
+) -> Option<String> {
     use std::ffi::c_void;
 
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
     use windows::core::PCWSTR;
 
     let subkey_wide = encode_wide(subkey);
@@ -528,7 +541,7 @@ fn read_hkcu_string(subkey: &str, name: &str) -> Option<String> {
     let mut byte_len = 0_u32;
     let query_status = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             PCWSTR(subkey_wide.as_ptr()),
             value_ptr,
             RRF_RT_REG_SZ,
@@ -548,7 +561,7 @@ fn read_hkcu_string(subkey: &str, name: &str) -> Option<String> {
     let mut actual_len = (buffer.len() * 2) as u32;
     let read_status = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             PCWSTR(subkey_wide.as_ptr()),
             value_ptr,
             RRF_RT_REG_SZ,

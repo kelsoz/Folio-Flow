@@ -1,9 +1,10 @@
 //! Printing.
 //!
-//! On Windows the system print dialog hands back a printer device context and
-//! PDFium draws each page straight onto it, so text and vector art reach the
-//! printer as text and vector art rather than as a bitmap. Elsewhere the file
-//! is handed to the system spooler.
+//! On Windows the print dialog hands back a device context configured with the
+//! dialog's paper orientation, two-sided mode and copy count, and PDFium draws
+//! each page straight onto it, so text and vector art reach the printer as text
+//! and vector art rather than as a bitmap. Elsewhere the file is handed to the
+//! system print panel.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,7 +12,51 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{DocInfo, PrintEvent};
 
+#[cfg(windows)]
+pub use platform::{DeviceSettings, device_settings, printers, show_properties, target};
 pub use platform::{Target, prompt};
+
+/// One printer the dialog can send the job to.
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrinterInfo {
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// Paper orientation the job asks the driver for. Pages whose own orientation
+/// differs from the paper are turned to match it, as before.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Orientation {
+    /// Keep whatever the printer's own settings say.
+    #[default]
+    Auto,
+    Portrait,
+    Landscape,
+}
+
+/// Two-sided printing, named by which edge the sheet turns on.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Duplex {
+    #[default]
+    Simplex,
+    LongEdge,
+    ShortEdge,
+}
+
+/// What the print dialog asks of the engine.
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetOptions {
+    pub selection: Selection,
+    pub orientation: Orientation,
+    pub duplex: Duplex,
+    pub copies: u16,
+}
 
 pub(crate) enum Source {
     File(PathBuf),
@@ -84,7 +129,7 @@ pub enum Selection {
 }
 
 impl Selection {
-    fn resolve(&self, page_count: u32) -> Vec<u32> {
+    pub fn resolve(&self, page_count: u32) -> Vec<u32> {
         match self {
             Selection::All => (0..page_count).collect(),
             Selection::Pages(pages) => pages
@@ -105,20 +150,27 @@ mod platform {
 
     use windows::Win32::Foundation::{GlobalFree, HGLOBAL, HWND};
     use windows::Win32::Graphics::Gdi::{
-        DeleteDC, GetDeviceCaps, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY, VERTRES,
+        CreateDCW, DEVMODE_FIELD_FLAGS, DEVMODEW, DM_COPIES, DM_DUPLEX, DM_IN_BUFFER, DM_IN_PROMPT,
+        DM_ORIENTATION, DM_OUT_BUFFER, DMDUP_HORIZONTAL, DMDUP_SIMPLEX, DMDUP_VERTICAL,
+        DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT, DeleteDC, GetDeviceCaps, HDC, HORZRES, LOGPIXELSX,
+        LOGPIXELSY, VERTRES,
+    };
+    use windows::Win32::Graphics::Printing::{
+        ClosePrinter, DocumentPropertiesW, EnumPrintersW, GetDefaultPrinterW, OpenPrinterW,
+        PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_4W,
     };
     use windows::Win32::Storage::Xps::{AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
+    use windows::Win32::Storage::Xps::{DC_DUPLEX, DeviceCapabilitiesW};
     use windows::Win32::UI::Controls::Dialogs::{
         PD_ALLPAGES, PD_CURRENTPAGE, PD_NOSELECTION, PD_PAGENUMS, PD_RESULT_PRINT, PD_RETURNDC,
         PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGEXW, PRINTPAGERANGE, PrintDlgExW,
         START_PAGE_GENERAL,
     };
-    use windows::core::PCWSTR;
+    use windows::core::{PCWSTR, PWSTR};
 
-    use super::{DocInfo, Selection, Source};
+    use super::{DocInfo, Duplex, Orientation, PrinterInfo, Selection, Source, TargetOptions};
 
     const MAX_RANGES: usize = 32;
-
     const FPDF_ANNOT: i32 = 0x01;
     const FPDF_PRINTING: i32 = 0x800;
 
@@ -128,6 +180,9 @@ mod platform {
         /// Spool to this file instead of the device. Tests use it to drive
         /// a file printer without its save dialog.
         output: Option<PathBuf>,
+        /// The DEVMODE the device context was created with. Some drivers keep
+        /// reading it until the job starts, so it lives as long as the target.
+        _devmode: Option<Vec<u64>>,
     }
 
     // The device context is only ever used by the engine thread once the
@@ -144,8 +199,219 @@ mod platform {
         }
     }
 
-    /// Shows the system print dialog. Blocks until it is dismissed, so call
-    /// it off the UI thread. `Ok(None)` means the user cancelled.
+    /// The printer's own DEVMODE, with the options the dialog does not show
+    /// (paper size, tray, quality) left as the driver set them.
+    #[derive(Debug, Clone)]
+    pub struct DeviceSettings {
+        printer: String,
+        /// Whether the driver takes two-sided jobs at all.
+        duplex: bool,
+        devmode: Vec<u64>,
+    }
+
+    impl DeviceSettings {
+        pub fn can_duplex(&self) -> bool {
+            self.duplex
+        }
+    }
+
+    /// A DEVMODE followed by the driver's private data. `u64` words keep it
+    /// aligned for the struct the printers API reads out of it.
+    fn aligned(bytes: usize) -> Vec<u64> {
+        vec![0u64; bytes.div_ceil(8)]
+    }
+
+    fn devmode(buffer: &mut [u64]) -> &mut DEVMODEW {
+        unsafe { &mut *(buffer.as_mut_ptr() as *mut DEVMODEW) }
+    }
+
+    fn devmode_ref(buffer: &[u64]) -> &DEVMODEW {
+        unsafe { &*(buffer.as_ptr() as *const DEVMODEW) }
+    }
+
+    fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
+        text.encode_wide().chain(Some(0)).collect()
+    }
+
+    /// The default printer, if the spooler names one.
+    fn default_printer() -> Option<String> {
+        let mut length = 0u32;
+        unsafe {
+            let _ = GetDefaultPrinterW(None, &mut length);
+        }
+        if length == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u16; length as usize];
+        let ok = unsafe { GetDefaultPrinterW(Some(PWSTR(buffer.as_mut_ptr())), &mut length) };
+        if !ok.as_bool() {
+            return None;
+        }
+        let end = (length as usize).saturating_sub(1);
+        Some(String::from_utf16_lossy(&buffer[..end]))
+    }
+
+    /// Local and network printers, local first, with the system default marked.
+    pub fn printers() -> Result<Vec<PrinterInfo>, String> {
+        let flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+        let mut needed = 0u32;
+        let mut count = 0u32;
+        unsafe {
+            let _ = EnumPrintersW(flags, PCWSTR::null(), 4, None, &mut needed, &mut count);
+        }
+        if needed == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut buffer = aligned(needed as usize);
+        unsafe {
+            let slice = std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast(), needed as usize);
+            EnumPrintersW(
+                flags,
+                PCWSTR::null(),
+                4,
+                Some(slice),
+                &mut needed,
+                &mut count,
+            )
+            .map_err(|error| error.to_string())?;
+
+            let default = default_printer();
+            let infos = std::slice::from_raw_parts(
+                buffer.as_ptr().cast::<PRINTER_INFO_4W>(),
+                count as usize,
+            );
+            Ok(infos
+                .iter()
+                .filter_map(|info| {
+                    let name = PCWSTR(info.pPrinterName.0).to_string().ok()?;
+                    Some(PrinterInfo {
+                        is_default: default.as_deref() == Some(name.as_str()),
+                        name,
+                    })
+                })
+                .collect())
+        }
+    }
+
+    /// Reads the printer's own DEVMODE, which is what the dialog edits on top of.
+    pub fn device_settings(printer: &str) -> Result<DeviceSettings, String> {
+        let name = wide(printer.as_ref());
+        unsafe {
+            let mut handle = PRINTER_HANDLE::default();
+            OpenPrinterW(PCWSTR(name.as_ptr()), &mut handle, None)
+                .map_err(|error| error.to_string())?;
+            let result = read_settings(handle, PCWSTR(name.as_ptr()), printer);
+            let _ = ClosePrinter(handle);
+            result
+        }
+    }
+
+    unsafe fn read_settings(
+        handle: PRINTER_HANDLE,
+        name: PCWSTR,
+        printer: &str,
+    ) -> Result<DeviceSettings, String> {
+        let size = unsafe { DocumentPropertiesW(None, handle, name, None, None, 0) };
+        if size < std::mem::size_of::<DEVMODEW>() as i32 {
+            return Err(crate::i18n::pick(
+                "无法读取打印机设置。",
+                "Could not read the printer settings.",
+            )
+            .into());
+        }
+        let mut buffer = aligned(size as usize);
+        let rc = unsafe {
+            DocumentPropertiesW(
+                None,
+                handle,
+                name,
+                Some(devmode(&mut buffer)),
+                None,
+                DM_OUT_BUFFER.0,
+            )
+        };
+        if rc < 0 {
+            return Err(crate::i18n::pick(
+                "无法读取打印机设置。",
+                "Could not read the printer settings.",
+            )
+            .into());
+        }
+        let duplex = supports_duplex(name, &buffer);
+        Ok(DeviceSettings {
+            printer: printer.to_owned(),
+            duplex,
+            devmode: buffer,
+        })
+    }
+
+    fn supports_duplex(name: PCWSTR, buffer: &[u64]) -> bool {
+        unsafe {
+            DeviceCapabilitiesW(
+                name,
+                PCWSTR::null(),
+                DC_DUPLEX,
+                None,
+                Some(devmode_ref(buffer)),
+            ) > 0
+        }
+    }
+
+    /// Shows the driver's own property sheet and keeps what the user chose.
+    /// Returns `false` when it was dismissed.
+    pub fn show_properties(owner: isize, settings: &mut DeviceSettings) -> Result<bool, String> {
+        let name = wide(settings.printer.as_ref());
+        let owner = HWND(owner as *mut c_void);
+        unsafe {
+            let mut handle = PRINTER_HANDLE::default();
+            OpenPrinterW(PCWSTR(name.as_ptr()), &mut handle, None)
+                .map_err(|error| error.to_string())?;
+
+            let result = (|| {
+                let needed =
+                    DocumentPropertiesW(Some(owner), handle, PCWSTR(name.as_ptr()), None, None, 0);
+                let current = devmode_ref(&settings.devmode);
+                let size = needed.max(current.dmSize as i32 + current.dmDriverExtra as i32);
+                if size <= 0 {
+                    return Err(crate::i18n::pick(
+                        "打印机驱动没有提供属性页。",
+                        "The printer driver offers no properties.",
+                    )
+                    .into());
+                }
+
+                let mut updated = aligned(size as usize);
+                let rc = DocumentPropertiesW(
+                    Some(owner),
+                    handle,
+                    PCWSTR(name.as_ptr()),
+                    Some(devmode(&mut updated)),
+                    Some(devmode_ref(&settings.devmode)),
+                    (DM_IN_PROMPT | DM_IN_BUFFER | DM_OUT_BUFFER).0,
+                );
+                // 1 is OK, 2 is Cancel; anything negative is a driver error.
+                if rc == 2 {
+                    return Ok(false);
+                }
+                if rc < 1 {
+                    return Err(crate::i18n::pick(
+                        "打印机属性无法打开。",
+                        "The printer properties could not be opened.",
+                    )
+                    .into());
+                }
+
+                settings.devmode = updated;
+                settings.duplex = supports_duplex(PCWSTR(name.as_ptr()), &settings.devmode);
+                Ok(true)
+            })();
+
+            let _ = ClosePrinter(handle);
+            result
+        }
+    }
+
     pub fn prompt(
         owner: isize,
         page_count: u32,
@@ -178,6 +444,11 @@ mod platform {
         release(dialog.hDevMode);
         release(dialog.hDevNames);
 
+        if result.is_err() && !dialog.hDC.is_invalid() {
+            unsafe {
+                let _ = DeleteDC(dialog.hDC);
+            }
+        }
         result.map_err(|error| match crate::i18n::current() {
             crate::i18n::Language::Zh => format!("打印对话框无法打开：{error}"),
             crate::i18n::Language::En => format!("Could not open print dialog: {error}"),
@@ -215,11 +486,66 @@ mod platform {
             dc: dialog.hDC.0 as isize,
             selection,
             output: None,
+            _devmode: None,
         }))
     }
 
-    fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
-        text.encode_wide().chain(Some(0)).collect()
+    /// Opens a device context with the dialog's choices laid over the printer's
+    /// own DEVMODE, so driver defaults the dialog does not show survive.
+    pub fn target(settings: &DeviceSettings, options: TargetOptions) -> Result<Target, String> {
+        let mut buffer = settings.devmode.clone();
+        {
+            let dm = devmode(&mut buffer);
+            let mut fields: DEVMODE_FIELD_FLAGS = dm.dmFields;
+
+            match options.orientation {
+                Orientation::Auto => {}
+                Orientation::Portrait => {
+                    dm.Anonymous1.Anonymous1.dmOrientation = DMORIENT_PORTRAIT as i16;
+                    fields |= DM_ORIENTATION;
+                }
+                Orientation::Landscape => {
+                    dm.Anonymous1.Anonymous1.dmOrientation = DMORIENT_LANDSCAPE as i16;
+                    fields |= DM_ORIENTATION;
+                }
+            }
+
+            // Asking for two-sided on a driver without it would fail the job
+            // instead of printing single-sided, so leave its own value alone.
+            if settings.duplex || options.duplex == Duplex::Simplex {
+                dm.dmDuplex = match options.duplex {
+                    Duplex::Simplex => DMDUP_SIMPLEX,
+                    Duplex::LongEdge => DMDUP_VERTICAL,
+                    Duplex::ShortEdge => DMDUP_HORIZONTAL,
+                };
+                fields |= DM_DUPLEX;
+            }
+
+            dm.Anonymous1.Anonymous1.dmCopies = options.copies.clamp(1, 999) as i16;
+            dm.dmFields = fields | DM_COPIES;
+        }
+
+        let name = wide(settings.printer.as_ref());
+        let dc = unsafe {
+            CreateDCW(
+                PCWSTR::null(),
+                PCWSTR(name.as_ptr()),
+                PCWSTR::null(),
+                Some(devmode_ref(&buffer)),
+            )
+        };
+        if dc.is_invalid() {
+            return Err(
+                crate::i18n::pick("无法打开打印机。", "Could not open the printer.").into(),
+            );
+        }
+
+        Ok(Target {
+            dc: dc.0 as isize,
+            selection: options.selection,
+            output: None,
+            _devmode: Some(buffer),
+        })
     }
 
     impl Target {
@@ -250,7 +576,23 @@ mod platform {
                 dc: dc.0 as isize,
                 selection,
                 output,
+                _devmode: None,
             })
+        }
+
+        /// The values the job asked the driver for, read back from the
+        /// DEVMODE the context was created with.
+        #[cfg(test)]
+        pub fn requested(&self) -> (i16, i16, i16) {
+            let buffer = self._devmode.as_ref().expect("devmode");
+            let dm = devmode_ref(buffer);
+            unsafe {
+                (
+                    dm.Anonymous1.Anonymous1.dmOrientation,
+                    dm.dmDuplex.0,
+                    dm.Anonymous1.Anonymous1.dmCopies,
+                )
+            }
         }
     }
 
@@ -831,6 +1173,31 @@ mod platform {
 mod tests {
     use super::*;
     use crate::engine::PageSize;
+
+    /// The dialog's choices must land in the DEVMODE the context is created
+    /// with; a driver ignores dmOrientation/dmDuplex/dmCopies otherwise.
+    #[test]
+    fn target_writes_orientation_duplex_and_copies_into_the_devmode() {
+        use windows::Win32::Graphics::Gdi::{DMDUP_SIMPLEX, DMORIENT_LANDSCAPE};
+
+        let _engine = crate::engine::tests::open_fixture();
+        let settings = device_settings("Microsoft Print to PDF").expect("read settings");
+        let target = target(
+            &settings,
+            TargetOptions {
+                selection: Selection::Pages(vec![0]),
+                orientation: Orientation::Landscape,
+                duplex: Duplex::Simplex,
+                copies: 3,
+            },
+        )
+        .expect("open printer");
+
+        assert_eq!(
+            target.requested(),
+            (DMORIENT_LANDSCAPE as i16, DMDUP_SIMPLEX.0, 3)
+        );
+    }
 
     /// Prints the fixture through the driver every Windows install ships,
     /// which writes a PDF, and checks that pages came out the other end.

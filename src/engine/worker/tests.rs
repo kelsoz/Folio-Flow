@@ -262,6 +262,7 @@ fn recycling_an_edited_document_keeps_its_content_and_returns_to_idle() {
         .unwrap();
     let info = Arc::new(describe(&document, 1, &path));
     let shared = Shared {
+        document_loads: Default::default(),
         queue: Mutex::new(super::super::Queue::default()),
         wake: std::sync::Condvar::new(),
         lcd_text: std::sync::atomic::AtomicBool::new(false),

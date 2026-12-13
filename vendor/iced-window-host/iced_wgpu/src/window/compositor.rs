@@ -96,6 +96,23 @@ impl Compositor {
             )?;
         folio_startup_mark("wgpu adapter ready");
 
+        #[cfg(windows)]
+        if let Some(path) = std::env::var_os("FOLIO_TRACE")
+            && std::env::var_os("FOLIO_SUPPORT").is_some()
+            && let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(path)
+        {
+            use std::io::Write;
+            let info = adapter.get_info();
+            let _ = writeln!(
+                file,
+                "{:9.1} gpu backend={:?} type={:?} vendor={:04x} device={:04x}",
+                ms_since_process_creation(),
+                info.backend,
+                info.device_type,
+                info.vendor,
+                info.device,
+            );
+        }
         log::info!("Selected: {:#?}", adapter.get_info());
 
         let (format, alpha_mode) = compatible_surface
@@ -243,6 +260,11 @@ pub fn present(
             // Present the frame
             on_pre_present();
             frame.present();
+            #[cfg(windows)]
+            {
+                static FIRST: std::sync::Once = std::sync::Once::new();
+                FIRST.call_once(|| folio_startup_mark("first present submitted"));
+            }
 
             Ok(())
         }

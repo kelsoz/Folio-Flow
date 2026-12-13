@@ -1029,15 +1029,33 @@ impl App {
             sidebar_pages.sort_unstable();
             sidebar_pages.dedup();
         }
+        let thumbnail_pages = sidebar_pages.as_slice();
+        #[cfg(windows)]
+        let print_pages = self
+            .dialog
+            .as_ref()
+            .and_then(|dialog| dialog.print.as_ref())
+            .filter(|state| {
+                self.dialog_motion.to > 0.0
+                    && self.document().is_some_and(|doc| doc.id == state.doc)
+            })
+            .map(|state| {
+                let mut pages: Vec<_> = state.preview_pages().collect();
+                pages.extend_from_slice(&sidebar_pages);
+                pages
+            });
+        #[cfg(windows)]
+        let thumbnail_pages = print_pages.as_deref().unwrap_or(thumbnail_pages);
+
         let wanted = match self.tab.view_mode {
-            ViewMode::Reader => reader_wanted(&mut self.tab.viewer, &sidebar_pages),
+            ViewMode::Reader => reader_wanted(&mut self.tab.viewer, thumbnail_pages),
             ViewMode::Organizer => {
                 let mut pages = self.tab.organizer.wanted_pages(
                     self.tab.viewer.page_count(),
                     &self.tab.order,
                     &self.tab.viewer_order,
                 );
-                pages.extend(sidebar_pages.iter().copied());
+                pages.extend_from_slice(thumbnail_pages);
                 pages.sort_unstable();
                 pages.dedup();
                 self.tab.viewer.wanted_thumbnails(&pages)

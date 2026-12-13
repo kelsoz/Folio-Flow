@@ -26,6 +26,8 @@ pub enum Message {
         path: Option<std::path::PathBuf>,
     },
     Leave(crate::app::LeaveChoice),
+    #[cfg(windows)]
+    Print(print::Message),
 }
 
 use crate::app::{App, Message as AppMessage};
@@ -37,6 +39,8 @@ pub enum Kind {
     Export,
     Compress,
     Leave,
+    #[cfg(windows)]
+    Print,
     Settings,
     About,
     HiddenOptions,
@@ -77,6 +81,9 @@ pub struct State {
     pub estimate: Option<Result<u64, String>>,
     pub choosing: bool,
     pub original_bytes: Option<u64>,
+    /// Present only for [`Kind::Print`].
+    #[cfg(windows)]
+    pub print: Option<print::State>,
 }
 
 impl State {
@@ -93,6 +100,8 @@ impl State {
             estimate: None,
             choosing: false,
             original_bytes: None,
+            #[cfg(windows)]
+            print: None,
         }
     }
     pub fn export_pages(&self) -> Option<Vec<u32>> {
@@ -102,6 +111,8 @@ impl State {
     pub fn operation(&self) -> Operation {
         match self.kind {
             Kind::Leave | Kind::Settings | Kind::About | Kind::HiddenOptions => Operation::Compact,
+            #[cfg(windows)]
+            Kind::Print => Operation::Compact,
             Kind::Compress if !self.image_pdf => Operation::Compact,
             Kind::Compress => Operation::Raster(Settings {
                 format: Format::Pdf,
@@ -292,6 +303,8 @@ fn dialog_title(kind: Kind, lang: Language) -> &'static str {
         Kind::Export => lang.pick("导出", "Export"),
         Kind::Compress => lang.pick("压缩 PDF", "Compress PDF"),
         Kind::Leave => lang.pick("保存更改？", "Save changes?"),
+        #[cfg(windows)]
+        Kind::Print => print::title(lang),
         Kind::Settings => lang.pick("设置", "Settings"),
         Kind::About => lang.pick("关于", "About"),
         Kind::HiddenOptions => lang.pick("隐藏选项", "Hidden Options"),
@@ -299,6 +312,8 @@ fn dialog_title(kind: Kind, lang: Language) -> &'static str {
 }
 
 mod export;
+#[cfg(windows)]
+pub mod print;
 mod settings;
 
 pub fn view(app: &App, size: iced::Size) -> Element<'_, AppMessage> {
@@ -313,14 +328,21 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, AppMessage> {
     let content = column![title(header, app.palette)]
         .spacing(if compact { 16 } else { 20 })
         .width(Fill);
+    let panel_width = match state.kind {
+        #[cfg(windows)]
+        Kind::Print => print::dialog_width(size.width),
+        _ => 480.0,
+    };
     let content = match state.kind {
         Kind::Settings => settings::view_settings(app, content),
         Kind::About => settings::view_about(app, content),
         Kind::HiddenOptions => settings::view_hidden_options(app, content),
         Kind::Leave => export::view_leave(app, content),
+        #[cfg(windows)]
+        Kind::Print => print::view_print(app, content, panel_width, size.height),
         Kind::Export | Kind::Compress => export::view_export_or_compress(app, state, content),
     };
-    shell(app, size, content.into(), compact)
+    shell(app, size, content.into(), compact, panel_width)
 }
 
 const DIALOG_PADDING: f32 = 26.0;
@@ -481,6 +503,7 @@ fn shell<'a>(
     size: iced::Size,
     content: Element<'a, AppMessage>,
     compact: bool,
+    panel_width: f32,
 ) -> Element<'a, AppMessage> {
     let palette = app.palette;
     let progress = app.dialog_motion.value.clamp(0.0, 1.0);
@@ -504,7 +527,7 @@ fn shell<'a>(
         bottom: if compact { 21.0 } else { DIALOG_PADDING },
         ..Padding::ZERO
     })
-    .width(480)
+    .width(panel_width)
     .max_height((size.height - 64.0).max(1.0))
     .style(move |_| theme::dialog(palette, progress));
     let backdrop = mouse_area(container(space()).width(Fill).height(Fill).style(move |_| {

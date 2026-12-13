@@ -41,16 +41,46 @@ pub(super) struct Notice {
     pub error: Option<String>,
 }
 
-static CLIP: Mutex<Option<Clip>> = Mutex::new(None);
-static FLIGHTS: Mutex<Vec<Flight>> = Mutex::new(Vec::new());
-static NOTICE: Mutex<Option<Notice>> = Mutex::new(None);
-static PENDING_DROPS: Mutex<Vec<PendingDrop>> = Mutex::new(Vec::new());
-static READY_DROPS: Mutex<Vec<ReadyDrop>> = Mutex::new(Vec::new());
+#[derive(Default)]
+struct Clipboard {
+    clip: Mutex<Option<Clip>>,
+    flights: Mutex<Vec<Flight>>,
+    notice: Mutex<Option<Notice>>,
+    pending_drops: Mutex<Vec<PendingDrop>>,
+    ready_drops: Mutex<Vec<ReadyDrop>>,
+}
+
+#[cfg(not(test))]
+fn clipboard() -> &'static Clipboard {
+    static CLIPBOARD: std::sync::LazyLock<Clipboard> = std::sync::LazyLock::new(Clipboard::default);
+    &CLIPBOARD
+}
+
+// A test owns its clipboard, shared by its windows and the workers publishing to them.
+#[cfg(test)]
+thread_local! {
+    static TEST_CLIPBOARD: std::cell::OnceCell<std::sync::Arc<Clipboard>> = const {std::cell::OnceCell::new()};
+}
+
+#[cfg(test)]
+fn clipboard() -> std::sync::Arc<Clipboard> {
+    TEST_CLIPBOARD.with(|cell| cell.get_or_init(Default::default).clone())
+}
+
+#[cfg(test)]
+pub(super) fn bind_worker() -> impl Fn() {
+    let owner = clipboard();
+    move || {
+        TEST_CLIPBOARD.with(|cell| {
+            cell.get_or_init(|| owner.clone());
+        })
+    }
+}
 
 const FLIGHT_TTL: Duration = Duration::from_secs(10);
 
 pub(super) fn begin(request: u64) {
-    if let Ok(mut flights) = FLIGHTS.lock() {
+    if let Ok(mut flights) = clipboard().flights.lock() {
         prune(&mut flights);
         flights.push(Flight {
             request,
@@ -60,7 +90,7 @@ pub(super) fn begin(request: u64) {
 }
 
 pub(super) fn begin_drop(request: u64, target: window::Id, point: Option<Point>) {
-    if let Ok(mut drops) = PENDING_DROPS.lock() {
+    if let Ok(mut drops) = clipboard().pending_drops.lock() {
         let now = Instant::now();
         drops.retain(|drop| now.saturating_duration_since(drop.started) < FLIGHT_TTL);
         drops.push(PendingDrop {
@@ -73,14 +103,16 @@ pub(super) fn begin_drop(request: u64, target: window::Id, point: Option<Point>)
 }
 
 pub(super) fn take_ready_drops() -> Vec<ReadyDrop> {
-    READY_DROPS
+    clipboard()
+        .ready_drops
         .lock()
         .map(|mut drops| std::mem::take(&mut *drops))
         .unwrap_or_default()
 }
 
 pub(super) fn copying() -> bool {
-    FLIGHTS
+    clipboard()
+        .flights
         .lock()
         .map(|mut flights| {
             prune(&mut flights);
@@ -92,7 +124,7 @@ pub(super) fn copying() -> bool {
 /// Stores a finished copy and leaves a notice for whichever tab is on screen.
 pub(super) fn publish(request: u64, pages: u32, pdf: &Result<Vec<u8>, String>) {
     if let Some(pending) = take_pending_drop(request) {
-        if let Ok(mut ready) = READY_DROPS.lock() {
+        if let Ok(mut ready) = clipboard().ready_drops.lock() {
             ready.push(ReadyDrop {
                 target: pending.target,
                 point: pending.point,
@@ -109,52 +141,59 @@ pub(super) fn publish(request: u64, pages: u32, pdf: &Result<Vec<u8>, String>) {
         Err(error) => Some(error.clone()),
     };
     take_flight(request);
-    if let Ok(mut notice) = NOTICE.lock() {
+    if let Ok(mut notice) = clipboard().notice.lock() {
         *notice = Some(Notice { pages, error });
     }
 }
 
 pub(super) fn notice_pending() -> bool {
-    NOTICE
+    clipboard()
+        .notice
         .lock()
         .map(|notice| notice.is_some())
         .unwrap_or(false)
 }
 
 pub(super) fn take_notice() -> Option<Notice> {
-    NOTICE.lock().ok().and_then(|mut notice| notice.take())
+    clipboard()
+        .notice
+        .lock()
+        .ok()
+        .and_then(|mut notice| notice.take())
 }
 
 pub(super) fn store(bytes: Vec<u8>, pages: u32) {
     if bytes.is_empty() || pages == 0 {
         return;
     }
-    if let Ok(mut clip) = CLIP.lock() {
+    if let Ok(mut clip) = clipboard().clip.lock() {
         *clip = Some(Clip { bytes, pages });
     }
 }
 
 pub(super) fn load() -> Option<(Vec<u8>, u32)> {
-    CLIP.lock()
+    clipboard()
+        .clip
+        .lock()
         .ok()
         .and_then(|clip| clip.as_ref().map(|clip| (clip.bytes.clone(), clip.pages)))
 }
 
 #[cfg(test)]
 pub(super) fn clear() {
-    if let Ok(mut clip) = CLIP.lock() {
+    if let Ok(mut clip) = clipboard().clip.lock() {
         *clip = None;
     }
-    if let Ok(mut flights) = FLIGHTS.lock() {
+    if let Ok(mut flights) = clipboard().flights.lock() {
         flights.clear();
     }
-    if let Ok(mut notice) = NOTICE.lock() {
+    if let Ok(mut notice) = clipboard().notice.lock() {
         *notice = None;
     }
-    if let Ok(mut drops) = PENDING_DROPS.lock() {
+    if let Ok(mut drops) = clipboard().pending_drops.lock() {
         drops.clear();
     }
-    if let Ok(mut ready) = READY_DROPS.lock() {
+    if let Ok(mut ready) = clipboard().ready_drops.lock() {
         ready.clear();
     }
 }
@@ -172,7 +211,8 @@ pub(super) fn publish_event(event: &Event) {
 }
 
 fn take_pending_drop(request: u64) -> Option<PendingDrop> {
-    let Ok(mut drops) = PENDING_DROPS.lock() else {
+    let state = clipboard();
+    let Ok(mut drops) = state.pending_drops.lock() else {
         return None;
     };
     let now = Instant::now();
@@ -182,7 +222,8 @@ fn take_pending_drop(request: u64) -> Option<PendingDrop> {
 }
 
 fn take_flight(request: u64) {
-    let Ok(mut flights) = FLIGHTS.lock() else {
+    let state = clipboard();
+    let Ok(mut flights) = state.flights.lock() else {
         return;
     };
     prune(&mut flights);

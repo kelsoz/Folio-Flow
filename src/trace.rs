@@ -12,6 +12,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+// Support reports share the fixed startup timeline, never free-form developer logs.
+static SUPPORT: AtomicBool = AtomicBool::new(false);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
@@ -22,6 +24,109 @@ struct State {
     /// spent loading the executable and its libraries.
     before_main: f64,
     seen: HashSet<&'static str>,
+}
+
+#[cfg(windows)]
+pub fn start_report() -> std::io::Result<std::path::PathBuf> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let path = std::env::temp_dir().join(format!(
+        "Folio-Flow-startup-{stamp}-{}.txt",
+        std::process::id()
+    ));
+    File::create_new(&path)?;
+    // SAFETY: before any threads start. The vendored renderer reads the same path.
+    unsafe {
+        std::env::set_var("FOLIO_TRACE", &path);
+        std::env::set_var("FOLIO_SUPPORT", "1");
+    }
+    Ok(path)
+}
+
+#[cfg(windows)]
+pub fn finish_report(path: &std::path::Path, ok: bool, interactive: bool) {
+    detail("reader returned", || format!("ok={ok}"));
+    if interactive {
+        use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+        let mut buf = [0u16; 512];
+        // SAFETY: the API receives the full writable slice.
+        let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+        if len > 0 && len < buf.len() {
+            let editor =
+                std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len])).join("notepad.exe");
+            let _ = std::process::Command::new(editor)
+                .arg(path)
+                .env_remove("FOLIO_TRACE")
+                .env_remove("FOLIO_SUPPORT")
+                .spawn();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn system_info() {
+    use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::w;
+    let version = |key: &str, name: &str| {
+        crate::web::read_registry_string(HKEY_LOCAL_MACHINE, key, name)
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+    };
+    detail("Windows build", || {
+        let build = version(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            "CurrentBuildNumber",
+        )
+        .unwrap_or_else(|| "unknown".into());
+        let mut revision = 0u32;
+        let mut len = size_of::<u32>() as u32;
+        // SAFETY: UBR is a DWORD and the length matches the buffer.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
+                w!("UBR"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&raw mut revision).cast()),
+                Some(&mut len),
+            )
+        };
+        if status.is_ok() {
+            format!("{build}.{revision}")
+        } else {
+            build
+        }
+    });
+    detail("display drivers", || {
+        let mut drivers = std::collections::BTreeSet::new();
+        for index in 0.. {
+            let mut device = DISPLAY_DEVICEW {
+                cb: size_of::<DISPLAY_DEVICEW>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: null device name enumerates adapters, cb matches the output struct.
+            if !unsafe { EnumDisplayDevicesW(None, index, &mut device, 0) }.as_bool() {
+                break;
+            }
+            let key = String::from_utf16_lossy(&device.DeviceKey);
+            if let Some(key) = key
+                .trim_end_matches('\0')
+                .to_ascii_lowercase()
+                .strip_prefix(r"\registry\machine\")
+                && let Some(driver) = version(key, "DriverVersion")
+            {
+                drivers.insert(driver);
+            }
+        }
+        if drivers.is_empty() {
+            "unknown".into()
+        } else {
+            drivers.into_iter().collect::<Vec<_>>().join(", ")
+        }
+    });
 }
 
 /// Call first thing in `main`.
@@ -44,7 +149,23 @@ pub fn init() {
         ENABLED.store(true, Ordering::Relaxed);
     }
 
+    let support = std::env::var_os("FOLIO_SUPPORT").is_some();
+    SUPPORT.store(support, Ordering::Relaxed);
     mark("main");
+    if support {
+        #[cfg(windows)]
+        detail("Folio Flow", || {
+            format!(
+                "{} build={}.{} elapsed_ms",
+                env!("CARGO_PKG_VERSION"),
+                option_env!("GITHUB_RUN_NUMBER").unwrap_or("local"),
+                option_env!("GITHUB_RUN_ATTEMPT").unwrap_or("0")
+            )
+        });
+        #[cfg(windows)]
+        system_info();
+        return;
+    }
 
     // What the windowing and graphics libraries say they are doing. Asked
     // for separately, because the renderer does extra work when it has a
@@ -102,8 +223,29 @@ pub fn mark(label: &'static str) {
     });
 }
 
+/// Only use fixed labels and non-identifying system data. Sample each stage once.
+/// Run Win32 queries outside the lock as window messages can re-enter tracing.
+#[cfg(windows)]
+pub fn detail(label: &'static str, value: impl FnOnce() -> String) {
+    if !SUPPORT.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut first = false;
+    with(|state| first = state.seen.insert(label));
+    if first {
+        let value = value();
+        with(|state| {
+            let at = state.before_main + state.start.elapsed().as_secs_f64() * 1000.0;
+            let _ = writeln!(state.file, "{at:9.1} {label} {value}");
+        });
+    }
+}
+
 /// Records a free-form line.
 pub fn note(line: impl FnOnce() -> String) {
+    if SUPPORT.load(Ordering::Relaxed) {
+        return;
+    }
     with(|state| {
         let at = state.before_main + state.start.elapsed().as_secs_f64() * 1000.0;
         let _ = writeln!(state.file, "{at:9.1} {}", line());
@@ -112,6 +254,9 @@ pub fn note(line: impl FnOnce() -> String) {
 
 /// Records the memory the process is using.
 pub fn memory(label: &str) {
+    if SUPPORT.load(Ordering::Relaxed) {
+        return;
+    }
     with(|state| {
         let _ = writeln!(state.file, "          {}", usage_line(label));
     });

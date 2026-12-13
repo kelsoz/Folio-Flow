@@ -19,6 +19,27 @@ impl App {
         })
     }
 
+    #[cfg(windows)]
+    pub(super) fn print_prefs(&mut self) -> &mut crate::preferences::PrintPreferences {
+        self.print_prefs.get_or_insert_with(|| {
+            if cfg!(test) {
+                crate::preferences::PrintPreferences::default()
+            } else {
+                crate::preferences::load_print_preferences()
+            }
+        })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn save_print_prefs(&mut self, prefs: crate::preferences::PrintPreferences) {
+        if !cfg!(test)
+            && let Err(error) = crate::preferences::save_print_preferences(prefs.clone())
+        {
+            log::warn!("could not save print preferences: {error}");
+        }
+        self.print_prefs = Some(prefs);
+    }
+
     pub(super) fn show_dialog(&mut self, kind: dialog::Kind) {
         if !matches!(
             kind,

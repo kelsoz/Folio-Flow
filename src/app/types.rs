@@ -12,7 +12,8 @@ use iced::window;
 use iced::{Point, Rectangle, Size, Vector};
 
 use crate::annotation::AnnotationMessage;
-use crate::engine::{JobKind, print};
+use crate::engine::JobKind;
+use crate::engine::print;
 use crate::i18n::Language;
 use crate::motion::Tween;
 use crate::preferences::{AccentStyle, FontRendering, LeftButtonHabit, ThemeMode, WheelBehavior};

@@ -104,7 +104,8 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
                 open_docx(pdfium, &path)
             } else {
                 {
-                    super::note_document_load();
+                    #[cfg(test)]
+                    shared.document_loads.fetch_add(1, Ordering::Relaxed);
                     pdfium.load_pdf_from_file(&path, None)
                 }
                 .map(|doc| (doc, None))

@@ -739,6 +739,21 @@ impl App {
         }
     }
 
+    /// Runs printer work off the UI thread; most printer calls block until a
+    /// driver or the spooler answers.
+    fn printer_task<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+        cancelled: T,
+        finish: impl FnOnce(T) -> Message + Send + 'static,
+    ) -> Task<Message> {
+        let (sender, receiver) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(work());
+        });
+        Task::perform(receiver, move |value| finish(value.unwrap_or(cancelled)))
+    }
+
+    #[cfg(not(windows))]
     pub(super) fn handle_print_owner(
         &mut self,
         owner: isize,
@@ -750,6 +765,10 @@ impl App {
         {
             return Task::none();
         }
+        self.prompt_system_print(owner, doc, serial)
+    }
+
+    fn prompt_system_print(&self, owner: isize, doc: u64, serial: u64) -> Task<Message> {
         let pages = self.tab.viewer.page_count();
         let current = self.current_page();
 
@@ -780,32 +799,7 @@ impl App {
                 if self.document().is_some_and(|current| current.id == doc)
                     && self.jobs.dialog_serial == serial =>
             {
-                if self.jobs.pending_print.is_some() {
-                    return;
-                }
-                let cancel = Arc::new(AtomicBool::new(false));
-                let tx = self.print_events_tx.clone();
-                let pending = self.print_pending.clone();
-                let waker = self.waker.clone();
-                let annotations = self.annotation_export_snapshot();
-                let request = self.tab.engine.print_with_annotations(
-                    target,
-                    Some(annotations),
-                    cancel.clone(),
-                    move |event| {
-                        let _ = tx.send(event);
-                        if !pending.swap(true, Ordering::SeqCst) {
-                            let _ = waker.unbounded_send(());
-                        }
-                    },
-                );
-                self.jobs.pending_print = Some(PendingPrint {
-                    request,
-                    cancel,
-                    last_progress_at: Instant::now(),
-                    slow_warned: false,
-                });
-                self.set_print_toast(self.language.pick("正在打印…", "Printing…"), 0.0);
+                self.start_print(target);
             }
             Some(Err(error))
                 if self.document().is_some_and(|current| current.id == doc)
@@ -815,6 +809,399 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn start_print(&mut self, target: print::Target) {
+        if self.jobs.pending_print.is_some() {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let tx = self.print_events_tx.clone();
+        let pending = self.print_pending.clone();
+        let waker = self.waker.clone();
+        let annotations = self.annotation_export_snapshot();
+        let request = self.tab.engine.print_with_annotations(
+            target,
+            Some(annotations),
+            cancel.clone(),
+            move |event| {
+                let _ = tx.send(event);
+                if !pending.swap(true, Ordering::SeqCst) {
+                    let _ = waker.unbounded_send(());
+                }
+            },
+        );
+        self.jobs.pending_print = Some(PendingPrint {
+            request,
+            cancel,
+            last_progress_at: Instant::now(),
+            slow_warned: false,
+        });
+        self.set_print_toast(self.language.pick("正在打印…", "Printing…"), 0.0);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn handle_print_owner(
+        &mut self,
+        owner: isize,
+        doc: u64,
+        serial: u64,
+    ) -> Task<Message> {
+        if self.document().is_none_or(|current| current.id != doc)
+            || self.jobs.dialog_serial != serial
+        {
+            return Task::none();
+        }
+        let page_count = self.tab.viewer.page_count();
+        let current = self.current_page();
+        let prefs = self.print_prefs().clone();
+        self.show_dialog(dialog::Kind::Print);
+        if let Some(dialog) = &mut self.dialog {
+            dialog.print = Some(dialog::print::State::new(
+                doc, owner, page_count, current, prefs,
+            ));
+        }
+        Self::printer_task(
+            print::printers,
+            Err(
+                crate::i18n::pick("打印机列表读取失败。", "Could not read the printer list.")
+                    .into(),
+            ),
+            |printers| {
+                Message::Dialog(dialog::Message::Print(dialog::print::Message::Devices(
+                    Once::new(printers),
+                )))
+            },
+        )
+    }
+
+    #[cfg(windows)]
+    pub(super) fn handle_print_dialog(&mut self, message: dialog::print::Message) -> Task<Message> {
+        use dialog::print::Message as Print;
+
+        match message {
+            Print::Devices(printers) => self.print_devices(printers),
+            Print::SelectPrinter(printer) => self.print_load(printer),
+            Print::Device { printer, settings } => {
+                self.print_device(printer, settings);
+                Task::none()
+            }
+            Print::Properties => self.print_properties(),
+            Print::PropertiesDone { printer, settings } => {
+                self.print_properties_done(printer, settings);
+                Task::none()
+            }
+            Print::PreviewStart(start) => {
+                if let Some(state) = self
+                    .dialog
+                    .as_mut()
+                    .and_then(|d| d.print.as_mut())
+                    .filter(|s| !s.properties_open)
+                {
+                    state.show_preview_group(start);
+                    iced::widget::operation::snap_to(
+                        iced::widget::Id::new(dialog::print::PREVIEW_SCROLL),
+                        iced::widget::scrollable::RelativeOffset::START,
+                    )
+                } else {
+                    Task::none()
+                }
+            }
+            Print::Confirm => self.print_confirm(),
+            Print::SystemDialog => self.print_system_dialog(),
+            Print::Started { doc, target } => {
+                if self.document().is_some_and(|current| current.id == doc) {
+                    match target.take() {
+                        Some(Ok(target)) => self.start_print(target),
+                        Some(Err(error)) => self.notify(error, Tone::Error),
+                        None => {}
+                    }
+                }
+                Task::none()
+            }
+            option => {
+                self.print_option(option);
+                Task::none()
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn print_system_dialog(&mut self) -> Task<Message> {
+        let Some(state) = self
+            .dialog
+            .as_ref()
+            .and_then(|dialog| dialog.print.as_ref())
+        else {
+            return Task::none();
+        };
+        let (owner, doc) = (state.owner, state.doc);
+        if state.properties_open
+            || self.dialog_motion.to == 0.0
+            || self.document().is_none_or(|current| current.id != doc)
+        {
+            return Task::none();
+        }
+        self.dialog_close();
+        self.prompt_system_print(owner, doc, self.jobs.dialog_serial)
+    }
+
+    #[cfg(windows)]
+    fn print_option(&mut self, message: dialog::print::Message) {
+        use dialog::print::Message as Print;
+
+        let Some(state) = self
+            .dialog
+            .as_mut()
+            .and_then(|dialog| dialog.print.as_mut())
+        else {
+            return;
+        };
+        match message {
+            Print::Scope(scope) => state.scope = scope,
+            Print::TogglePage(page) => state.toggle_page(page),
+            Print::Range(value) => {
+                state.range = value;
+                state.scope = dialog::print::Scope::Range;
+            }
+            Print::Orientation(orientation) => state.orientation = orientation,
+            Print::Duplex(duplex) => state.duplex = duplex,
+            Print::Copies(copies) => state.copies = copies.clamp(1, 999),
+            _ => return,
+        }
+        state.error = None;
+    }
+
+    #[cfg(windows)]
+    fn print_devices(
+        &mut self,
+        printers: Once<Result<Vec<print::PrinterInfo>, String>>,
+    ) -> Task<Message> {
+        let Some(printers) = printers.take() else {
+            return Task::none();
+        };
+        let Some(state) = self
+            .dialog
+            .as_mut()
+            .and_then(|dialog| dialog.print.as_mut())
+        else {
+            return Task::none();
+        };
+        state.printers = Some(printers);
+        let Ok(printers) = state.printers.as_ref().expect("just set") else {
+            return Task::none();
+        };
+        let remembered = !state.selected.is_empty()
+            && printers
+                .iter()
+                .any(|printer| printer.name == state.selected);
+        let name = if remembered {
+            state.selected.clone()
+        } else {
+            printers
+                .iter()
+                .find(|printer| printer.is_default)
+                .or_else(|| printers.first())
+                .map(|printer| printer.name.clone())
+                .unwrap_or_default()
+        };
+        if name.is_empty() {
+            state.selected.clear();
+            state.device = None;
+            return Task::none();
+        }
+        self.print_load(name)
+    }
+
+    #[cfg(windows)]
+    fn print_load(&mut self, printer: String) -> Task<Message> {
+        {
+            let Some(state) = self
+                .dialog
+                .as_mut()
+                .and_then(|dialog| dialog.print.as_mut())
+            else {
+                return Task::none();
+            };
+            state.selected = printer.clone();
+            state.device = None;
+            state.error = None;
+        }
+
+        let work = printer.clone();
+        let finish = printer;
+        Self::printer_task(
+            move || print::device_settings(&work),
+            Err(crate::i18n::pick(
+                "打印机设置读取失败。",
+                "Could not read the printer settings.",
+            )
+            .into()),
+            move |settings| {
+                Message::Dialog(dialog::Message::Print(dialog::print::Message::Device {
+                    printer: finish,
+                    settings: Once::new(settings),
+                }))
+            },
+        )
+    }
+
+    #[cfg(windows)]
+    fn print_device(
+        &mut self,
+        printer: String,
+        settings: Once<Result<print::DeviceSettings, String>>,
+    ) {
+        let Some(settings) = settings.take() else {
+            return;
+        };
+        let Some(state) = self
+            .dialog
+            .as_mut()
+            .and_then(|dialog| dialog.print.as_mut())
+        else {
+            return;
+        };
+        if state.selected != printer {
+            return;
+        }
+        if settings.as_ref().is_ok_and(|device| !device.can_duplex()) {
+            state.duplex = print::Duplex::Simplex;
+        }
+        state.device = Some(settings);
+    }
+
+    #[cfg(windows)]
+    fn print_properties(&mut self) -> Task<Message> {
+        let Some(state) = self
+            .dialog
+            .as_mut()
+            .and_then(|dialog| dialog.print.as_mut())
+        else {
+            return Task::none();
+        };
+        let Some(Ok(device)) = state.device.as_ref() else {
+            return Task::none();
+        };
+        if state.properties_open {
+            return Task::none();
+        }
+        let printer = state.selected.clone();
+        let owner = state.owner;
+        let mut settings = device.clone();
+        state.properties_open = true;
+
+        let finish = printer;
+        Self::printer_task(
+            move || {
+                print::show_properties(owner, &mut settings).map(|kept| kept.then_some(settings))
+            },
+            Err(crate::i18n::pick(
+                "打印机属性无法打开。",
+                "The printer properties could not be opened.",
+            )
+            .into()),
+            move |settings| {
+                Message::Dialog(dialog::Message::Print(
+                    dialog::print::Message::PropertiesDone {
+                        printer: finish,
+                        settings: Once::new(settings),
+                    },
+                ))
+            },
+        )
+    }
+
+    #[cfg(windows)]
+    fn print_properties_done(
+        &mut self,
+        printer: String,
+        settings: Once<Result<Option<print::DeviceSettings>, String>>,
+    ) {
+        let Some(settings) = settings.take() else {
+            return;
+        };
+        let Some(state) = self
+            .dialog
+            .as_mut()
+            .and_then(|dialog| dialog.print.as_mut())
+        else {
+            return;
+        };
+        if state.selected != printer {
+            return;
+        }
+        state.properties_open = false;
+        match settings {
+            Ok(Some(device)) => {
+                if !device.can_duplex() {
+                    state.duplex = print::Duplex::Simplex;
+                }
+                state.device = Some(Ok(device));
+            }
+            Ok(None) => {}
+            Err(error) => state.error = Some(error),
+        }
+    }
+
+    #[cfg(windows)]
+    fn print_confirm(&mut self) -> Task<Message> {
+        let prepared = {
+            let Some(state) = self
+                .dialog
+                .as_mut()
+                .and_then(|dialog| dialog.print.as_mut())
+            else {
+                return Task::none();
+            };
+            if state.properties_open {
+                return Task::none();
+            }
+            let Some(Ok(device)) = state.device.as_ref() else {
+                return Task::none();
+            };
+            let pages = state.pages();
+            if pages.is_empty() {
+                return Task::none();
+            }
+            let duplex = if state.can_duplex() {
+                state.duplex
+            } else {
+                print::Duplex::Simplex
+            };
+            Some((
+                device.clone(),
+                state.doc,
+                print::TargetOptions {
+                    selection: print::Selection::Pages(pages),
+                    orientation: state.orientation,
+                    duplex,
+                    copies: state.copies,
+                },
+                crate::preferences::PrintPreferences {
+                    printer: Some(state.selected.clone()),
+                    orientation: state.orientation,
+                    duplex,
+                    copies: state.copies,
+                },
+            ))
+        };
+        let Some((settings, doc, options, prefs)) = prepared else {
+            return Task::none();
+        };
+
+        self.dialog_close();
+        self.save_print_prefs(prefs);
+        Self::printer_task(
+            move || print::target(&settings, options),
+            Err(crate::i18n::pick("无法打开打印机。", "Could not open the printer.").into()),
+            move |target| {
+                Message::Dialog(dialog::Message::Print(dialog::print::Message::Started {
+                    doc,
+                    target: Once::new(target),
+                }))
+            },
+        )
     }
 
     pub(super) fn handle_file_hovered(&mut self, path: PathBuf) -> Task<Message> {

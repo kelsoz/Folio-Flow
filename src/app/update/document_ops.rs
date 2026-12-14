@@ -741,6 +741,7 @@ impl App {
 
     /// Runs printer work off the UI thread; most printer calls block until a
     /// driver or the spooler answers.
+    #[cfg(windows)]
     fn printer_task<T: Send + 'static>(
         work: impl FnOnce() -> T + Send + 'static,
         cancelled: T,

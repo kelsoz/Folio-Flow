@@ -17,3 +17,8 @@ desktop.ini
 # Serena LSP cache and local runtime files (keep project.yml)
 /.serena/*
 !/.serena/project.yml
+
+# Local scratch: stray logs, demo recordings, and planning notes
+/1
+/demo/
+/架构重构、代码优化与标注系统扩展准备.md

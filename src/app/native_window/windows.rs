@@ -159,8 +159,16 @@ fn shape_window(
 #[cfg(windows)]
 static STARTUP_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 #[cfg(windows)]
-static ENTRY_ACKNOWLEDGED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static ENTRY_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+#[cfg(windows)]
+const STARTUP_FRAME_FINISHED: isize = -1; // Not a live HWND.
+
+/// Stop drawing startup chrome only once the first real frame was accepted.
+#[cfg(windows)]
+pub(crate) fn finish_startup_frame() {
+    ENTRY_WINDOW.store(STARTUP_FRAME_FINISHED, std::sync::atomic::Ordering::Release);
+    crate::trace::mark("startup mark retired");
+}
 
 /// Remembers the frame colors before the first OS window exists.
 #[cfg(windows)]
@@ -188,7 +196,9 @@ pub(crate) fn acknowledge_native_window(hwnd: isize) {
     if hwnd == 0 {
         return;
     }
-    let entry = !ENTRY_ACKNOWLEDGED.swap(true, Ordering::AcqRel);
+    let entry = ENTRY_WINDOW
+        .compare_exchange(0, hwnd, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok();
     shape_hwnd(
         hwnd,
         APP_BORDER_COLOR.load(Ordering::Acquire),
@@ -200,8 +210,8 @@ pub(crate) fn acknowledge_native_window(hwnd: isize) {
     set_cloaked(hwnd, true);
 }
 
-/// Paints the canvas, then lets DWM show the window. The first visible frame is
-/// the theme color: a newly shown window is otherwise white for one frame.
+/// Paints the canvas before DWM shows the window. On the first window,
+/// the brand mark makes that early frame read as intentional startup UI.
 #[cfg(windows)]
 pub(crate) fn reveal_native_window(hwnd: isize) {
     if hwnd == 0 {
@@ -306,25 +316,101 @@ fn paint_client(hwnd_bits: isize) {
     use std::sync::atomic::Ordering;
 
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Gdi::{FillRect, GetDC, ReleaseDC};
+    use windows::Win32::Graphics::Gdi::{FillRect, GdiFlush, GetDC, ReleaseDC};
     use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
     let hwnd = HWND(hwnd_bits as *mut c_void);
-    let Some(brush) = canvas_brush_for(CANVAS_COLOR.load(Ordering::Acquire)) else {
+    let canvas = CANVAS_COLOR.load(Ordering::Acquire);
+    let Some(brush) = canvas_brush_for(canvas) else {
         return;
     };
     // SAFETY: `hwnd` is the live window. The DC is released before return.
-    // The window is still cloaked, so this color is what DWM shows on uncloak.
+    // The window is still cloaked, so this canvas is what DWM shows on uncloak.
     unsafe {
         let hdc = GetDC(Some(hwnd));
         if !hdc.is_invalid() {
             let mut rect = windows::Win32::Foundation::RECT::default();
             if GetClientRect(hwnd, &mut rect).is_ok() {
                 let painted = FillRect(hdc, &rect, brush) != 0;
+                if painted && ENTRY_WINDOW.load(Ordering::Acquire) == hwnd_bits {
+                    paint_startup_mark(hwnd, hdc, rect, canvas);
+                    let _ = GdiFlush();
+                }
                 crate::trace::detail("paint", || format!("filled={painted}"));
             }
             let _ = ReleaseDC(Some(hwnd), hdc);
         }
+    }
+}
+
+#[cfg(windows)]
+fn paint_startup_mark(
+    hwnd: windows::Win32::Foundation::HWND,
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    rect: windows::Win32::Foundation::RECT,
+    canvas: u32,
+) {
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, SRCCOPY, StretchDIBits,
+    };
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+
+    const EDGE: usize = 64;
+    // Alpha-only raster of assets/icon/folio-mark.svg; no rounded app icon plate.
+    const ALPHA: &[u8; EDGE * EDGE] = include_bytes!("../../../assets/icon/folio-mark-64.a8");
+
+    // SAFETY: the native window is still live on this thread.
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    let size = ((48 * dpi + 48) / 96) as i32;
+    let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+    if size > width || size > height {
+        return;
+    }
+
+    // COLORREF is 0x00BBGGRR; a 32-bit RGB DIB expects 0x00RRGGBB.
+    let channel = |shift| (canvas >> shift) & 255_u32;
+    let ink = if STARTUP_DARK.load(std::sync::atomic::Ordering::Acquire) {
+        208
+    } else {
+        63
+    };
+    let mut pixels = [0_u32; EDGE * EDGE];
+    for (pixel, &coverage) in pixels.iter_mut().zip(ALPHA) {
+        let alpha = u32::from(coverage);
+        let blend = |bg: u32| (ink * alpha + bg * (255 - alpha) + 127) / 255;
+        *pixel = (blend(channel(0)) << 16) | (blend(channel(8)) << 8) | blend(channel(16));
+    }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: EDGE as i32,
+            biHeight: -(EDGE as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: this is the live client DC, and the top-down DIB describes
+    // the in-scope pixel buffer. The call consumes no window resources.
+    unsafe {
+        let lines = StretchDIBits(
+            hdc,
+            rect.left + (width - size) / 2,
+            rect.top + (height - size) / 2,
+            size,
+            size,
+            0,
+            0,
+            EDGE as i32,
+            EDGE as i32,
+            Some(pixels.as_ptr().cast()),
+            &info,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+        crate::trace::detail("startup mark", || format!("scanlines={lines}"));
     }
 }
 
@@ -1313,15 +1399,22 @@ unsafe extern "system" fn frame_subclass(
 
     if message == WM_ERASEBKGND {
         let hdc = HDC(wparam.0 as *mut c_void);
+        let canvas = CANVAS_COLOR.load(Ordering::Acquire);
         if !hdc.0.is_null()
-            && let Some(brush) = canvas_brush_for(CANVAS_COLOR.load(Ordering::Acquire))
+            && let Some(brush) = canvas_brush_for(canvas)
         {
             let mut rect = RECT::default();
             // SAFETY: `hwnd` and `hdc` are valid for the duration of `WM_ERASEBKGND`,
             // and `brush` is a cached process-lifetime solid GDI brush.
             unsafe {
                 if GetClientRect(hwnd, &mut rect).is_ok() {
-                    let _ = FillRect(hdc, &rect, brush);
+                    let painted = FillRect(hdc, &rect, brush) != 0;
+                    if painted && ENTRY_WINDOW.load(Ordering::Acquire) == hwnd.0 as isize {
+                        // Windows can erase again when the GPU surface is being
+                        // attached. Keep both the background and mark until present.
+                        paint_startup_mark(hwnd, hdc, rect, canvas);
+                        crate::trace::mark("startup background repainted");
+                    }
                     return LRESULT(1);
                 }
             }

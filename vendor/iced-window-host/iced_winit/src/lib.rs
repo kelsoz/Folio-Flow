@@ -568,6 +568,11 @@ async fn run_instance<P>(
     let mut ui_caches = FxHashMap::default();
     let mut user_interfaces = ManuallyDrop::new(FxHashMap::default());
     let mut clipboard = Clipboard::unconnected();
+    #[cfg(windows)]
+    let mut first_native_present = NATIVE_WINDOW_CREATED
+        .lock()
+        .ok()
+        .and_then(|hooks| hooks.map(|hooks| hooks.first_present));
 
     #[cfg(all(feature = "linux-theme-detection", target_os = "linux"))]
     let mut system_theme = {
@@ -1063,6 +1068,10 @@ async fn run_instance<P>(
                         ) {
                             Ok(()) => {
                                 present_span.finish();
+                                #[cfg(windows)]
+                                if let Some(finish) = first_native_present.take() {
+                                    finish();
+                                }
                             }
                             Err(error) => match error {
                                 compositor::SurfaceError::OutOfMemory => {
@@ -2004,6 +2013,7 @@ fn system_information(
 struct NativeWindowCreated {
     prepare: fn(isize),
     reveal: fn(isize),
+    first_present: fn(),
 }
 
 #[cfg(windows)]
@@ -2011,11 +2021,20 @@ static NATIVE_WINDOW_CREATED: std::sync::Mutex<Option<NativeWindowCreated>> =
     std::sync::Mutex::new(None);
 
 /// `prepare` runs before the window is shown and `reveal` runs after.
-/// On Windows the argument is an `HWND`.
+/// On Windows the argument is an `HWND`. `first_present` runs once, after
+/// the compositor accepts the first frame.
 #[cfg(windows)]
-pub fn on_native_window_created(prepare: fn(isize), reveal: fn(isize)) {
+pub fn on_native_window_created(
+    prepare: fn(isize),
+    reveal: fn(isize),
+    first_present: fn(),
+) {
     if let Ok(mut slot) = NATIVE_WINDOW_CREATED.lock() {
-        *slot = Some(NativeWindowCreated { prepare, reveal });
+        *slot = Some(NativeWindowCreated {
+            prepare,
+            reveal,
+            first_present,
+        });
     }
 }
 

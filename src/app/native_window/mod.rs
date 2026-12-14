@@ -81,7 +81,9 @@ pub(crate) use windows::{
 };
 
 #[cfg(windows)]
-pub(crate) use windows::{acknowledge_native_window, arm_startup_frame, reveal_native_window};
+pub(crate) use windows::{
+    acknowledge_native_window, arm_startup_frame, finish_startup_frame, reveal_native_window,
+};
 
 #[cfg(target_os = "macos")]
 pub(crate) use windows::{

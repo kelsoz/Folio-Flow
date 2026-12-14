@@ -1208,6 +1208,7 @@ pub(super) fn run(options: Options) -> iced::Result {
         iced_winit::on_native_window_created(
             native_window::acknowledge_native_window,
             native_window::reveal_native_window,
+            native_window::finish_startup_frame,
         );
     }
 

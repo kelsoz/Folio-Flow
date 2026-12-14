@@ -1184,15 +1184,14 @@ fn external_image_drop_previews_then_inserts_and_undoes_as_one_edit() {
     assert_eq!(app.document().unwrap().id, id);
     assert!(!app.tab.edits.can_undo());
     assert_thumbnail_source(&app, 0, 0);
-    let _ = app.update(Message::DropAt {
-        path: image_path.clone(),
-        point: Some(point),
-    });
+    let _ = app.update(Message::FileDropped(image_path.clone()));
+    let _ = app.update(Message::FileDropped(fixture_path()));
+    let _ = app.update(Message::ResolveFileDrop(Some(point)));
     settle(&mut app, |app| !app.document_busy());
-    assert_eq!(app.tab.viewer.page_count(), 4);
-    assert_eq!(app.tab.order.as_sources(), &[3, 0, 1, 2]);
+    assert_eq!(app.tab.viewer.page_count(), 7);
+    assert_eq!(app.tab.order.as_sources(), &[3, 4, 5, 6, 0, 1, 2]);
     assert!(app.tab.edits.dirty());
-    assert_thumbnail_source(&app, 1, 0);
+    assert_thumbnail_source(&app, 4, 0);
     let _ = app.update(Message::Undo);
     settle(&mut app, |app| !app.document_busy());
     assert_eq!(app.tab.order.as_sources(), &[0, 1, 2]);
@@ -1200,7 +1199,7 @@ fn external_image_drop_previews_then_inserts_and_undoes_as_one_edit() {
     assert!(!app.tab.edits.can_undo());
     let _ = app.update(Message::Redo);
     settle(&mut app, |app| !app.document_busy());
-    assert_eq!(app.tab.viewer.page_count(), 4);
+    assert_eq!(app.tab.viewer.page_count(), 7);
     assert!(app.tab.edits.dirty());
     std::fs::remove_file(image_path).unwrap();
 }
@@ -1251,7 +1250,7 @@ fn image_open_drop_undo_and_save_preserve_original() {
     let _ = app.update(Message::SetReadingLayout(true));
     let sidebar = app.sidebar.open;
     let _ = app.update(Message::DropAt {
-        path: source.clone(),
+        paths: vec![source.clone()],
         point: Some(Point::new(800., 400.)),
     });
     settle(&mut app, |a| a.document().is_some_and(|d| d.path == source));
@@ -1269,7 +1268,7 @@ fn image_open_drop_undo_and_save_preserve_original() {
         animating: false,
     }));
     let _ = app.update(Message::DropAt {
-        path: fixture_path(),
+        paths: vec![fixture_path()],
         point: Some(Point::new(100., 160.)),
     });
     settle(&mut app, |a| !a.document_busy());
@@ -1334,7 +1333,7 @@ fn failed_external_drop_preserves_document_and_history() {
     let path = std::env::temp_dir().join(format!("folio-broken-drop-{}.pdf", std::process::id()));
     std::fs::write(&path, b"not a pdf").unwrap();
     let _ = app.update(Message::DropAt {
-        path: path.clone(),
+        paths: vec![path.clone()],
         point: Some(Point::new(200.0, 200.0)),
     });
     settle(&mut app, |app| !app.document_busy());
@@ -3800,7 +3799,7 @@ fn empty_window_opens_document_via_welcome_button_dialog_recent_and_drop() {
         assert!(!app.is_dirty());
 
         let _ = app.update(Message::DropAt {
-            path: fixture_path(),
+            paths: vec![fixture_path()],
             point: Some(Point::new(680.0, 420.0)),
         });
         settle(&mut app, |a| {
@@ -4551,7 +4550,7 @@ fn annotation_mode_image_drop_inserts_on_canvas_and_opens_outside_canvas() {
     let canvas = app.viewer_canvas_bounds();
     let canvas_center = Point::new(canvas.center_x(), canvas.center_y());
     let _ = app.update(Message::DropAt {
-        path: img_path.clone(),
+        paths: vec![img_path.clone()],
         point: Some(canvas_center),
     });
     assert_eq!(app.document().unwrap().id, pdf_doc_id);
@@ -4576,7 +4575,7 @@ fn annotation_mode_image_drop_inserts_on_canvas_and_opens_outside_canvas() {
     // 3. Dropping image OUTSIDE the canvas (top draggable chrome bar) opens the image file normally.
     let top_chrome = Point::new(canvas.center_x(), 10.0);
     let _ = app.update(Message::DropAt {
-        path: img_path.clone(),
+        paths: vec![img_path.clone()],
         point: Some(top_chrome),
     });
     assert!(app.tab.opening.is_some());

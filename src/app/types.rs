@@ -367,8 +367,10 @@ pub enum Message {
     FileHoverLeft,
     ExternalPoll,
     ExternalPosition(Option<Point>),
+    ResolveFileDrop(Option<Point>),
+    #[cfg(test)]
     DropAt {
-        path: PathBuf,
+        paths: Vec<PathBuf>,
         point: Option<Point>,
     },
     ScaleFactor(f32),
@@ -739,6 +741,7 @@ pub(super) struct InteractionState {
     pub(super) trackpad_rotate_accum: f32,
     pub(super) pending_rotate_start_angle: Option<f32>,
     pub(super) sidebar_resize_origin: Option<Option<f32>>,
+    pub(super) dropped_paths: Vec<PathBuf>,
     pub(super) recent_drop_batch_at: Option<Instant>,
 }
 

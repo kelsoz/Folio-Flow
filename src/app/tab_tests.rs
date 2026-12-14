@@ -232,15 +232,15 @@ fn multi_file_drop_opens_first_active_and_rest_in_background_without_flicker() {
 
     // Drop three files simultaneously onto the canvas.
     let _ = app.update(Message::DropAt {
-        path: doc_a.clone(),
+        paths: vec![doc_a.clone()],
         point: Some(canvas),
     });
     let _ = app.update(Message::DropAt {
-        path: doc_b.clone(),
+        paths: vec![doc_b.clone()],
         point: Some(canvas),
     });
     let _ = app.update(Message::DropAt {
-        path: doc_c.clone(),
+        paths: vec![doc_c.clone()],
         point: Some(canvas),
     });
 

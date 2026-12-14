@@ -1212,7 +1212,7 @@ impl App {
         self.close_more_menu();
         self.external_drop.path = Some(path);
         self.external_drop.hovering = true;
-        external_position_task(self.window_rt.id, None)
+        external_position_task(self.window_rt.id)
     }
 
     pub(super) fn handle_file_hover_left(&mut self) {
@@ -1225,7 +1225,25 @@ impl App {
         }
     }
 
-    pub(super) fn handle_drop_at(&mut self, path: PathBuf, point: Option<Point>) -> Task<Message> {
+    pub(super) fn handle_drop_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        point: Option<Point>,
+    ) -> Task<Message> {
+        let mut paths = paths.into_iter();
+        let mut tasks = Vec::new();
+        while let Some(path) = paths.next() {
+            tasks.push(self.handle_drop_at(path, point, &mut paths));
+        }
+        Task::batch(tasks)
+    }
+
+    fn handle_drop_at(
+        &mut self,
+        path: PathBuf,
+        point: Option<Point>,
+        remaining: &mut std::vec::IntoIter<PathBuf>,
+    ) -> Task<Message> {
         if self.document_busy() || self.dialog.is_some() {
             self.notify(
                 self.language.pick(
@@ -1274,7 +1292,8 @@ impl App {
         self.update_drop_target(point, false);
         self.external_drop.hovering = false;
         if let Some(target) = self.external_drop.target {
-            if !file_drop::supported(&path) {
+            let paths: Vec<_> = std::iter::once(path).chain(remaining).collect();
+            if paths.iter().any(|path| !file_drop::supported(path)) {
                 self.external_drop = file_drop::State::default();
                 self.notify(
                     self.language.pick(
@@ -1294,7 +1313,7 @@ impl App {
                     rotations: self.tab.edits.current().rotations().collect(),
                     crops: self.tab.edits.current().crops().collect(),
                 },
-                source: engine::ImportSource::File(path),
+                source: engine::ImportSource::Files(paths),
                 slot: target.slot,
             });
             self.tab.pending_edit = Some(PendingEdit {

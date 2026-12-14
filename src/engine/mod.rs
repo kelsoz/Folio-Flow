@@ -390,7 +390,7 @@ pub(crate) struct EditRequest {
 
 #[derive(Debug, Clone)]
 pub(crate) enum ImportSource {
-    File(PathBuf),
+    Files(Vec<PathBuf>),
     /// A PDF already reduced to the pages being inserted, such as a clipboard copy.
     PdfBytes(Vec<u8>),
     Blank {
@@ -1202,7 +1202,7 @@ pub(crate) mod tests {
                 rotations: Vec::new(),
                 crops: Vec::new(),
             },
-            source: ImportSource::File(import_path),
+            source: ImportSource::Files(vec![import_path]),
             slot: 1,
         });
         let imported = fixture.wait(|event| match event {
@@ -1432,7 +1432,7 @@ pub(crate) mod tests {
                 rotations: vec![(2, 1)],
                 crops: Vec::new(),
             },
-            source: ImportSource::File(import_path),
+            source: ImportSource::Files(vec![import_path]),
             slot: 1,
         });
         let imported = fixture.wait(|event| match event {
@@ -2843,7 +2843,7 @@ pub(crate) mod tests {
                 rotations: vec![],
                 crops: Vec::new(),
             },
-            source: ImportSource::File(image_path.clone()),
+            source: ImportSource::Files(vec![image_path.clone()]),
             slot: 1,
         });
         let (info, first, count) = fixture.wait(|event| match event {
@@ -3011,7 +3011,7 @@ pub(crate) mod tests {
                 rotations: vec![],
                 crops: Vec::new(),
             },
-            source: ImportSource::File(fixture_path()),
+            source: ImportSource::Files(vec![fixture_path()]),
             slot: 1,
         });
         fixture.doc = fixture.wait(|event| {

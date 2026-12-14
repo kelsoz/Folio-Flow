@@ -1282,17 +1282,8 @@ pub(super) fn cursor_if_over_window_task(id: window::Id) -> Task<Option<Point>> 
     })
 }
 
-fn external_position_task(id: window::Id, drop: Option<PathBuf>) -> Task<Message> {
-    window::run(id, native_drop_position).map(move |point| {
-        if let Some(path) = &drop {
-            Message::DropAt {
-                path: path.clone(),
-                point,
-            }
-        } else {
-            Message::ExternalPosition(point)
-        }
-    })
+fn external_position_task(id: window::Id) -> Task<Message> {
+    window::run(id, native_drop_position).map(Message::ExternalPosition)
 }
 
 fn native_drop_position(window: &dyn window::Window) -> Option<Point> {

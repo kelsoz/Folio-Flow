@@ -509,7 +509,7 @@ impl App {
             }
             Message::ExternalPoll => {
                 if self.external_drop.hovering {
-                    external_position_task(self.window_rt.id, None)
+                    external_position_task(self.window_rt.id)
                 } else {
                     Task::none()
                 }
@@ -520,8 +520,21 @@ impl App {
                 }
                 Task::none()
             }
-            Message::FileDropped(path) => external_position_task(self.window_rt.id, Some(path)),
-            Message::DropAt { path, point } => self.handle_drop_at(path, point),
+            Message::FileDropped(path) => {
+                self.gesture.dropped_paths.push(path);
+                if self.gesture.dropped_paths.len() == 1 {
+                    window::run(self.window_rt.id, native_drop_position)
+                        .map(Message::ResolveFileDrop)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::ResolveFileDrop(point) => {
+                let paths = std::mem::take(&mut self.gesture.dropped_paths);
+                self.handle_drop_paths(paths, point)
+            }
+            #[cfg(test)]
+            Message::DropAt { paths, point } => self.handle_drop_paths(paths, point),
             Message::ScaleFactor(scale_factor) => {
                 self.set_scale_factor(scale_factor);
                 self.shape_or_prepare_window_task()

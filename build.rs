@@ -9,17 +9,13 @@ fn main() {
     let target = std::env::var("TARGET").unwrap();
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
-    let (display_version, build_number) = resolve_display_version(&manifest_dir, &pkg_version);
-
-    println!("cargo:rustc-env=FOLIO_DISPLAY_VERSION={display_version}");
-
     if target.contains("windows") {
-        embed_icon(&manifest_dir, &pkg_version, &display_version, build_number);
+        embed_icon(&manifest_dir, &pkg_version);
     } else if target.contains("apple-darwin")
         && std::env::var("FOLIO_PACKAGED_BUNDLE").as_deref() != Ok("1")
     {
         println!("cargo:rerun-if-env-changed=FOLIO_PACKAGED_BUNDLE");
-        embed_macos_info_plist(&pkg_version, &display_version);
+        embed_macos_info_plist(&pkg_version);
     }
 
     let library = if target.contains("windows") {
@@ -63,57 +59,10 @@ fn main() {
     }
 }
 
-fn resolve_display_version(manifest_dir: &Path, pkg_version: &str) -> (String, u16) {
-    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
-    println!("cargo:rerun-if-env-changed=GITHUB_RUN_NUMBER");
-    println!("cargo:rerun-if-env-changed=GITHUB_RUN_ATTEMPT");
-
-    if let Ok(run_number) = std::env::var("GITHUB_RUN_NUMBER") {
-        let run = run_number.trim();
-        if !run.is_empty() {
-            let attempt = std::env::var("GITHUB_RUN_ATTEMPT")
-                .ok()
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| "1".into());
-            let build = run.parse::<u16>().unwrap_or(0);
-            return (format!("{pkg_version} (build.{run}.{attempt})"), build);
-        }
-    }
-
-    let git_head = manifest_dir.join(".git/HEAD");
-    if git_head.is_file() {
-        println!("cargo:rerun-if-changed={}", git_head.display());
-        if let Ok(head) = std::fs::read_to_string(&git_head)
-            && let Some(reference) = head.trim().strip_prefix("ref: ")
-        {
-            let ref_path = manifest_dir.join(".git").join(reference.trim());
-            if ref_path.is_file() {
-                println!("cargo:rerun-if-changed={}", ref_path.display());
-            }
-        }
-    }
-
-    let short_sha = std::process::Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .current_dir(manifest_dir)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty());
-
-    match short_sha {
-        Some(sha) => (format!("{pkg_version} ({sha})"), 0),
-        None => (pkg_version.to_owned(), 0),
-    }
-}
-
 /// Embeds an `Info.plist` into the Mach-O `__TEXT,__info_plist` section for
 /// macOS builds so `NSBundle.mainBundle` reports "Folio Flow" even when running
 /// the bare binary outside a `.app` bundle during development.
-fn embed_macos_info_plist(pkg_version: &str, display_version: &str) {
+fn embed_macos_info_plist(pkg_version: &str) {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let plist_path = out_dir.join("Info.plist");
     let plist = format!(
@@ -125,7 +74,7 @@ fn embed_macos_info_plist(pkg_version: &str, display_version: &str) {
   <key>CFBundleDisplayName</key><string>Folio Flow</string>
   <key>CFBundleIdentifier</key><string>com.kelsoz.folio-flow</string>
   <key>CFBundleShortVersionString</key><string>{pkg_version}</string>
-  <key>CFBundleVersion</key><string>{display_version}</string>
+  <key>CFBundleVersion</key><string>{pkg_version}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
   <key>CFBundleAllowMixedLocalizations</key><true/>
@@ -156,7 +105,7 @@ fn embed_macos_info_plist(pkg_version: &str, display_version: &str) {
 ///
 /// The resource file is written here rather than by a resource compiler,
 /// which the cross-build does not have: the linker takes a `.res` as it is.
-fn embed_icon(manifest_dir: &Path, pkg_version: &str, display_version: &str, build_number: u16) {
+fn embed_icon(manifest_dir: &Path, pkg_version: &str) {
     // Group order determines Windows shell icon indices (0..=10).
     const ICON_FILES: [&str; 11] = [
         "assets/icon/folio.ico",
@@ -182,11 +131,7 @@ fn embed_icon(manifest_dir: &Path, pkg_version: &str, display_version: &str, bui
         .collect();
     let resource = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("icon.res");
 
-    std::fs::write(
-        &resource,
-        windows_resources(&icons, pkg_version, display_version, build_number),
-    )
-    .expect("write icon.res");
+    std::fs::write(&resource, windows_resources(&icons, pkg_version)).expect("write icon.res");
 
     // Binaries only: test executables have no use for an icon.
     println!("cargo:rustc-link-arg-bins={}", resource.display());
@@ -229,12 +174,7 @@ fn push_icon_group(resource: &mut Vec<u8>, ico: &[u8], group_id: u16, next_icon_
 /// document icon (group 2 / index 1), per-format image icons (groups 3..=9 /
 /// indices 2..=8), Word `.docx` and `.doc` icons (groups 10..=11 / indices 9..=10),
 /// and `VERSIONINFO` metadata.
-fn windows_resources(
-    icons: &[Vec<u8>],
-    pkg_version: &str,
-    display_version: &str,
-    build_number: u16,
-) -> Vec<u8> {
+fn windows_resources(icons: &[Vec<u8>], pkg_version: &str) -> Vec<u8> {
     const RT_VERSION: u16 = 16;
     const LANGUAGE_NEUTRAL: u16 = 0;
     const LANGUAGE_EN_US: u16 = 0x0409;
@@ -250,7 +190,7 @@ fn windows_resources(
         push_icon_group(&mut resource, ico, group_id, &mut next_icon_id);
     }
 
-    let version_info = build_version_info(pkg_version, display_version, build_number);
+    let version_info = build_version_info(pkg_version);
     push_resource(&mut resource, RT_VERSION, 1, LANGUAGE_EN_US, &version_info);
 
     resource
@@ -303,13 +243,8 @@ fn push_version_string(out: &mut Vec<u8>, key: &str, value: &str) {
     push_version_block(out, key, 1, value_words, &value_bytes, |_| {});
 }
 
-fn build_version_info(pkg_version: &str, display_version: &str, build_number: u16) -> Vec<u8> {
-    let [major, minor, patch, parsed_build] = parse_version_quad(pkg_version);
-    let build = if build_number != 0 {
-        build_number
-    } else {
-        parsed_build
-    };
+fn build_version_info(pkg_version: &str) -> Vec<u8> {
+    let [major, minor, patch, build] = parse_version_quad(pkg_version);
     let version_ms = (u32::from(major) << 16) | u32::from(minor);
     let version_ls = (u32::from(patch) << 16) | u32::from(build);
 
@@ -338,12 +273,12 @@ fn build_version_info(pkg_version: &str, display_version: &str, build_number: u1
         push_version_block(root, "StringFileInfo", 1, 0, &[], |sfi| {
             push_version_block(sfi, "040904b0", 1, 0, &[], |table| {
                 push_version_string(table, "FileDescription", "Folio Flow");
-                push_version_string(table, "FileVersion", display_version);
+                push_version_string(table, "FileVersion", pkg_version);
                 push_version_string(table, "InternalName", "Folio Flow");
                 push_version_string(table, "LegalCopyright", "MIT License");
                 push_version_string(table, "OriginalFilename", "Folio Flow.exe");
                 push_version_string(table, "ProductName", "Folio Flow");
-                push_version_string(table, "ProductVersion", display_version);
+                push_version_string(table, "ProductVersion", pkg_version);
             });
         });
         push_version_block(root, "VarFileInfo", 1, 0, &[], |vfi| {

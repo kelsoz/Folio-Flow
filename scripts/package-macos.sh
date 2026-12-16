@@ -3,12 +3,17 @@
 #
 # Usage:
 #   ./scripts/package-macos.sh                 # builds dist/Folio Flow.app
-#   ./scripts/package-macos.sh <release-tag>   # also creates dist/Folio-Flow-<tag>-macOS-Universal.zip + .sha256
+#   ./scripts/package-macos.sh --archive        # also creates dist/Folio-Flow-<tag>-macOS-Universal.zip + .sha256
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)"
 TAG="${1:-}"
+if [[ "$TAG" == --archive ]]; then TAG="v$VERSION"; fi
+if [[ -n "$TAG" && ( "$TAG" != "v$VERSION" || ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ) ]]; then
+    echo "error: expected --archive or the Cargo tag v$VERSION" >&2
+    exit 1
+fi
 APP="$ROOT/dist/Folio Flow.app"
 
 if [[ -z "$VERSION" ]]; then

@@ -273,7 +273,7 @@ pub(super) fn view_about<'a>(
                 column![
                     super::super::icon::app_icon(68.0),
                     text("Folio Flow").size(theme::TEXT_WORDMARK),
-                    text(lang.version(env!("FOLIO_DISPLAY_VERSION")))
+                    text(lang.version(env!("CARGO_PKG_VERSION")))
                         .size(theme::TEXT_CHROME)
                         .color(p.faint)
                         .width(Fill)

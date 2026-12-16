@@ -47,11 +47,14 @@ $env:FOLIO_TRACE = '.\scroll.trace'
 
 这些是温缓存/混合缓存观察，不是严格冷启动或空闲 CPU/GPU 测量。详细限制与最终数值见 `docs/REFACTOR_REPORT.md`。
 
-## GitHub 云端构建
+## 本地打包、云端构建与发布
 
-推送到 `master` 会自动运行 [Windows release](https://github.com/kelsoz/Folio-Flow/actions/workflows/windows.yml)，也可以在该页面点击 **Run workflow** 手动运行。Windows x64 云端环境使用仓库指定的 Rust 版本，下载 PDFium，检查格式、运行测试和 Clippy，再执行同一本地打包脚本及导出检查。
+普通推送不编译、不发版。发布前在 Cargo.toml 修改 folio 的三段版本号（如 0.5.2），用 cargo check 更新 Cargo.lock，一起提交并推送。版本必须高于历史标签，不重新上传已公开的同名版本。设置、Windows EXE、macOS 版本及压缩包都以此为准，不用流水号。可写 docs/releases/0.5.2.md 作为更新说明。
 
-成功后自动发布到 [GitHub Releases](https://github.com/kelsoz/Folio-Flow/releases/latest)，上传包含 Folio Flow.exe、PDFium 和许可证的 ZIP，以及 SHA-256 校验文件。Release 附件不受 Actions 的 30 天保留期限影响。标签采用 `v<软件版本>-build.<运行编号>.<重试编号>`，绑定本次构建的完整提交 SHA。先创建草稿并上传，成功后公开发布；失败不会留下公开的空版本。只允许 master 分支发布，不签名，不生成安装器。
+- 本地：干净的 master 上先检查格式、测试和 Clippy。PowerShell 7 运行 `./scripts/package-windows.ps1`。会在独立目录打包、检查导出和 EXE 版本，输出 dist/Folio-Flow-v0.5.2-Windows-x64.zip 和对应 .sha256，不替换日用程序、不上传。macOS / Linux 在对应平台运行 `bash scripts/package-macos.sh --archive` 或 `bash scripts/package-linux.sh --archive`。
+- 云端：[Release → Run workflow](https://github.com/kelsoz/Folio-Flow/actions/workflows/release.yml)，选 master。留空只构建三平台附件；**填写准确标签如 v0.5.2 才会公开发布**。三平台通过后上传至草稿，再发布。若有同名草稿，检查并处理后再试。
+- 手动发布：GitHub 新建 Release，标签 v0.5.2 指向打包所用的已推送提交，先传 ZIP 和 .sha256 再公开为最新正式版。可以补充同一提交云端构建的其他平台文件（解开 Actions 外层 ZIP 再上传）。不要混搭不同提交。
+- 最新正式版发布后，用 PACKAGE_MANAGER_TOKEN 同步自维护的 Scoop 与 Homebrew 仓库。缺少某平台压缩包则该平台保持旧版；若上传了包却缺对应校验文件或哈希不符，同步失败。补齐文件后手动运行 Sync package managers，输入相同标签即可重试，无需编译。不会更新第三方仓库。
 
 ## 需要保护的约定
 

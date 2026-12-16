@@ -3,11 +3,17 @@
 #
 # Usage:
 #   ./scripts/package-linux.sh                 # builds dist/Folio Flow/
-#   ./scripts/package-linux.sh <release-tag>   # also creates dist/Folio-Flow-<tag>-Linux-x64.tar.gz + .sha256
+#   ./scripts/package-linux.sh --archive        # also creates dist/Folio-Flow-<tag>-Linux-x64.tar.gz + .sha256
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)"
 TAG="${1:-}"
+if [[ "$TAG" == --archive ]]; then TAG="v$VERSION"; fi
+if [[ -n "$TAG" && ( "$TAG" != "v$VERSION" || ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ) ]]; then
+    echo "error: expected --archive or the Cargo tag v$VERSION" >&2
+    exit 1
+fi
 STAGE="$ROOT/dist/Folio Flow"
 
 bash "$ROOT/scripts/fetch-pdfium.sh" linux

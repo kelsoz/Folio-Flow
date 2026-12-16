@@ -3,7 +3,7 @@
 set -euo pipefail
 
 notes="docs/releases/${1:?expected package version}.md"
-previous=$(git describe --tags --match 'v*-build.*' --abbrev=0 HEAD 2>/dev/null || true)
+previous=$(git describe --tags --match 'v[0-9]*.[0-9]*.[0-9]*' --abbrev=0 HEAD 2>/dev/null || true)
 
 if [[ -s "$notes" ]] && { [[ -z "$previous" ]] || ! git diff --quiet "$previous" HEAD -- "$notes"; }; then
   cat "$notes"

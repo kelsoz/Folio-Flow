@@ -50,6 +50,13 @@ impl super::super::App {
                 clone,
                 commit,
             } => self.handle_organizer_drag(source, slot, scroll, clone, commit),
+            organizer::Message::CancelDrag => {
+                self.clone_drag_slot = None;
+                if !self.document_busy() {
+                    self.tab.order = self.tab.edits.current().order.clone();
+                }
+                Task::none()
+            }
             organizer::Message::GridSize(track) => {
                 self.handle_grid_size(track);
                 Task::none()

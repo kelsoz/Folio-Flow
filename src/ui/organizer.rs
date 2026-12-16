@@ -36,6 +36,7 @@ pub enum Message {
         clone: bool,
         commit: bool,
     },
+    CancelDrag,
     GridSize(f32),
 }
 
@@ -858,7 +859,10 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                         commit: true,
                     })));
                 }
-                state.drag_target = None;
+                if state.drag_target.take().is_some() {
+                    // Returning to the press point cancels the preview, not a new click.
+                    return Some(Action::publish(AppMessage::Organizer(Message::CancelDrag)));
+                }
 
                 if pressed.button == *button {
                     let click =
@@ -1141,7 +1145,11 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
             }
             if dragging
                 && !self.clone_dragging
-                && let Some(target) = state.drag_target
+                && state.drag_target.is_some()
+                && let Some(target) = state
+                    .pressed
+                    .as_ref()
+                    .and_then(|p| self.order.slot_of(p.source))
             {
                 let mut cell = geometry.cell_rect(target);
                 cell.y -= self.state.offset;
@@ -1178,6 +1186,33 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                     frame.fill_rectangle(picture.position(), picture.size(), theme::PAPER);
                 }
                 self.paint_still_ink(renderer, bounds.size(), pressed.source, picture, size);
+                if !self.clone_dragging
+                    && self.state.selected.len() > 1
+                    && self.state.selected.contains(&pressed.source)
+                {
+                    let count = self.state.selected.len().to_string();
+                    let badge = Size::new(14.0 + 8.0 * count.len() as f32, 22.0);
+                    let center = Point::new(
+                        picture.x + picture.width - badge.width / 2.0,
+                        picture.y + 11.0,
+                    );
+                    let path = canvas::Path::rounded_rectangle(
+                        Point::new(center.x - badge.width / 2.0, picture.y),
+                        badge,
+                        border::radius(11.0),
+                    );
+                    frame.fill(&path, self.palette.accent);
+                    frame.fill_text(canvas::Text {
+                        content: count,
+                        position: center,
+                        color: self.palette.on_accent,
+                        size: 12.0.into(),
+                        font: font(),
+                        align_x: Alignment::Center,
+                        align_y: iced::alignment::Vertical::Center,
+                        ..Default::default()
+                    });
+                }
             }
 
             if let Some(scrollbar) = geometry.scrollbar_rect(page_count) {
@@ -1596,6 +1631,30 @@ mod tests {
             }
             other => panic!("expected a drag preview, got {other:?}"),
         };
+
+        // A drag that ends back under the press point must not turn into a
+        // plain click (which would also collapse a multi-selection).
+        let (message, _, _) = update(
+            &mut state,
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            mouse::Cursor::Available(pressed),
+        )
+        .unwrap()
+        .into_inner();
+        assert!(matches!(
+            message,
+            Some(AppMessage::Organizer(Message::CancelDrag))
+        ));
+        let _ = update(
+            &mut state,
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            mouse::Cursor::Available(pressed),
+        );
+        let _ = update(
+            &mut state,
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: outside }),
+            mouse::Cursor::Available(outside),
+        );
 
         let _ = update(
             &mut state,

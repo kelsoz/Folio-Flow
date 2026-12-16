@@ -351,13 +351,9 @@ fn paint_startup_mark(
     canvas: u32,
 ) {
     use windows::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, SRCCOPY, StretchDIBits,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, SetDIBitsToDevice,
     };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
-
-    const EDGE: usize = 64;
-    // Alpha-only raster of assets/icon/folio-mark.svg; no rounded app icon plate.
-    const ALPHA: &[u8; EDGE * EDGE] = include_bytes!("../../../assets/icon/folio-mark-64.a8");
 
     // SAFETY: the native window is still live on this thread.
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
@@ -374,17 +370,21 @@ fn paint_startup_mark(
     } else {
         63
     };
-    let mut pixels = [0_u32; EDGE * EDGE];
-    for (pixel, &coverage) in pixels.iter_mut().zip(ALPHA) {
-        let alpha = u32::from(coverage);
-        let blend = |bg: u32| (ink * alpha + bg * (255 - alpha) + 127) / 255;
-        *pixel = (blend(channel(0)) << 16) | (blend(channel(8)) << 8) | blend(channel(16));
-    }
+    let coverage = startup_mark_coverage(size as u32);
+    let pixels: Vec<u32> = coverage
+        .iter()
+        .map(|&alpha| {
+            let alpha = u32::from(alpha);
+            let blend = |bg: u32| (ink * alpha + bg * (255 - alpha) + 127) / 255;
+            (blend(channel(0)) << 16) | (blend(channel(8)) << 8) | blend(channel(16))
+        })
+        .collect();
+
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: EDGE as i32,
-            biHeight: -(EDGE as i32),
+            biWidth: size,
+            biHeight: -size,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB.0,
@@ -392,25 +392,51 @@ fn paint_startup_mark(
         },
         ..Default::default()
     };
-    // SAFETY: this is the live client DC, and the top-down DIB describes
-    // the in-scope pixel buffer. The call consumes no window resources.
+    // SAFETY: the live client DC and the top-down buffer have matching physical
+    // dimensions; GDI copies the pixels without scaling them.
     unsafe {
-        let lines = StretchDIBits(
+        let lines = SetDIBitsToDevice(
             hdc,
             rect.left + (width - size) / 2,
             rect.top + (height - size) / 2,
-            size,
-            size,
+            size as u32,
+            size as u32,
             0,
             0,
-            EDGE as i32,
-            EDGE as i32,
-            Some(pixels.as_ptr().cast()),
+            0,
+            size as u32,
+            pixels.as_ptr().cast(),
             &info,
             DIB_RGB_COLORS,
-            SRCCOPY,
         );
-        crate::trace::detail("startup mark", || format!("scanlines={lines}"));
+        crate::trace::detail("startup mark", || {
+            format!("size_px={size} scanlines={lines}")
+        });
+    }
+}
+
+#[cfg(windows)]
+fn startup_mark_coverage(size: u32) -> std::borrow::Cow<'static, [u8]> {
+    use image::{GrayImage, ImageBuffer, Luma, imageops};
+    use std::sync::OnceLock;
+
+    const EDGE: u32 = 192;
+    // Alpha-only supersample of assets/icon/folio-mark.svg (no rounded plate).
+    const ALPHA: &[u8; (EDGE * EDGE) as usize] =
+        include_bytes!("../../../assets/icon/folio-mark-192.a8");
+    static FIRST_SIZE: OnceLock<GrayImage> = OnceLock::new();
+
+    let rasterize = || {
+        let mask = ImageBuffer::<Luma<u8>, &[u8]>::from_raw(EDGE, EDGE, ALPHA.as_slice())
+            .expect("startup mark has exactly EDGE squared pixels");
+        imageops::resize(&mask, size, size, imageops::FilterType::Triangle)
+    };
+    // The system can erase the first window more than once before GPU handoff.
+    let cached = FIRST_SIZE.get_or_init(rasterize);
+    if cached.width() == size {
+        std::borrow::Cow::Borrowed(cached.as_raw())
+    } else {
+        std::borrow::Cow::Owned(rasterize().into_raw())
     }
 }
 

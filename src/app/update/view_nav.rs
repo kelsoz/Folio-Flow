@@ -75,6 +75,12 @@ impl App {
         }
     }
 
+    fn organizer_drag_order(&self, source: u32, slot: u32) -> PageOrder {
+        let mut order = self.tab.edits.current().order.clone();
+        order.move_selection(source, slot, &self.tab.organizer.selected);
+        order
+    }
+
     pub(in crate::app) fn commit_local_page_drag(
         &mut self,
         source: u32,
@@ -85,9 +91,16 @@ impl App {
         if clone {
             let slot = slot.min(self.tab.viewer.page_count());
             self.start_clone_page(source, slot, zone);
-        } else {
+        } else if !self.document_busy() {
             let mut next = self.tab.edits.current().clone();
-            next.order.move_source(source, slot);
+            if zone == file_drop::Zone::Organizer {
+                self.clone_drag_slot = None;
+                next.order = self.organizer_drag_order(source, slot);
+                // A no-op does not start an engine edit to replace a previous preview.
+                self.tab.order = next.order.clone();
+            } else {
+                next.order.move_source(source, slot);
+            }
             self.commit_edit(next);
         }
     }
@@ -100,29 +113,31 @@ impl App {
         clone: bool,
         commit: bool,
     ) -> Task<Message> {
-        let pages: Vec<u32> = if self.tab.organizer.selected.contains(&source)
-            && self.tab.organizer.selected.len() > 1
-        {
-            self.tab
-                .edits
-                .current()
-                .order
-                .as_sources()
-                .iter()
-                .filter(|s| self.tab.organizer.selected.contains(s))
-                .filter_map(|s| self.tab.viewer_order.slot_of(*s))
-                .collect()
-        } else {
-            self.tab.viewer_order.slot_of(source).into_iter().collect()
-        };
-        if commit && self.sibling_windows && !self.document_busy() && !pages.is_empty() {
-            return Task::done(Message::PageDragCommit {
-                source,
-                slot,
-                clone,
-                zone: file_drop::Zone::Organizer,
-                pages,
-            });
+        if commit && self.sibling_windows && !self.document_busy() {
+            let pages: Vec<u32> = if self.tab.organizer.selected.contains(&source)
+                && self.tab.organizer.selected.len() > 1
+            {
+                self.tab
+                    .edits
+                    .current()
+                    .order
+                    .as_sources()
+                    .iter()
+                    .filter(|s| self.tab.organizer.selected.contains(s))
+                    .filter_map(|s| self.tab.viewer_order.slot_of(*s))
+                    .collect()
+            } else {
+                self.tab.viewer_order.slot_of(source).into_iter().collect()
+            };
+            if !pages.is_empty() {
+                return Task::done(Message::PageDragCommit {
+                    source,
+                    slot,
+                    clone,
+                    zone: file_drop::Zone::Organizer,
+                    pages,
+                });
+            }
         }
         if clone {
             let page_count = self.tab.viewer.page_count();
@@ -137,15 +152,12 @@ impl App {
             }
         } else {
             self.clone_drag_slot = None;
-            if !self.document_busy() {
-                self.tab.order.move_source(source, slot);
-            }
             let tab = &mut *self.tab;
             tab.organizer.scroll_by(scroll, tab.viewer.page_count());
             if commit {
-                let mut next = self.tab.edits.current().clone();
-                next.order.move_source(source, slot);
-                self.commit_edit(next);
+                self.commit_local_page_drag(source, slot, false, file_drop::Zone::Organizer);
+            } else if !self.document_busy() {
+                self.tab.order = self.organizer_drag_order(source, slot);
             }
         }
         Task::none()

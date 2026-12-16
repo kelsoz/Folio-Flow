@@ -1,6 +1,6 @@
 //! Display order for page thumbnails, separate from PDF source page indices.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::engine::NormalizedCrop;
 
@@ -32,6 +32,40 @@ impl PageOrder {
             return false;
         };
         self.move_slot(from, to_slot)
+    }
+
+    /// Use the grabbed page as the cursor anchor, but keep the block in display
+    /// order. Always call this on the committed order, never on the last preview.
+    pub fn move_selection(&mut self, source: u32, to: u32, selected: &HashSet<u32>) {
+        if selected.len() < 2 || !selected.contains(&source) {
+            self.move_source(source, to);
+            return;
+        }
+        let Some(from) = self.slot_of(source) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+
+        let mut block = Vec::with_capacity(selected.len());
+        let mut anchor = 0;
+        self.sources.retain(|&page| {
+            if page == source {
+                anchor = block.len();
+            }
+            if selected.contains(&page) {
+                block.push(page);
+                false
+            } else {
+                true
+            }
+        });
+        let start = (to as usize).saturating_sub(anchor).min(self.sources.len());
+        self.sources.splice(start..start, block);
+        for (slot, source) in self.sources.iter().copied().enumerate() {
+            self.slots[source as usize] = slot as u32;
+        }
     }
 
     pub fn move_slot(&mut self, from: u32, to: u32) -> bool {
@@ -289,6 +323,31 @@ mod tests {
         assert_eq!(order.slot_of(0), Some(1));
         assert_eq!(order.slot_of(2), Some(0));
         assert_eq!(order.sources_in(0, 2), [2, 0, 1]);
+    }
+
+    #[test]
+    fn move_selection_preserves_display_order_and_anchor_at_both_edges() {
+        let mut original = PageOrder::default();
+        original.reset(6);
+        let selected = HashSet::from([3, 1]);
+        for source in [1, 3] {
+            let mut order = original.clone();
+            order.move_selection(source, 5, &selected);
+            assert_eq!(order.as_sources(), [0, 2, 4, 5, 1, 3]);
+            order.move_selection(source, 0, &selected);
+            assert_eq!(order.as_sources(), [1, 3, 0, 2, 4, 5]);
+            for (slot, &page) in order.as_sources().iter().enumerate() {
+                assert_eq!(order.slot_of(page), Some(slot as u32));
+            }
+        }
+        original.move_selection(1, 1, &selected);
+        assert_eq!(original.as_sources(), [0, 1, 2, 3, 4, 5]);
+        original.move_selection(5, 0, &selected);
+        assert_eq!(original.as_sources(), [5, 0, 1, 2, 3, 4]);
+        original.retain(|page| page != 2);
+        original.move_selection(1, 4, &HashSet::from([1, 5]));
+        assert_eq!(original.as_sources(), [0, 3, 4, 5, 1]);
+        assert_eq!(original.slot_of(2), None);
     }
 
     #[test]

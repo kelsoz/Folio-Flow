@@ -2620,6 +2620,63 @@ fn failed_replacement_keeps_the_previous_document_editable_and_savable() {
 }
 
 #[test]
+fn organizer_group_drag_previews_cancels_commits_and_undoes_as_one_edit() {
+    use crate::ui::organizer::Message as Grid;
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |app| {
+        app.document().is_some() && app.tab.viewer.is_complete()
+    });
+    let _ = app.update(Message::SetView(ViewMode::Organizer));
+    let _ = app.update(Message::Organizer(Grid::Clicked {
+        slot: 2,
+        modifiers: keyboard::Modifiers::COMMAND,
+        double_click: false,
+    }));
+    let selected = app.tab.organizer.selected.clone();
+    assert_eq!(selected.len(), 2);
+    let drag = |slot, commit| {
+        Message::Organizer(Grid::Drag {
+            source: 0,
+            slot,
+            scroll: 0.0,
+            clone: false,
+            commit,
+        })
+    };
+    let _ = app.update(drag(2, false));
+    assert_eq!(app.tab.order.as_sources(), [1, 0, 2]);
+    assert_eq!(app.tab.edits.current().order.as_sources(), [0, 1, 2]);
+    let _ = app.update(Message::Organizer(Grid::CancelDrag));
+    assert_eq!(app.tab.order.as_sources(), [0, 1, 2]);
+    let _ = app.update(drag(2, false));
+    let _ = app.update(drag(0, true));
+    assert_eq!(app.tab.order.as_sources(), [0, 1, 2]);
+    assert!(!app.is_dirty());
+    assert_eq!(app.tab.organizer.selected, selected);
+
+    for via_host in [false, true] {
+        let _ = app.update(drag(2, false));
+        let preview = app.tab.order.clone();
+        if via_host {
+            app.commit_local_page_drag(0, 2, false, file_drop::Zone::Organizer);
+        } else {
+            let _ = app.update(drag(2, true));
+        }
+        settle(&mut app, |app| !app.document_busy());
+        assert_eq!(app.tab.viewer_order.as_sources(), [1, 0, 2]);
+        assert_eq!(app.tab.viewer_order, preview);
+        assert_eq!(app.tab.organizer.selected, selected);
+        let _ = app.update(Message::Undo);
+        settle(&mut app, |app| !app.document_busy());
+        assert_eq!(app.tab.viewer_order.as_sources(), [0, 1, 2]);
+        assert!(!app.is_dirty());
+    }
+}
+
+#[test]
 fn organizer_drag_previews_order_and_commits_once_on_release() {
     let (mut app, _) = App::boot(Options {
         file: Some(fixture_path()),

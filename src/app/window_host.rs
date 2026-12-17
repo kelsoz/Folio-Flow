@@ -385,6 +385,10 @@ impl WindowHost {
             HostMessage::SessionsReady => self.deliver_engine_wake(),
             HostMessage::Idle => Task::none(),
             HostMessage::Window(id, message) => {
+                #[cfg(windows)]
+                if self.local_scroll_redraw(id, &message) {
+                    iced_winit::limit_redraw_to(id);
+                }
                 let ready = matches!(message, Message::WindowSize(_));
                 let task = self.windows.get_mut(&id).map_or_else(Task::none, |app| {
                     app.update(message)
@@ -401,10 +405,27 @@ impl WindowHost {
         }
     }
 
+    #[cfg(windows)]
+    fn local_scroll_redraw(&self, id: window::Id, message: &Message) -> bool {
+        self.opening.is_none()
+            && self.pending_transfer.is_none()
+            && self.windows.contains_key(&id)
+            && matches!(
+                message,
+                Message::Animate(_)
+                    | Message::Viewer(
+                        Interaction::Scrolled { .. } | Interaction::TrackpadScrolled { .. }
+                    )
+            )
+    }
+
     /// Delivers queued worker and print results to the window that currently
     /// holds the pending session, not the window that originally spawned it.
     fn deliver_engine_wake(&mut self) -> Task<HostMessage> {
-        for drop in super::page_clipboard::take_ready_drops() {
+        let drops = super::page_clipboard::take_ready_drops();
+        #[cfg(windows)]
+        let no_cross_window_drops = drops.is_empty();
+        for drop in drops {
             if let Some(app) = self.windows.get_mut(&drop.target) {
                 match drop.pdf {
                     Ok(bytes) => app.import_dropped_pdf_bytes(bytes, drop.point),
@@ -418,6 +439,10 @@ impl WindowHost {
             .filter(|(_, app)| app.has_pending_engine_events())
             .map(|(&id, _)| id)
             .collect();
+        #[cfg(windows)]
+        if no_cross_window_drops && let [id] = pending.as_slice() {
+            iced_winit::limit_redraw_to(*id);
+        }
         let mut tasks = Vec::new();
         for id in pending {
             if let Some(app) = self.windows.get_mut(&id) {
@@ -1881,6 +1906,48 @@ mod tests {
         host.sync_directory(dest);
         host.refresh_siblings();
         (host, origin, dest)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wheel_in_b_starts_before_a_settles() {
+        let (mut host, a, b) = two_windows();
+        for id in [a, b] {
+            let viewer = &mut host.windows.get_mut(&id).unwrap().tab.viewer;
+            viewer.set_viewport(Size::new(500.0, 400.0));
+            viewer.set_document(Arc::new(engine::DocInfo {
+                id: 1,
+                path: PathBuf::from("scroll-fixture.pdf"),
+                title: "Scroll fixture".into(),
+                pages: vec![
+                    engine::PageSize {
+                        width: 612.0,
+                        height: 792.0
+                    };
+                    24
+                ],
+                outline: Vec::new(),
+            }));
+        }
+
+        let wheel = Message::Viewer(Interaction::Scrolled {
+            dx: 0.0,
+            dy: 2100.0,
+        });
+        assert!(host.local_scroll_redraw(a, &wheel));
+        assert!(!host.local_scroll_redraw(a, &Message::Save));
+        let _ = host.update(HostMessage::Window(a, wheel.clone()));
+        let first_frame = Instant::now() + Duration::from_millis(16);
+        let _ = host.update(HostMessage::Window(a, Message::Animate(first_frame)));
+        assert!(host.windows[&a].tab.viewer.scrolling());
+        assert!(!host.windows[&b].tab.viewer.scrolling());
+
+        let _ = host.update(HostMessage::Window(b, wheel));
+        let before = host.windows[&b].tab.viewer.page_geometry(0).unwrap().0.y;
+        let _ = host.update(HostMessage::Window(b, Message::Animate(first_frame)));
+        let after = host.windows[&b].tab.viewer.page_geometry(0).unwrap().0.y;
+        assert!(after < before, "B must move on its first frame");
+        assert!(host.windows[&a].tab.viewer.scrolling(), "don't cancel A");
     }
 
     fn report_hits(

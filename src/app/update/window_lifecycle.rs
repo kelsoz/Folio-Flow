@@ -86,7 +86,8 @@ impl App {
             self.tab.organizer.advance_scroll(now);
             self.sync();
         }
-        if self.sidebar.scrolling() {
+        let sidebar_scrolling = self.sidebar.scrolling();
+        if sidebar_scrolling {
             self.sidebar.advance_scroll(now);
             self.sync();
         }
@@ -125,7 +126,11 @@ impl App {
         {
             self.sync();
         }
-        self.sidebar.outline_scroll_task()
+        if sidebar_scrolling {
+            self.sidebar.outline_scroll_task()
+        } else {
+            Task::none()
+        }
     }
 
     pub(super) fn handle_toolbar_hover(&mut self, control: ToolbarControl, hovered: bool) {

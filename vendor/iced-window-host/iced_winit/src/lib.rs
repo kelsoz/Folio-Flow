@@ -59,11 +59,42 @@ use crate::runtime::{Action, Task};
 use program::Program;
 use window::WindowManager;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::Cell;
 use std::borrow::Cow;
 use std::mem::ManuallyDrop;
 use std::slice;
 use std::sync::Arc;
+
+thread_local! {
+    static REDRAW_TARGET: Cell<Option<core::window::Id>> = const { Cell::new(None) };
+}
+
+/// Limits redraws caused by the current program message to one window.
+/// Call only during `Program::update` when the change cannot affect siblings.
+pub fn limit_redraw_to(id: core::window::Id) {
+    REDRAW_TARGET.set(Some(id));
+}
+
+#[derive(Default)]
+struct RedrawTargets {
+    all: bool,
+    windows: FxHashSet<core::window::Id>,
+}
+
+impl RedrawTargets {
+    fn record(&mut self, target: Option<core::window::Id>) {
+        if let Some(id) = target {
+            let _ = self.windows.insert(id);
+        } else {
+            self.all = true;
+        }
+    }
+
+    fn includes(&self, id: core::window::Id) -> bool {
+        self.all || self.windows.contains(&id)
+    }
+}
 
 /// Runs a [`Program`] with the provided settings.
 pub fn run<P>(program: P) -> Result<(), Error>
@@ -281,6 +312,16 @@ where
                 match poll {
                     task::Poll::Pending => match self.receiver.try_recv() {
                         Ok(control) => match control {
+                            Control::RedrawWindow(window_id) => {
+                                self.sender
+                                    .start_send(Event::EventLoopAwakened(
+                                        winit::event::Event::WindowEvent {
+                                            window_id,
+                                            event: winit::event::WindowEvent::RedrawRequested,
+                                        },
+                                    ))
+                                    .expect("Queue a window redraw");
+                            }
                             Control::ChangeFlow(flow) => {
                                 use winit::event_loop::ControlFlow;
 
@@ -526,6 +567,7 @@ enum Event<Message: 'static> {
 #[derive(Debug)]
 enum Control {
     ChangeFlow(winit::event_loop::ControlFlow),
+    RedrawWindow(winit::window::WindowId),
     Exit,
     Crash(Error),
     CreateWindow {
@@ -941,7 +983,7 @@ async fn run_instance<P>(
                                         })
                                         .collect();
 
-                                let actions = update(
+                                let (actions, redraw) = update(
                                     &mut program,
                                     &mut runtime,
                                     &mut messages,
@@ -983,11 +1025,9 @@ async fn run_instance<P>(
                                     window_manager.iter_mut()
                                 {
                                     // We are already redrawing this window
-                                    if window_id == id {
-                                        continue;
+                                    if window_id != id && redraw.includes(window_id) {
+                                        window.raw.request_redraw();
                                     }
-
-                                    window.raw.request_redraw();
                                 }
 
                                 let Some(next_compositor) = compositor.as_mut()
@@ -1317,7 +1357,7 @@ async fn run_instance<P>(
                                     .map(|(id, ui)| (id, ui.into_cache()))
                                     .collect();
 
-                            let actions = update(
+                            let (actions, redraw) = update(
                                 &mut program,
                                 &mut runtime,
                                 &mut messages,
@@ -1348,8 +1388,23 @@ async fn run_instance<P>(
                                 );
                             }
 
-                            for (_id, window) in window_manager.iter_mut() {
-                                window.raw.request_redraw();
+                            // Win32 can keep selecting the foreground window's
+                            // WM_PAINT while it animates, starving a sibling.
+                            // Give window-local updates a turn in this pump instead.
+                            let local_frames = cfg!(target_os = "windows")
+                                && !uis_stale
+                                && !redraw.all
+                                && window_manager.iter_mut().nth(1).is_some();
+                            for (id, window) in window_manager.iter_mut() {
+                                if uis_stale || redraw.includes(id) {
+                                    if local_frames && window.raw.is_minimized() != Some(true) {
+                                        let _ = control_sender.start_send(Control::RedrawWindow(
+                                            window.raw.id(),
+                                        ));
+                                    } else {
+                                        window.raw.request_redraw();
+                                    }
+                                }
                             }
                         }
 
@@ -1403,16 +1458,18 @@ fn update<P: Program, E: Executor>(
     program: &mut program::Instance<P>,
     runtime: &mut Runtime<E, Proxy<P::Message>, Action<P::Message>>,
     messages: &mut Vec<P::Message>,
-) -> Vec<Action<P::Message>>
+) -> (Vec<Action<P::Message>>, RedrawTargets)
 where
     P::Theme: theme::Base,
 {
     use futures::futures;
 
     let mut actions = Vec::new();
+    let mut redraw = RedrawTargets::default();
 
     for message in messages.drain(..) {
         let task = runtime.enter(|| program.update(message));
+        redraw.record(REDRAW_TARGET.take());
 
         if let Some(mut stream) = runtime::task::into_stream(task) {
             let waker = futures::task::noop_waker_ref();
@@ -1422,6 +1479,10 @@ where
             loop {
                 match runtime.enter(|| stream.poll_next_unpin(&mut context)) {
                     futures::task::Poll::Ready(Some(action)) => {
+                        // Widget operations can touch interfaces in other windows.
+                        if matches!(action, Action::Widget(_)) {
+                            redraw.record(None);
+                        }
                         actions.push(action);
                     }
                     futures::task::Poll::Ready(None) => {
@@ -1441,7 +1502,29 @@ where
 
     runtime.track(recipes);
 
-    actions
+    (actions, redraw)
+}
+
+#[cfg(test)]
+#[test]
+fn scoped_redraw_only_paints_changed_windows_until_a_global_update() {
+    let a = core::window::Id::unique();
+    let b = core::window::Id::unique();
+    let c = core::window::Id::unique();
+    let mut redraw = RedrawTargets::default();
+
+    limit_redraw_to(a);
+    redraw.record(REDRAW_TARGET.take());
+    assert!(redraw.includes(a));
+    assert!(!redraw.includes(b));
+
+    limit_redraw_to(b);
+    redraw.record(REDRAW_TARGET.take());
+    assert!(redraw.includes(a) && redraw.includes(b));
+    assert!(!redraw.includes(c));
+
+    redraw.record(REDRAW_TARGET.take());
+    assert!(redraw.includes(c));
 }
 
 fn run_action<'a, P, C>(

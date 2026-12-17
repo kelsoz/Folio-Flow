@@ -1010,17 +1010,14 @@ impl App {
                 _ => None,
             }));
         }
+        let frame_events =
+            || iced::advanced::subscription::from_recipe(FrameEvents(self.window_rt.id));
         if self.needs_animation_frames(Instant::now()) {
-            subscriptions.push(iced::window::frames().map(Message::Animate));
+            subscriptions.push(frame_events().map(Message::Animate));
         }
 
         if self.probe.scroll_test.is_some() {
-            subscriptions.push(iced::event::listen_raw(|event, _, source| match event {
-                iced::Event::Window(window::Event::RedrawRequested(now)) => {
-                    window_input(source, Message::Frame(now))
-                }
-                _ => None,
-            }));
+            subscriptions.push(frame_events().map(Message::Frame));
         }
 
         Subscription::batch(subscriptions)
@@ -1214,6 +1211,38 @@ fn page_chord(event: &keyboard::Event) -> bool {
         key.as_ref(),
         Key::Character(ch) if ch.eq_ignore_ascii_case("c") || ch.eq_ignore_ascii_case("v")
     )
+}
+
+// A redraw in another window must not advance this window's animations.
+struct FrameEvents(window::Id);
+
+impl iced::advanced::subscription::Recipe for FrameEvents {
+    type Output = Instant;
+
+    fn hash(&self, state: &mut iced::advanced::subscription::Hasher) {
+        use std::hash::Hash;
+
+        std::any::TypeId::of::<Self>().hash(state);
+        self.0.hash(state);
+    }
+
+    fn stream(
+        self: Box<Self>,
+        input: iced::advanced::subscription::EventStream,
+    ) -> iced::futures::stream::BoxStream<'static, Instant> {
+        use iced::advanced::subscription::Event;
+
+        Box::pin(input.filter_map(move |event| {
+            std::future::ready(match event {
+                Event::Interaction {
+                    window: id,
+                    event: iced::Event::Window(window::Event::RedrawRequested(now)),
+                    ..
+                } if id == self.0 => Some(now),
+                _ => None,
+            })
+        }))
+    }
 }
 
 fn window_input(source: window::Id, message: Message) -> Option<Message> {

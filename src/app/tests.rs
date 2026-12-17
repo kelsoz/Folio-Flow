@@ -5096,3 +5096,37 @@ fn native_window_events_only_change_the_window_that_owns_them() {
 }
 
 include!("tab_tests.rs");
+
+#[test]
+fn animation_frames_only_follow_the_owning_window() {
+    use iced::advanced::subscription::{Event, Recipe};
+
+    let left = window::Id::unique();
+    let right = window::Id::unique();
+    let now = Instant::now();
+    let later = now + Duration::from_millis(16);
+    let redraw = |id, at| Event::Interaction {
+        window: id,
+        event: iced::Event::Window(window::Event::RedrawRequested(at)),
+        status: iced::event::Status::Ignored,
+    };
+    let events = [
+        redraw(left, now),
+        Event::Interaction {
+            window: left,
+            event: iced::Event::Mouse(iced::mouse::Event::CursorLeft),
+            status: iced::event::Status::Ignored,
+        },
+        redraw(right, now),
+        redraw(right, later),
+        redraw(left, later),
+    ];
+    let frames = |id| {
+        let input = Box::pin(iced::futures::stream::iter(events.clone()));
+        iced::futures::executor::block_on(
+            Box::new(FrameEvents(id)).stream(input).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(frames(left), [now, later]);
+    assert_eq!(frames(right), [now, later]);
+}

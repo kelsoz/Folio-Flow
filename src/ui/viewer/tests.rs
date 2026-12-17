@@ -568,6 +568,33 @@ fn wheel_is_smooth_bounces_and_navigation_cancels_it() {
 }
 
 #[test]
+fn wheel_resumes_smoothly_after_a_frame_stall_and_retains_target() {
+    use std::time::Duration;
+
+    let mut v = viewer(20);
+    v.go_to_start();
+    v.wheel_by(0.0, 2400.0);
+    let motion = v.wheel.as_ref().unwrap();
+    let start = motion.last;
+    let target = motion.target.1;
+    let resumed = start + Duration::from_millis(240);
+    v.advance_scroll(resumed);
+    let first = v.scroll_y;
+    assert!(
+        first > 0.0 && first < target * 0.07,
+        "resume jumped to {first}"
+    );
+    v.advance_scroll(start + Duration::from_millis(100));
+    assert_eq!(v.scroll_y, first);
+    assert_eq!(v.wheel.as_ref().unwrap().last, resumed);
+    for frame in 1..120 {
+        v.advance_scroll(resumed + Duration::from_millis(frame * 16));
+    }
+    assert_eq!(v.scroll_y, target);
+    assert!(!v.scrolling());
+}
+
+#[test]
 fn thumbnails_stay_rectangular() {
     let mut viewer = viewer(1);
     viewer.insert_thumbnail(

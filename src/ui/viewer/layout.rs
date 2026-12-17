@@ -637,10 +637,13 @@ impl Viewer {
         let Some(motion) = &mut self.wheel else {
             return;
         };
-        let dt = now
-            .saturating_duration_since(motion.last)
-            .as_secs_f64()
-            .min(0.064);
+        let elapsed = now.saturating_duration_since(motion.last).as_secs_f64();
+        if elapsed == 0.0 {
+            return;
+        }
+        // Resume with one frame of motion after a stall instead of catching up
+        // in one visible jump. Keep normal frame timing and trackpad elasticity.
+        let dt = elapsed.min(if motion.trackpad { 0.064 } else { 1.0 / 30.0 });
         motion.last = now;
         let trackpad = motion.trackpad;
         let mut active = false;

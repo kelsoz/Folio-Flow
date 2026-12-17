@@ -103,7 +103,6 @@ impl App {
                     &self.tab.viewer_order,
                 );
                 self.sync_active_tab_slot();
-                self.sync_instance_documents();
             }
         }
         self.motion.advance(now);

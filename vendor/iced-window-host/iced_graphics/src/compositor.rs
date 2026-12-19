@@ -72,6 +72,12 @@ pub trait Compositor: Sized {
         height: u32,
     );
 
+    /// Reports a lost graphics device, not an invalidated window surface.
+    #[cfg(windows)]
+    fn device_lost(&self) -> bool {
+        false
+    }
+
     /// Returns [`Information`] used by this [`Compositor`].
     fn information(&self) -> Information;
 
@@ -151,6 +157,10 @@ pub enum SurfaceError {
     /// The swap chain has been lost and needs to be recreated.
     #[error("The surface has been lost and needs to be recreated")]
     Lost,
+    /// The graphics device can no longer render any window.
+    #[cfg(windows)]
+    #[error("The graphics device has been lost")]
+    DeviceLost,
     /// There is no more memory left to allocate a new frame.
     #[error("There is no more memory left to allocate a new frame")]
     OutOfMemory,

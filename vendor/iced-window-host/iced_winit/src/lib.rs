@@ -614,6 +614,8 @@ async fn run_instance<P>(
     let mut is_window_opening = !is_daemon;
 
     let mut compositor = None;
+    #[cfg(windows)]
+    let mut graphics_recovery_failed = false;
     let mut events = Vec::new();
     let mut messages = Vec::new();
     let mut actions = 0;
@@ -673,6 +675,72 @@ async fn run_instance<P>(
         let Some(event) = event else {
             break;
         };
+
+        #[cfg(windows)]
+        if !matches!(&event, Event::Exit)
+            && !graphics_recovery_failed
+            && compositor.as_ref().is_some_and(Compositor::device_lost)
+            && !window_manager.is_empty()
+        {
+            let anchor = window_manager.iter_mut().next().expect("open window").1.raw.clone();
+            // Keep the app, documents, and HWNDs alive. Prepare every new
+            // surface before swapping any renderer.
+            folio_startup_mark("graphics recovery started");
+            let replacement = runtime.block_on(
+                <P::Renderer as compositor::Default>::Compositor::with_backend(
+                    graphics_settings,
+                    display_handle.clone(),
+                    anchor,
+                    Shell::new(proxy.clone()),
+                    Some("tiny-skia"),
+                ),
+            );
+            let prepared = replacement
+                .map_err(|error| error.to_string())
+                .and_then(|mut replacement| {
+                    let mut surfaces = FxHashMap::default();
+                    for (id, window) in window_manager.iter_mut() {
+                        let size = window.state.physical_size();
+                        let surface = replacement.try_create_surface(
+                            window.raw.clone(), size.width.max(1), size.height.max(1),
+                        )?;
+                        let _ = surfaces.insert(id, (replacement.create_renderer(), surface));
+                    }
+                    Ok((replacement, surfaces))
+                });
+            match prepared {
+                Ok((replacement, mut surfaces)) => {
+                    // UI caches and paragraphs belong to the old renderer.
+                    drop(ManuallyDrop::into_inner(std::mem::replace(
+                        &mut user_interfaces,
+                        ManuallyDrop::new(FxHashMap::default()),
+                    )));
+                    ui_caches.clear();
+                    let mut fresh_caches = FxHashMap::default();
+                    for (id, window) in window_manager.iter_mut() {
+                        let (renderer, surface) =
+                            surfaces.remove(&id).expect("prepared window surface");
+                        window.replace_graphics(renderer, surface);
+                        let _ = fresh_caches.insert(id, user_interface::Cache::default());
+                    }
+                    user_interfaces = ManuallyDrop::new(build_user_interfaces(
+                        &program,
+                        &mut window_manager,
+                        fresh_caches,
+                    ));
+                    compositor = Some(replacement);
+                    folio_startup_mark("graphics recovered using tiny-skia");
+                }
+                Err(error) => {
+                    graphics_recovery_failed = true;
+                    log::error!("GPU recovery failed: {error}");
+                    folio_startup_mark("graphics recovery failed");
+                    for (_, window) in window_manager.iter_mut() {
+                        window.redraw_at = None;
+                    }
+                }
+            }
+        }
 
         match event {
             Event::WindowFailed { on_open, error } => {
@@ -762,6 +830,17 @@ async fn run_instance<P>(
                             continue;
                         }
                     }
+                }
+
+                #[cfg(windows)]
+                if graphics_recovery_failed {
+                    is_window_opening = false;
+                    if let runtime::window::OpenReply::Recoverable(reply) = on_open {
+                        let _ = reply.send(Err(runtime::window::OpenError::Surface(
+                            "The graphics device was lost".into(),
+                        )));
+                    }
+                    continue;
                 }
 
                 let window_theme = window
@@ -911,6 +990,12 @@ async fn run_instance<P>(
                         else {
                             continue;
                         };
+
+                        #[cfg(windows)]
+                        if current_compositor.device_lost() {
+                            window.redraw_at = None;
+                            continue;
+                        }
 
                         let physical_size = window.state.physical_size();
                         let mut logical_size = window.state.logical_size();
@@ -1138,6 +1223,11 @@ async fn run_instance<P>(
                                 }
                             }
                             Err(error) => match error {
+                                #[cfg(windows)]
+                                compositor::SurfaceError::DeviceLost => {
+                                    present_span.finish();
+                                    window.raw.request_redraw();
+                                }
                                 compositor::SurfaceError::OutOfMemory => {
                                     // This is an unrecoverable error.
                                     panic!("{error:?}");
@@ -1875,6 +1965,10 @@ fn run_action<'a, P, C>(
                 if let Some(window) = window_manager.get_mut(id)
                     && let Some(compositor) = compositor
                 {
+                    #[cfg(windows)]
+                    if compositor.device_lost() {
+                        return;
+                    }
                     let bytes = compositor.screenshot(
                         &mut window.renderer,
                         window.state.viewport(),

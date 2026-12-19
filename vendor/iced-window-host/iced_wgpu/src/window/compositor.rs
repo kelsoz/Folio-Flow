@@ -15,6 +15,8 @@ pub struct Compositor {
     alpha_mode: wgpu::CompositeAlphaMode,
     engine: Engine,
     settings: Settings,
+    #[cfg(windows)]
+    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A compositor error.
@@ -198,6 +200,25 @@ impl Compositor {
             match result {
                 Ok((device, queue)) => {
                     folio_startup_mark("wgpu device ready");
+                    #[cfg(windows)]
+                    let lost = {
+                        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+                        let lost = Arc::new(AtomicBool::new(false));
+                        let signal = Arc::clone(&lost);
+                        let trace_path = std::env::var_os("FOLIO_TRACE");
+                        device.set_device_lost_callback(move |reason, message| {
+                            use std::io::Write;
+                            signal.store(true, Ordering::Release);
+                            log::error!("wgpu device lost ({reason:?}): {message}");
+                            if let Some(path) = &trace_path
+                                && let Ok(mut file) =
+                                    std::fs::OpenOptions::new().append(true).open(path)
+                            {
+                                let _ = writeln!(file, "wgpu device lost ({reason:?}): {message}");
+                            }
+                        });
+                        lost
+                    };
                     let engine = Engine::new(
                         &adapter,
                         device,
@@ -215,6 +236,8 @@ impl Compositor {
                         alpha_mode,
                         engine,
                         settings,
+                        #[cfg(windows)]
+                        lost,
                     });
                 }
                 Err(error) => {
@@ -243,8 +266,22 @@ pub fn present(
     viewport: &Viewport,
     background_color: Color,
     on_pre_present: impl FnOnce(),
+    #[cfg(windows)] lost: &std::sync::atomic::AtomicBool,
 ) -> Result<(), compositor::SurfaceError> {
-    match surface.get_current_texture() {
+    #[cfg(windows)]
+    let check_device = || {
+        if lost.load(std::sync::atomic::Ordering::Acquire) {
+            Err(compositor::SurfaceError::DeviceLost)
+        } else {
+            Ok(())
+        }
+    };
+    #[cfg(windows)]
+    check_device()?;
+    let frame = surface.get_current_texture();
+    #[cfg(windows)]
+    check_device()?;
+    match frame {
         Ok(frame) => {
             let view = &frame
                 .texture
@@ -257,6 +294,8 @@ pub fn present(
                 viewport,
             );
 
+            #[cfg(windows)]
+            check_device()?;
             // Present the frame
             on_pre_present();
             frame.present();
@@ -388,6 +427,11 @@ impl graphics::Compositor for Compositor {
         );
     }
 
+    #[cfg(windows)]
+    fn device_lost(&self) -> bool {
+        self.lost.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn information(&self) -> compositor::Information {
         let information = self.adapter.get_info();
 
@@ -411,7 +455,26 @@ impl graphics::Compositor for Compositor {
             viewport,
             background_color,
             on_pre_present,
-        )
+            #[cfg(windows)]
+            &self.lost,
+        )?;
+        #[cfg(all(windows, debug_assertions))]
+        if std::env::var_os("FOLIO_TEST_GPU_LOSS").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        {
+            // Test the real callback without touching hardware or other apps.
+            self.engine.device.destroy();
+            let _ = self.engine.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(2)),
+            });
+        }
+
+        #[cfg(windows)]
+        if self.device_lost() {
+            return Err(compositor::SurfaceError::DeviceLost);
+        }
+        Ok(())
     }
 
     fn screenshot(

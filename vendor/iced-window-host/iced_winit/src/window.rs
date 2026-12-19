@@ -195,6 +195,15 @@ where
             })
     }
 
+    #[cfg(windows)]
+    pub fn replace_graphics(&mut self, renderer: P::Renderer, surface: C::Surface) {
+        self.renderer = renderer;
+        self.surface = surface;
+        self.preedit = None;
+        self.surface_version = self.state.surface_version();
+        self.raw.request_redraw();
+    }
+
     pub fn logical_size(&self) -> Size {
         self.state.logical_size()
     }

@@ -391,6 +391,14 @@ where
         delegate!(self, compositor, compositor.load_font(font));
     }
 
+    #[cfg(windows)]
+    fn device_lost(&self) -> bool {
+        match self {
+            Self::Primary(compositor) => compositor.device_lost(),
+            Self::Secondary(compositor) => compositor.device_lost(),
+        }
+    }
+
     fn information(&self) -> compositor::Information {
         delegate!(self, compositor, compositor.information())
     }

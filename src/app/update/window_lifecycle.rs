@@ -138,6 +138,10 @@ impl App {
     }
 
     pub(super) fn handle_window_size(&mut self, size: Size) -> Task<Message> {
+        // Retain the last real layout during Win32 minimize/restore transitions.
+        if iced_winit::folio_transient_window_size(size) {
+            return Task::none();
+        }
         self.reset_presentation_cursor();
         if size != self.window_size {
             self.view_transition = None;

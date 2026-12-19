@@ -2416,6 +2416,37 @@ fn maximize_icon_changes_only_from_system_state() {
     assert!(!app.window_maximized);
 }
 
+#[cfg(windows)]
+#[test]
+fn transient_minimize_dimensions_keep_last_live_layout() {
+    let (mut app, _) = App::boot(Options {
+        window_size: Some(Size::new(1200.0, 800.0)),
+        ..Options::default()
+    });
+    let normal = Size::new(1280.0, 840.0);
+    let _ = app.update(Message::WindowSize(normal));
+    let revision = app.window_rt.state_revision;
+    let viewport = app.tab.viewer.viewport();
+
+    for size in [
+        Size::new(0.0, 0.0),
+        Size::new(160.0, 28.0),
+        Size::new(0.0, 840.0),
+        Size::new(1280.0, 1.0),
+    ] {
+        let _ = app.update(Message::WindowSize(size));
+        assert_eq!(app.window_size, normal);
+        assert_eq!(app.window_rt.state_revision, revision);
+        assert_eq!(app.tab.viewer.viewport(), viewport);
+    }
+
+    // A real restore or user resize below the former dimensions still applies.
+    let restored = Size::new(560.0, 380.0);
+    let _ = app.update(Message::WindowSize(restored));
+    assert_eq!(app.window_size, restored);
+    assert_eq!(app.window_rt.state_revision, revision.wrapping_add(1));
+}
+
 #[test]
 fn minimized_state_does_not_replace_saved_geometry() {
     let (mut app, _) = App::boot(Options::default());

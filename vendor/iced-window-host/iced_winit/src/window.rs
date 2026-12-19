@@ -199,6 +199,22 @@ where
         self.state.logical_size()
     }
 
+    #[cfg(windows)]
+    pub fn is_renderable(&self) -> bool {
+        if self.raw.is_minimized() == Some(true)
+            || crate::folio_transient_window_size(self.state.logical_size())
+        {
+            return false;
+        }
+
+        // Native client dimensions may already have changed while a queued
+        // redraw still holds the previous viewport.
+        let logical = self.raw.inner_size().to_logical::<f32>(
+            f64::from(self.state.scale_factor()),
+        );
+        !crate::folio_transient_window_size(Size::new(logical.width, logical.height))
+    }
+
     pub fn request_redraw(&mut self, redraw_request: RedrawRequest) {
         match redraw_request {
             RedrawRequest::NextFrame => {

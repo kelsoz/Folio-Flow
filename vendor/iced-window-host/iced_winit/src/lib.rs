@@ -76,6 +76,17 @@ pub fn limit_redraw_to(id: core::window::Id) {
     REDRAW_TARGET.set(Some(id));
 }
 
+/// Folio's normal windows have a 560 x 380 minimum logical size. Win32
+/// can report a much smaller, non-zero icon rectangle during minimization.
+/// Reject only clearly non-layout sizes, not ordinary constrained resizes.
+pub fn folio_transient_window_size(size: core::Size<f32>) -> bool {
+    cfg!(windows)
+        && (!size.width.is_finite()
+            || !size.height.is_finite()
+            || size.width < 64.0
+            || size.height < 64.0)
+}
+
 #[derive(Default)]
 struct RedrawTargets {
     all: bool,
@@ -908,6 +919,11 @@ async fn run_instance<P>(
                         {
                             continue;
                         }
+                        #[cfg(windows)]
+                        if !window.is_renderable() {
+                            window.redraw_at = None;
+                            continue;
+                        }
 
                         // Window was resized between redraws
                         if window.surface_version
@@ -1098,6 +1114,14 @@ async fn run_instance<P>(
 
                         window.draw_preedit();
 
+                        // Minimization can begin while processing widget messages.
+                        // Keep the last valid compositor frame for the OS animation.
+                        #[cfg(windows)]
+                        if !window.is_renderable() {
+                            window.redraw_at = None;
+                            continue;
+                        }
+
                         let present_span = debug::present(id);
                         match current_compositor.present(
                             &mut window.renderer,
@@ -1121,6 +1145,14 @@ async fn run_instance<P>(
                                 compositor::SurfaceError::Outdated
                                 | compositor::SurfaceError::Lost => {
                                     present_span.finish();
+
+                                    // Do not recreate a surface for an iconic
+                                    // window if it was minimized during present.
+                                    #[cfg(windows)]
+                                    if !window.is_renderable() {
+                                        window.redraw_at = None;
+                                        continue;
+                                    }
 
                                     // Reconfigure surface and try redrawing
                                     let physical_size =
@@ -1187,7 +1219,27 @@ async fn run_instance<P>(
                         };
 
                         match window_event {
-                            winit::event::WindowEvent::Resized(_) => {
+                            winit::event::WindowEvent::Resized(size) => {
+                                #[cfg(windows)]
+                                {
+                                    let logical = size.to_logical::<f32>(
+                                        f64::from(window.state.scale_factor()),
+                                    );
+                                    if window.raw.is_minimized() == Some(true)
+                                        || folio_transient_window_size(core::Size::new(
+                                            logical.width,
+                                            logical.height,
+                                        ))
+                                    {
+                                        // Do not put the iconic dimensions into either
+                                        // the viewport or the application event queue.
+                                        // The normal restore resize requests a fresh frame.
+                                        window.redraw_at = None;
+                                        continue;
+                                    }
+                                }
+                                #[cfg(not(windows))]
+                                let _ = size;
                                 window.raw.request_redraw();
                             }
                             winit::event::WindowEvent::ThemeChanged(theme) => {

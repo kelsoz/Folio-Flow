@@ -389,7 +389,10 @@ impl WindowHost {
                 if self.local_scroll_redraw(id, &message) {
                     iced_winit::limit_redraw_to(id);
                 }
-                let ready = matches!(message, Message::WindowSize(_));
+                let ready = matches!(
+                    &message,
+                    Message::WindowSize(size) if !iced_winit::folio_transient_window_size(*size)
+                );
                 let task = self.windows.get_mut(&id).map_or_else(Task::none, |app| {
                     app.update(message)
                         .map(move |message| HostMessage::Window(id, message))

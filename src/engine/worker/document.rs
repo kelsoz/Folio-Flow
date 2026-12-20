@@ -24,7 +24,7 @@ impl<'p> Session<'_, 'p> {
         // The links come with the text of a page on show, and with no other:
         // nothing that reads the whole document has a use for them.
         let text = self.page(index).and_then(|page| {
-            let mut text = extract(page, false)?;
+            let mut text = extract(page)?;
 
             let width = info
                 .pages

@@ -79,14 +79,49 @@ impl ViewMap {
         )
     }
 
-    /// Whether text running at `angle` in page space ends up anything other
-    /// than left-to-right on screen.
-    fn is_rotated(&self, angle: f32) -> bool {
-        let (sin, cos) = angle.sin_cos();
-        let across = self.x_axis.0 * cos + self.y_axis.0 * sin;
-        let down = self.x_axis.1 * cos + self.y_axis.1 * sin;
+    fn direction(&self, matrix: &PdfMatrix) -> (f32, f32) {
+        (
+            self.x_axis.0 * matrix.a() + self.y_axis.0 * matrix.b(),
+            self.x_axis.1 * matrix.a() + self.y_axis.1 * matrix.b(),
+        )
+    }
 
-        down.abs() > 0.2 || across < 0.0
+    // A landscape N-up sheet can contain only sideways text. Rotate the
+    // export coordinates only when *every* printable glyph agrees. A margin
+    // label or diagonal watermark on a normal page must remain filtered out.
+    fn common_quarter_turn(&self, text: &PdfPageText) -> Option<bool> {
+        let mut clockwise = None;
+        for ch in text.chars().iter() {
+            if ch
+                .unicode_char()
+                .is_none_or(|c| c.is_control() || c.is_whitespace())
+            {
+                continue;
+            }
+            let (across, down) = self.direction(&ch.matrix().ok()?);
+            if down.abs() < 0.0001
+                || across.abs() > 0.01 * down.abs()
+                || clockwise.is_some_and(|v| v != (down > 0.0))
+            {
+                return None;
+            }
+            clockwise = Some(down > 0.0);
+        }
+        clockwise
+    }
+
+    fn upright(&self, size: PageSize, clockwise: bool) -> Self {
+        let turn = |(x, y): (f32, f32)| if clockwise { (y, -x) } else { (-y, x) };
+        let (x, y) = self.origin;
+        Self {
+            origin: if clockwise {
+                (y, size.width - x)
+            } else {
+                (size.height - y, x)
+            },
+            x_axis: turn(self.x_axis),
+            y_axis: turn(self.y_axis),
+        }
     }
 
     pub(super) fn rect(&self, rect: &PdfRect) -> Rect {
@@ -111,15 +146,49 @@ const RULE_PAGE_SEGMENTS: usize = 40_000;
 const RULE_THICKNESS: f32 = 3.0;
 const RULE_MIN_LENGTH: f32 = 6.0;
 
-/// Collects the straight horizontal and vertical lines drawn on a page, in
-/// view space. These are what tables are recognised by.
-pub(super) fn rules(page: &PdfPage) -> Vec<Rule> {
-    let map = ViewMap::new(page);
-    let mut out = Vec::new();
+/// Keep ruling and glyph boxes in the same orientation for table detection.
+pub(super) fn markdown_page(page: &PdfPage, mut size: PageSize) -> markdown::Page {
+    let mut map = ViewMap::new(page);
+    let text = page
+        .text()
+        .ok()
+        .map(|text| {
+            let Some(clockwise) = map.common_quarter_turn(&text) else {
+                return mapped_text(&text, &map, true);
+            };
+            map = map.upright(size, clockwise);
+            std::mem::swap(&mut size.width, &mut size.height);
+            let mut text = mapped_text(&text, &map, true);
+            // PDFium can enumerate sideways lines from bottom to top.
+            // Each imposed page is a Form XObject in source order. Retain
+            // that order so adjacent columns of a handout never interleave.
+            let forms = page
+                .objects()
+                .iter()
+                .filter(|obj| obj.as_x_object_form_object().is_some())
+                .filter_map(|obj| obj.bounds().ok())
+                .take(100)
+                .map(|quad| map.rect(&quad.to_rect()))
+                .collect::<Vec<_>>();
+            text.lines.sort_by_cached_key(|line| {
+                let r = line.rect;
+                let form = forms
+                    .iter()
+                    .position(|area| area.contains((r.x0 + r.x1) * 0.5, r.center_y()))
+                    .unwrap_or(forms.len());
+                (
+                    form,
+                    (r.center_y() * 2.0).round() as i32,
+                    r.x0.round() as i32,
+                )
+            });
+            text
+        })
+        .unwrap_or_default();
+    let mut rules = Vec::new();
     let mut budget = RULE_PAGE_SEGMENTS;
-
-    collect_rules(page.objects().iter(), &[], &map, &mut budget, &mut out);
-    out
+    collect_rules(page.objects().iter(), &[], &map, &mut budget, &mut rules);
+    markdown::Page::new(&text, size, rules)
 }
 
 fn collect_rules<'a>(
@@ -289,11 +358,12 @@ fn collect_rules<'a>(
     }
 }
 
-/// Reads the text layer. `styled` additionally resolves font size and style
-/// per glyph, which costs extra library calls and is only needed for export.
-pub(super) fn extract(page: &PdfPage, styled: bool) -> Option<PageText> {
-    let map = ViewMap::new(page);
-    let text = page.text().ok()?;
+/// Selection and search always use the displayed page coordinates.
+pub(super) fn extract(page: &PdfPage) -> Option<PageText> {
+    Some(mapped_text(&page.text().ok()?, &ViewMap::new(page), false))
+}
+
+fn mapped_text(text: &PdfPageText, map: &ViewMap, styled: bool) -> PageText {
     let chars = text.chars();
     let mut glyphs = Vec::with_capacity(chars.len());
     let mut fonts = Fonts::default();
@@ -331,12 +401,16 @@ pub(super) fn extract(page: &PdfPage, styled: bool) -> Option<PageText> {
             let mut font = usize::MAX;
 
             if !rect.is_empty() {
-                glyph.size = char.scaled_font_size().value;
+                // A quarter turn puts the vertical font scale in c instead
+                // of d. Measure the complete axis in the text matrix.
+                let matrix = char.matrix().unwrap_or_else(|_| PdfMatrix::identity());
+                glyph.size = char.unscaled_font_size().value * matrix.c().hypot(matrix.d());
                 font = fonts.intern(&char);
                 glyph.style = fonts.entries[font].style;
                 fonts.entries[font].observe(ch, rect.width() / glyph.size.max(0.1));
 
-                if map.is_rotated(char.angle_radians().unwrap_or(0.0)) {
+                let (across, down) = map.direction(&matrix);
+                if down.abs() > 0.2 * across.hypot(down) || across < 0.0 {
                     glyph.style |= markdown::ROTATED;
                 }
             }
@@ -357,7 +431,7 @@ pub(super) fn extract(page: &PdfPage, styled: bool) -> Option<PageText> {
         }
     }
 
-    Some(PageText::new(glyphs))
+    PageText::new(glyphs)
 }
 
 /// How many markup comments one page keeps. A page with more was not made to be read.

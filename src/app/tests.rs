@@ -4,6 +4,8 @@ use crate::ui::viewer::PageSnapshot;
 use crate::ui::viewer::tests::on_screen;
 use iced::advanced::image as iced_image;
 
+include!("document_output_tests.rs");
+
 /// Runs updates until `done`, as the engine's wake-ups would.
 fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);

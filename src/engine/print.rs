@@ -1,10 +1,8 @@
 //! Printing.
 //!
-//! On Windows the print dialog hands back a device context configured with the
-//! dialog's paper orientation, two-sided mode and copy count, and PDFium draws
-//! each page straight onto it, so text and vector art reach the printer as text
-//! and vector art rather than as a bitmap. Elsewhere the file is handed to the
-//! system print panel.
+//! Windows prints each planned side to a GDI device context, using vector
+//! output by default and bounded bitmap strips for image or color processing.
+//! Other platforms delegate to the system panel or CUPS.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,7 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::{DocInfo, PrintEvent};
 
 #[cfg(windows)]
-pub use platform::{DeviceSettings, device_settings, printers, show_properties, target};
+pub mod layout;
+#[cfg(windows)]
+pub mod preview;
+
+#[cfg(windows)]
+pub use platform::{
+    DeviceSettings, PaperChoice, device_settings, printers, show_properties, target,
+};
 pub use platform::{Target, prompt};
 
 /// One printer the dialog can send the job to.
@@ -56,6 +61,9 @@ pub struct TargetOptions {
     pub orientation: Orientation,
     pub duplex: Duplex,
     pub copies: u16,
+    pub collate: bool,
+    pub layout: layout::Layout,
+    pub appearance: layout::Appearance,
 }
 
 pub(crate) enum Source {
@@ -69,7 +77,7 @@ pub(crate) fn run_job(
     info: Arc<DocInfo>,
     source: Source,
     cancel: Arc<AtomicBool>,
-    emit: Box<dyn Fn(PrintEvent) + Send + 'static>,
+    emit: impl Fn(PrintEvent),
 ) {
     if cancel.load(Ordering::Acquire) {
         emit(PrintEvent::Finished {
@@ -143,6 +151,7 @@ impl Selection {
 
 #[cfg(windows)]
 mod platform {
+    mod gdi;
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
@@ -150,17 +159,17 @@ mod platform {
 
     use windows::Win32::Foundation::{GlobalFree, HGLOBAL, HWND};
     use windows::Win32::Graphics::Gdi::{
-        CreateDCW, DEVMODE_FIELD_FLAGS, DEVMODEW, DM_COPIES, DM_DUPLEX, DM_IN_BUFFER, DM_IN_PROMPT,
-        DM_ORIENTATION, DM_OUT_BUFFER, DMDUP_HORIZONTAL, DMDUP_SIMPLEX, DMDUP_VERTICAL,
-        DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT, DeleteDC, GetDeviceCaps, HDC, HORZRES, LOGPIXELSX,
-        LOGPIXELSY, VERTRES,
+        CreateDCW, DEVMODE_FIELD_FLAGS, DEVMODEW, DM_COLLATE, DM_COPIES, DM_DUPLEX, DM_IN_BUFFER,
+        DM_IN_PROMPT, DM_NUP, DM_ORIENTATION, DM_OUT_BUFFER, DMCOLLATE_FALSE, DMCOLLATE_TRUE,
+        DMDUP_HORIZONTAL, DMDUP_SIMPLEX, DMDUP_VERTICAL, DMNUP_ONEUP, DMORIENT_LANDSCAPE,
+        DMORIENT_PORTRAIT, DeleteDC, HDC,
     };
     use windows::Win32::Graphics::Printing::{
         ClosePrinter, DocumentPropertiesW, EnumPrintersW, GetDefaultPrinterW, OpenPrinterW,
         PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_4W,
     };
     use windows::Win32::Storage::Xps::{AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
-    use windows::Win32::Storage::Xps::{DC_DUPLEX, DeviceCapabilitiesW};
+    use windows::Win32::Storage::Xps::{DC_DUPLEX, DC_PAPERNAMES, DC_PAPERS, DeviceCapabilitiesW};
     use windows::Win32::UI::Controls::Dialogs::{
         PD_ALLPAGES, PD_CURRENTPAGE, PD_NOSELECTION, PD_PAGENUMS, PD_RESULT_PRINT, PD_RETURNDC,
         PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGEXW, PRINTPAGERANGE, PrintDlgExW,
@@ -168,6 +177,7 @@ mod platform {
     };
     use windows::core::{PCWSTR, PWSTR};
 
+    use super::layout::{Appearance, Layout, Paper, Plan};
     use super::{DocInfo, Duplex, Orientation, PrinterInfo, Selection, Source, TargetOptions};
 
     const MAX_RANGES: usize = 32;
@@ -177,6 +187,8 @@ mod platform {
     pub struct Target {
         dc: isize,
         selection: Selection,
+        layout: Layout,
+        appearance: Appearance,
         /// Spool to this file instead of the device. Tests use it to drive
         /// a file printer without its save dialog.
         output: Option<PathBuf>,
@@ -199,19 +211,184 @@ mod platform {
         }
     }
 
-    /// The printer's own DEVMODE, with the options the dialog does not show
-    /// (paper size, tray, quality) left as the driver set them.
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    pub struct PaperChoice {
+        id: i16,
+        name: String,
+    }
+
+    impl PaperChoice {
+        // Keep the same DMPAPER ids as Windows so a preset made offline can
+        // be applied to a printer with localized names for the same formats.
+        const STANDARD: [(u32, &'static str, f32, f32); 6] = {
+            use windows::Win32::Graphics::Gdi::{
+                DMPAPER_A3, DMPAPER_A4, DMPAPER_A5, DMPAPER_B5, DMPAPER_LEGAL, DMPAPER_LETTER,
+            };
+            [
+                (DMPAPER_A4, "A4", 210.0, 297.0),
+                (DMPAPER_A3, "A3", 297.0, 420.0),
+                (DMPAPER_A5, "A5", 148.0, 210.0),
+                (DMPAPER_B5, "B5 (JIS)", 182.0, 257.0),
+                (DMPAPER_LETTER, "Letter", 215.9, 279.4),
+                (DMPAPER_LEGAL, "Legal", 215.9, 355.6),
+            ]
+        };
+
+        pub fn standard() -> impl Iterator<Item = Self> {
+            Self::STANDARD.into_iter().map(|(id, name, _, _)| Self {
+                id: id as i16,
+                name: name.into(),
+            })
+        }
+
+        pub fn standard_size(&self, landscape: bool) -> Option<Paper> {
+            Self::STANDARD
+                .into_iter()
+                .find(|&(id, ..)| id as i16 == self.id)
+                .map(|(_, _, w, h)| Paper::standard(w, h, landscape))
+        }
+
+        pub fn matches(&self, other: &Self) -> bool {
+            self == other || (self.id == other.id && self.standard_size(false).is_some())
+        }
+    }
+
+    impl std::fmt::Display for PaperChoice {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.name)
+        }
+    }
+
+    /// Driver-specific IDs and names share an index. The paper name is a
+    /// fixed 64-WCHAR entry and may fill it without a terminating NUL.
+    fn paper_choices(name: PCWSTR, buffer: &[u64]) -> Vec<PaperChoice> {
+        let read = |kind, output| unsafe {
+            DeviceCapabilitiesW(
+                name,
+                PCWSTR::null(),
+                kind,
+                output,
+                Some(devmode_ref(buffer)),
+            )
+        };
+        let count = read(DC_PAPERS, None);
+        if !(1..=65535).contains(&count) || read(DC_PAPERNAMES, None) != count {
+            return Vec::new();
+        }
+        let mut ids = vec![0u16; count as usize];
+        let mut names = vec![0u16; count as usize * 64];
+        if read(DC_PAPERS, Some(PWSTR(ids.as_mut_ptr()))) != count
+            || read(DC_PAPERNAMES, Some(PWSTR(names.as_mut_ptr()))) != count
+        {
+            return Vec::new();
+        }
+        ids.into_iter()
+            .zip(names.as_chunks::<64>().0)
+            .filter_map(|(id, raw)| {
+                let end = raw.iter().position(|c| *c == 0).unwrap_or(raw.len());
+                let name = String::from_utf16_lossy(&raw[..end]).trim().to_owned();
+                (!name.is_empty() && id != 0).then_some(PaperChoice {
+                    id: id as i16,
+                    name,
+                })
+            })
+            .collect()
+    }
+
+    /// Preserve private driver settings such as tray and quality.
     #[derive(Debug, Clone)]
     pub struct DeviceSettings {
         printer: String,
         /// Whether the driver takes two-sided jobs at all.
         duplex: bool,
         devmode: Vec<u64>,
+        paper: [Paper; 2],
+        pub papers: Vec<PaperChoice>,
     }
 
     impl DeviceSettings {
+        pub fn paper_choice(&self) -> Option<PaperChoice> {
+            let id = unsafe { devmode_ref(&self.devmode).Anonymous1.Anonymous1.dmPaperSize };
+            self.papers.iter().find(|p| p.id == id).cloned()
+        }
+
+        pub fn select_paper(&mut self, paper: &PaperChoice) -> Result<(), String> {
+            use windows::Win32::Graphics::Gdi::{
+                DM_FORMNAME, DM_PAPERLENGTH, DM_PAPERSIZE, DM_PAPERWIDTH,
+            };
+            let invalid = crate::i18n::pick("打印机不支持该纸张。", "Unsupported paper size.");
+            if !self.papers.contains(paper) {
+                return Err(invalid.to_owned());
+            }
+            let mut input = self.devmode.clone();
+            let dm = devmode(&mut input);
+            dm.dmFields &= !(DM_FORMNAME | DM_PAPERLENGTH | DM_PAPERWIDTH);
+            dm.dmFields |= DM_PAPERSIZE;
+            dm.Anonymous1.Anonymous1.dmPaperSize = paper.id;
+            let wide_name = wide(self.printer.as_ref());
+            let name = PCWSTR(wide_name.as_ptr());
+            let mut handle = PRINTER_HANDLE::default();
+            let updated = unsafe {
+                OpenPrinterW(name, &mut handle, None).map_err(|e| e.to_string())?;
+                let bytes = DocumentPropertiesW(None, handle, name, None, None, 0);
+                let mut data =
+                    aligned((bytes.max(0) as usize).max(std::mem::size_of_val(input.as_slice())));
+                let rc = DocumentPropertiesW(
+                    None,
+                    handle,
+                    name,
+                    Some(devmode(&mut data)),
+                    Some(devmode_ref(&input)),
+                    (DM_IN_BUFFER | DM_OUT_BUFFER).0,
+                );
+                let _ = ClosePrinter(handle);
+                if rc != 1 {
+                    return Err(invalid.to_owned());
+                }
+                data
+            };
+            if unsafe { devmode_ref(&updated).Anonymous1.Anonymous1.dmPaperSize } != paper.id {
+                return Err(invalid.to_owned());
+            }
+            self.paper = gdi::probe_paper(name, &updated);
+            self.duplex = supports_duplex(name, &updated);
+            self.devmode = updated;
+            Ok(())
+        }
+
         pub fn can_duplex(&self) -> bool {
             self.duplex
+        }
+
+        pub fn paper(&self, orientation: Orientation) -> Paper {
+            let landscape = match orientation {
+                Orientation::Auto => self.driver_orientation() == Orientation::Landscape,
+                Orientation::Portrait => false,
+                Orientation::Landscape => true,
+            };
+            self.paper[usize::from(landscape)]
+        }
+
+        pub fn driver_orientation(&self) -> Orientation {
+            if unsafe {
+                devmode_ref(&self.devmode)
+                    .Anonymous1
+                    .Anonymous1
+                    .dmOrientation
+            } == DMORIENT_LANDSCAPE as i16
+            {
+                Orientation::Landscape
+            } else {
+                Orientation::Portrait
+            }
+        }
+
+        pub fn driver_duplex(&self) -> Duplex {
+            match devmode_ref(&self.devmode).dmDuplex {
+                DMDUP_HORIZONTAL if self.duplex => Duplex::ShortEdge,
+                DMDUP_VERTICAL if self.duplex => Duplex::LongEdge,
+                _ => Duplex::Simplex,
+            }
         }
     }
 
@@ -314,11 +491,14 @@ mod platform {
     ) -> Result<DeviceSettings, String> {
         let size = unsafe { DocumentPropertiesW(None, handle, name, None, None, 0) };
         if size < std::mem::size_of::<DEVMODEW>() as i32 {
-            return Err(crate::i18n::pick(
-                "无法读取打印机设置。",
-                "Could not read the printer settings.",
-            )
-            .into());
+            let error = std::io::Error::last_os_error();
+            return Err(format!(
+                "{} {error}",
+                crate::i18n::pick(
+                    "无法读取打印机设置，请检查驱动或选择其他打印机。",
+                    "Cannot load printer settings. Check the driver or select another printer.",
+                )
+            ));
         }
         let mut buffer = aligned(size as usize);
         let rc = unsafe {
@@ -342,6 +522,8 @@ mod platform {
         Ok(DeviceSettings {
             printer: printer.to_owned(),
             duplex,
+            paper: gdi::probe_paper(name, &buffer),
+            papers: paper_choices(name, &buffer),
             devmode: buffer,
         })
     }
@@ -404,6 +586,8 @@ mod platform {
 
                 settings.devmode = updated;
                 settings.duplex = supports_duplex(PCWSTR(name.as_ptr()), &settings.devmode);
+                settings.paper = gdi::probe_paper(PCWSTR(name.as_ptr()), &settings.devmode);
+                settings.papers = paper_choices(PCWSTR(name.as_ptr()), &settings.devmode);
                 Ok(true)
             })();
 
@@ -485,6 +669,8 @@ mod platform {
         Ok(Some(Target {
             dc: dialog.hDC.0 as isize,
             selection,
+            layout: Layout::default(),
+            appearance: Appearance::default(),
             output: None,
             _devmode: None,
         }))
@@ -522,6 +708,18 @@ mod platform {
             }
 
             dm.Anonymous1.Anonymous1.dmCopies = options.copies.clamp(1, 999) as i16;
+            if options.copies > 1 {
+                dm.dmCollate = if options.collate {
+                    DMCOLLATE_TRUE
+                } else {
+                    DMCOLLATE_FALSE
+                };
+                fields |= DM_COLLATE;
+            }
+            // Folio already imposed the pages. Avoid applying driver N-up a second time.
+            if fields.contains(DM_NUP) {
+                dm.Anonymous2.dmNup = DMNUP_ONEUP;
+            }
             dm.dmFields = fields | DM_COPIES;
         }
 
@@ -543,12 +741,18 @@ mod platform {
         Ok(Target {
             dc: dc.0 as isize,
             selection: options.selection,
+            layout: options.layout,
+            appearance: options.appearance,
             output: None,
             _devmode: Some(buffer),
         })
     }
 
     impl Target {
+        pub(crate) fn print_annotations(&self) -> bool {
+            self.appearance.annotations
+        }
+
         /// Targets a printer by name without showing a dialog.
         #[cfg(test)]
         pub fn printer(
@@ -575,6 +779,8 @@ mod platform {
             Ok(Self {
                 dc: dc.0 as isize,
                 selection,
+                layout: Layout::default(),
+                appearance: Appearance::default(),
                 output,
                 _devmode: None,
             })
@@ -607,8 +813,9 @@ mod platform {
         close: unsafe extern "C" fn(Document),
         load_page: unsafe extern "C" fn(Document, i32) -> Page,
         close_page: unsafe extern "C" fn(Page),
-        page_width: unsafe extern "C" fn(Page) -> f32,
-        page_height: unsafe extern "C" fn(Page) -> f32,
+        bitmap_create: unsafe extern "C" fn(i32, i32, i32, *mut c_void, i32) -> *mut c_void,
+        bitmap_destroy: unsafe extern "C" fn(*mut c_void),
+        render_bitmap: unsafe extern "C" fn(*mut c_void, Page, i32, i32, i32, i32, i32, i32),
         render: unsafe extern "C" fn(HDC, Page, i32, i32, i32, i32, i32, i32),
         _library: libloading::Library,
     }
@@ -637,8 +844,9 @@ mod platform {
                     close: symbol!(b"FPDF_CloseDocument\0"),
                     load_page: symbol!(b"FPDF_LoadPage\0"),
                     close_page: symbol!(b"FPDF_ClosePage\0"),
-                    page_width: symbol!(b"FPDF_GetPageWidthF\0"),
-                    page_height: symbol!(b"FPDF_GetPageHeightF\0"),
+                    bitmap_create: symbol!(b"FPDFBitmap_CreateEx\0"),
+                    bitmap_destroy: symbol!(b"FPDFBitmap_Destroy\0"),
+                    render_bitmap: symbol!(b"FPDF_RenderPageBitmap\0"),
                     render: symbol!(b"FPDF_RenderPage\0"),
                     _library: library,
                 })
@@ -665,8 +873,9 @@ mod platform {
         // PDFium reads from the mapping for as long as the document is open.
         _data: Data,
         target: Target,
-        pages: Vec<u32>,
-        next: usize,
+        plan: Plan,
+        metrics: gdi::Metrics,
+        next: u32,
         started: bool,
         finished: bool,
         cancelled: bool,
@@ -706,6 +915,24 @@ mod platform {
             data: Data,
             cancel: &AtomicBool,
         ) -> Result<Self, String> {
+            let pages = target.selection.resolve(info.pages.len() as u32);
+            let metrics = gdi::Metrics::read(HDC(target.dc as *mut c_void))?;
+            let plan = Plan::new(&info.pages, &pages, metrics.paper, target.layout)?;
+            let mut session = Self::prepare(target, data, plan, metrics)?;
+            if cancel.load(Ordering::Acquire) {
+                session.cancelled = true;
+                return Ok(session);
+            }
+            session.start(info)?;
+            Ok(session)
+        }
+
+        fn prepare(
+            target: Target,
+            data: Data,
+            plan: Plan,
+            metrics: gdi::Metrics,
+        ) -> Result<Self, String> {
             let (pdfium, document) = {
                 let _exclusive = crate::engine::worker::exclusive();
                 let pdfium = Pdfium::load()?;
@@ -727,27 +954,23 @@ mod platform {
                 .into());
             }
 
-            let pages = target.selection.resolve(info.pages.len() as u32);
-
-            let mut session = Self {
+            Ok(Self {
                 pdfium,
                 document,
                 _data: data,
                 target,
-                pages,
+                plan,
+                metrics,
                 next: 0,
                 started: false,
                 finished: false,
                 cancelled: false,
-            };
+            })
+        }
 
-            if cancel.load(Ordering::Acquire) {
-                session.cancelled = true;
-                return Ok(session);
-            }
-
+        fn start(&mut self, info: &DocInfo) -> Result<(), String> {
             let name = wide(info.title.as_ref());
-            let output = session
+            let output = self
                 .target
                 .output
                 .as_ref()
@@ -761,23 +984,25 @@ mod platform {
                 ..Default::default()
             };
 
-            if unsafe { StartDocW(session.dc(), &doc_info) } <= 0 {
-                return Err(crate::i18n::pick(
-                    "打印机未接受任务。",
-                    "Printer did not accept the print job.",
-                )
-                .into());
+            if unsafe { StartDocW(self.dc(), &doc_info) } <= 0 {
+                let error = std::io::Error::last_os_error();
+                return Err(format!(
+                    "{} {error}",
+                    crate::i18n::pick(
+                        "打印机未接受任务。",
+                        "Printer did not accept the print job.",
+                    )
+                ));
             }
-            session.started = true;
-
-            Ok(session)
+            self.started = true;
+            Ok(())
         }
 
         fn dc(&self) -> HDC {
             HDC(self.target.dc as *mut c_void)
         }
 
-        /// Prints one page. Returns progress, or `None` once the job has
+        /// Prints one physical side. Returns progress, or `None` once the job has
         /// been handed to the spooler (or cancelled).
         pub fn step(&mut self, cancel: &AtomicBool) -> Result<Option<(u32, u32)>, String> {
             if self.cancelled || cancel.load(Ordering::Acquire) {
@@ -787,7 +1012,7 @@ mod platform {
 
             let dc = self.dc();
 
-            let Some(index) = self.pages.get(self.next).copied() else {
+            let Some(side) = self.plan.side(self.next) else {
                 if cancel.load(Ordering::Acquire) {
                     self.cancelled = true;
                     return Ok(None);
@@ -810,58 +1035,18 @@ mod platform {
                 );
             }
 
-            {
-                let _exclusive = crate::engine::worker::exclusive();
-                let page = unsafe { (self.pdfium.load_page)(self.document, index as i32) };
-
-                if !page.is_null() {
-                    unsafe {
-                        // Device units of the printable area, whose origin is
-                        // also the origin of the device context.
-                        let area = (
-                            GetDeviceCaps(Some(dc), HORZRES),
-                            GetDeviceCaps(Some(dc), VERTRES),
-                        );
-                        let dpi = (
-                            GetDeviceCaps(Some(dc), LOGPIXELSX) as f32,
-                            GetDeviceCaps(Some(dc), LOGPIXELSY) as f32,
-                        );
-
-                        let mut size = (
-                            (self.pdfium.page_width)(page),
-                            (self.pdfium.page_height)(page),
-                        );
-
-                        // Turn the page when that matches the paper's orientation.
-                        let rotate = (size.0 > size.1) != (area.0 > area.1);
-                        if rotate {
-                            size = (size.1, size.0);
-                        }
-
-                        let natural = (size.0 / 72.0 * dpi.0, size.1 / 72.0 * dpi.1);
-                        // Print at actual size, shrinking only when the page
-                        // would not fit the printable area.
-                        let fit = (area.0 as f32 / natural.0)
-                            .min(area.1 as f32 / natural.1)
-                            .min(1.0);
-                        let width = (natural.0 * fit).round() as i32;
-                        let height = (natural.1 * fit).round() as i32;
-
-                        (self.pdfium.render)(
-                            dc,
-                            page,
-                            (area.0 - width) / 2,
-                            (area.1 - height) / 2,
-                            width,
-                            height,
-                            if rotate { 1 } else { 0 },
-                            FPDF_ANNOT | FPDF_PRINTING,
-                        );
-
-                        (self.pdfium.close_page)(page);
-                    }
+            for item in &side.items {
+                if cancel.load(Ordering::Acquire) {
+                    self.cancelled = true;
+                    return Ok(None);
                 }
+                self.draw_page(item, cancel)?;
             }
+            if cancel.load(Ordering::Acquire) {
+                self.cancelled = true;
+                return Ok(None);
+            }
+            self.metrics.decorate(dc, &side)?;
 
             if unsafe { EndPage(dc) } <= 0 {
                 return Err(
@@ -871,7 +1056,7 @@ mod platform {
 
             self.next += 1;
 
-            Ok(Some((self.next as u32, self.pages.len() as u32)))
+            Ok(Some((self.next, self.plan.count)))
         }
     }
 
@@ -1189,6 +1374,9 @@ mod tests {
                 orientation: Orientation::Landscape,
                 duplex: Duplex::Simplex,
                 copies: 3,
+                collate: true,
+                layout: layout::Layout::default(),
+                appearance: layout::Appearance::default(),
             },
         )
         .expect("open printer");

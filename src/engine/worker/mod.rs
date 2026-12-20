@@ -2,6 +2,8 @@
 
 mod document;
 mod extract;
+#[cfg(windows)]
+pub(crate) mod impose;
 mod jobs;
 mod render;
 #[cfg(test)]

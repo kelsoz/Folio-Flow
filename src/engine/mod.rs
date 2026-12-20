@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub use text::{Anchor, Granularity, Link, PageText, Rect, Target};
+#[cfg(windows)]
+pub(crate) use worker::impose;
 
 #[cfg(test)]
 pub(crate) fn shared_pdfium() -> &'static pdfium_render::prelude::Pdfium {
@@ -115,10 +117,26 @@ pub struct OutlineItem {
 pub struct DocInfo {
     /// Identifies this load; events carry it so stale ones can be dropped.
     pub id: u64,
+    /// Empty for an in-memory document until its first successful save.
     pub path: PathBuf,
     pub title: String,
     pub pages: Vec<PageSize>,
     pub outline: Vec<OutlineItem>,
+}
+
+impl DocInfo {
+    pub fn untitled(&self) -> bool {
+        self.path.as_os_str().is_empty()
+    }
+
+    /// Use only for labels and file chooser suggestions, never as a source.
+    pub fn suggested_path(&self) -> &std::path::Path {
+        if self.untitled() {
+            std::path::Path::new(&self.title)
+        } else {
+            &self.path
+        }
+    }
 }
 
 /// One occurrence of a search query.
@@ -417,6 +435,15 @@ pub(crate) struct ImportRequest {
 }
 
 pub(crate) enum Job {
+    #[cfg(windows)]
+    PrintPreview {
+        preview: print::preview::Request,
+        reply: iced::futures::channel::oneshot::Sender<Result<Bitmap, String>>,
+    },
+    Snapshot {
+        doc: u64,
+        reply: std::sync::mpsc::Sender<Result<Vec<u8>, String>>,
+    },
     Raster {
         request: u64,
         dest: PathBuf,
@@ -438,7 +465,7 @@ pub(crate) enum Job {
         target: print::Target,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
         cancel: Arc<std::sync::atomic::AtomicBool>,
-        emit: Box<dyn Fn(PrintEvent) + Send + 'static>,
+        emit: Arc<dyn Fn(PrintEvent) + Send + Sync + 'static>,
     },
     Save {
         request: u64,
@@ -508,6 +535,23 @@ impl Drop for Guard {
 }
 
 impl Engine {
+    #[cfg(windows)]
+    pub fn print_preview(
+        &self,
+        preview: print::preview::Request,
+    ) -> iced::futures::channel::oneshot::Receiver<Result<Bitmap, String>> {
+        let (reply, receiver) = iced::futures::channel::oneshot::channel();
+        self.with_queue(move |queue| {
+            queue
+                .jobs
+                .retain(|job| !matches!(job, Job::PrintPreview { .. }));
+            if !queue.close && queue.doc == preview.doc {
+                queue.jobs.push_back(Job::PrintPreview { preview, reply });
+            }
+        });
+        receiver
+    }
+
     /// Starts the worker. `emit` is called on the worker thread.
     pub fn spawn(emit: impl Fn(Event) + Send + 'static) -> Self {
         let shared = Arc::new(Shared {
@@ -739,7 +783,7 @@ impl Engine {
         &self,
         target: print::Target,
         cancel: Arc<std::sync::atomic::AtomicBool>,
-        emit: impl Fn(PrintEvent) + Send + 'static,
+        emit: impl Fn(PrintEvent) + Send + Sync + 'static,
     ) -> u64 {
         self.print_with_annotations(target, None, cancel, emit)
     }
@@ -749,7 +793,7 @@ impl Engine {
         target: print::Target,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
         cancel: Arc<std::sync::atomic::AtomicBool>,
-        emit: impl Fn(PrintEvent) + Send + 'static,
+        emit: impl Fn(PrintEvent) + Send + Sync + 'static,
     ) -> u64 {
         let request = next_request_id();
         self.with_queue(|queue| {
@@ -758,7 +802,7 @@ impl Engine {
                 target,
                 annotations,
                 cancel,
-                emit: Box::new(emit),
+                emit: Arc::new(emit),
             })
         });
         request

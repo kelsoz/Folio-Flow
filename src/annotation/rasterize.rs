@@ -859,7 +859,7 @@ fn draw_bubble_to_pixmap(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_text_to_pixmap(
+pub(crate) fn draw_text_to_pixmap(
     pixmap: &mut Pixmap,
     swash_cache: &mut cosmic_text::SwashCache,
     content: &str,

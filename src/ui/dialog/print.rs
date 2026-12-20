@@ -1,9 +1,14 @@
-//! The print dialog: printer, page selection, orientation, two-sided, copies,
-//! and a preview of the pages that will come out.
-//!
-//! The preview shows each page's number and its own shape, so portrait and
-//! landscape pages are told apart at a glance; a cached thumbnail is drawn
-//! into the box when the sidebar already has one.
+//! Print draft and source selection. Paper sides and source thumbnails
+//! deliberately have independent navigation and page numbering.
+
+mod controls;
+mod paper;
+pub mod presets;
+
+use crate::annotation::rasterize::AnnotationExportSnapshot;
+use crate::engine::print::layout::{Appearance, Layout, Mode, Paper, Plan, Scale, Sides};
+use crate::engine::print::preview::Request;
+use std::sync::Arc;
 
 use iced::widget::{
     Column, button, column, container, grid, row, scrollable, space, text, text_input,
@@ -14,7 +19,9 @@ use super::super::theme;
 use super::*;
 use crate::app::{App, Message as AppMessage, Once};
 use crate::engine::PageSize;
-use crate::engine::print::{DeviceSettings, Duplex, Orientation, PrinterInfo, Selection};
+use crate::engine::print::{
+    DeviceSettings, Duplex, Orientation, PaperChoice, PrinterInfo, Selection,
+};
 use crate::i18n::Language;
 
 /// Which pages go to the printer.
@@ -27,8 +34,29 @@ pub enum Scope {
     Range,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Subset {
+    #[default]
+    All,
+    Odd,
+    Even,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Number {
+    Copies,
+    Columns,
+    Rows,
+    Percent,
+    TileScale,
+    Overlap,
+    First,
+    Last,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
+    Preset(presets::Action),
     Scope(Scope),
     Range(String),
     TogglePage(u32),
@@ -36,17 +64,40 @@ pub enum Message {
     Orientation(Orientation),
     Duplex(Duplex),
     Copies(u16),
+    Number(Number, String),
+    Grid(Option<(u8, u8)>),
+    Layout(Layout),
+    Appearance(Appearance),
+    Subset(Subset),
+    Reverse(bool),
+    Collate(bool),
+    Side(u32),
+    Rendered {
+        serial: u64,
+        revision: u64,
+        bitmap: Once<Result<crate::engine::Bitmap, String>>,
+    },
     SelectPrinter(String),
+    SelectPaper(crate::engine::print::PaperChoice),
+    OfflinePaper(PaperChoice),
     Properties,
+    SaveLayout,
+    SaveComments,
+    SaveTo(u64, Option<std::path::PathBuf>),
+    Saving(u64, u32),
+    Saved(u64, Result<std::path::PathBuf, String>),
     Confirm,
     SystemDialog,
     // Results of work sent off the UI thread.
-    Devices(Once<Result<Vec<PrinterInfo>, String>>),
+    Devices(u64, Once<Result<Vec<PrinterInfo>, String>>),
     Device {
+        serial: u64,
+        revision: u64,
         printer: String,
         settings: Once<Result<DeviceSettings, String>>,
     },
     PropertiesDone {
+        serial: u64,
         printer: String,
         settings: Once<Result<Option<DeviceSettings>, String>>,
     },
@@ -70,9 +121,32 @@ pub struct State {
     pub current_page: u32,
     pub printers: Option<Result<Vec<PrinterInfo>, String>>,
     pub selected: String,
+    pub device_revision: u64,
     pub device: Option<Result<DeviceSettings, String>>,
+    offline_paper: PaperChoice,
+    pub presets: presets::Editor,
     pub scope: Scope,
     pub range: String,
+    pub from_organizer: Vec<u32>,
+    pub subset: Subset,
+    pub reverse: bool,
+    pub collate: bool,
+    pub layout: Layout,
+    pub appearance: Appearance,
+    pub annotations: Arc<AnnotationExportSnapshot>,
+    custom_grid: bool,
+    invalid: std::collections::HashMap<Number, String>,
+    pub plan: Option<Arc<Plan>>,
+    pub saving: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub saved_sides: u32,
+    pub choosing: bool,
+    pub comments: bool,
+    pub side: u32,
+    pub revision: u64,
+    requested: Option<(crate::engine::print::layout::Side, Appearance)>,
+    pub image: Option<iced::widget::image::Handle>,
+    pub preview_error: Option<String>,
+    pub validation: Option<String>,
     preview_start: u32,
     pub orientation: Orientation,
     pub duplex: Duplex,
@@ -98,9 +172,32 @@ impl State {
             current_page,
             printers: None,
             selected: prefs.printer.unwrap_or_default(),
+            device_revision: 0,
             device: None,
+            offline_paper: PaperChoice::standard().next().unwrap(),
+            presets: Default::default(),
             scope: Scope::All,
             range: String::new(),
+            from_organizer: Vec::new(),
+            subset: Subset::All,
+            reverse: false,
+            collate: true,
+            layout: Layout::default(),
+            appearance: Appearance::default(),
+            annotations: Arc::default(),
+            custom_grid: false,
+            invalid: Default::default(),
+            plan: None,
+            saving: None,
+            saved_sides: 0,
+            choosing: false,
+            comments: false,
+            side: 0,
+            revision: 0,
+            requested: None,
+            image: None,
+            preview_error: None,
+            validation: None,
             preview_start: 0,
             orientation: prefs.orientation,
             duplex: prefs.duplex,
@@ -128,7 +225,18 @@ impl State {
     }
 
     pub fn pages(&self) -> Vec<u32> {
-        self.selection().resolve(self.page_count)
+        let mut pages = self.selection().resolve(self.page_count);
+        if self.scope == Scope::Range {
+            pages.retain(|page| match self.subset {
+                Subset::All => true,
+                Subset::Odd => page % 2 == 0,
+                Subset::Even => page % 2 == 1,
+            });
+        }
+        if self.reverse {
+            pages.reverse();
+        }
+        pages
     }
 
     pub fn preview_pages(&self) -> std::ops::Range<u32> {
@@ -145,14 +253,18 @@ impl State {
     }
 
     pub fn toggle_page(&mut self, page: u32) {
-        if page >= self.page_count || self.properties_open {
+        if page >= self.page_count || self.busy() {
             return;
         }
         // All is the initial state. The first click starts a manual selection.
         let mut pages = if self.scope == Scope::All {
             Vec::new()
         } else {
-            self.pages()
+            let mut pages = self.pages();
+            if self.reverse {
+                pages.reverse();
+            }
+            pages
         };
         match pages.binary_search(&page) {
             Ok(index) => {
@@ -161,6 +273,7 @@ impl State {
             Err(index) => pages.insert(index, page),
         }
         self.scope = Scope::Range;
+        self.subset = Subset::All;
         self.range = format_range(&pages);
     }
 
@@ -171,9 +284,251 @@ impl State {
     }
 
     pub fn can_print(&self) -> bool {
-        !self.properties_open
+        !self.busy()
             && self.device.as_ref().is_some_and(|device| device.is_ok())
-            && !self.pages().is_empty()
+            && self.plan.is_some()
+            && self.validation.is_none()
+    }
+
+    pub fn can_save_layout(&self) -> bool {
+        !self.busy() && !self.device_pending() && self.plan.is_some()
+    }
+
+    pub fn busy(&self) -> bool {
+        self.properties_open || self.choosing || self.saving.is_some()
+    }
+
+    pub fn output_orientation(&self) -> Orientation {
+        match (self.orientation, self.layout.mode) {
+            (Orientation::Auto, Mode::Booklet) => Orientation::Landscape,
+            (Orientation::Auto, Mode::Multiple) if self.layout.columns != self.layout.rows => {
+                if self.layout.columns > self.layout.rows {
+                    Orientation::Landscape
+                } else {
+                    Orientation::Portrait
+                }
+            }
+            _ => self.orientation,
+        }
+    }
+
+    pub fn output_duplex(&self) -> Duplex {
+        if !self.can_duplex() {
+            return Duplex::Simplex;
+        }
+        match self.layout.mode {
+            Mode::Booklet if self.layout.sides == Sides::Both => {
+                if self.output_orientation() == Orientation::Landscape {
+                    Duplex::ShortEdge
+                } else {
+                    Duplex::LongEdge
+                }
+            }
+            Mode::Booklet | Mode::Poster => Duplex::Simplex,
+            _ => self.duplex,
+        }
+    }
+
+    pub fn paper(&self) -> Paper {
+        let orientation = self.output_orientation();
+        self.device
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map_or_else(
+                || {
+                    let landscape = orientation == Orientation::Landscape;
+                    self.offline_paper
+                        .standard_size(landscape)
+                        .unwrap_or_else(|| Paper::a4(landscape))
+                },
+                |d| d.paper(orientation),
+            )
+    }
+
+    fn number_text(&self, field: Number) -> String {
+        if let Some(raw) = self.invalid.get(&field) {
+            return raw.clone();
+        }
+        match field {
+            Number::Copies => self.copies.to_string(),
+            Number::Columns => self.layout.columns.to_string(),
+            Number::Rows => self.layout.rows.to_string(),
+            Number::Percent => self.layout.percent.to_string(),
+            Number::TileScale => self.layout.poster_percent.to_string(),
+            Number::Overlap => self.layout.overlap_mm.to_string(),
+            Number::First => self.layout.first_sheet.to_string(),
+            Number::Last => self
+                .layout
+                .last_sheet
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn number(&mut self, field: Number, raw: String) {
+        self.invalid.remove(&field);
+        match (field, raw.trim().parse::<u32>()) {
+            (Number::Copies, Ok(n @ 1..=999)) => self.copies = n as u16,
+            (Number::Columns, Ok(n @ 1..=10)) => self.layout.columns = n as u8,
+            (Number::Rows, Ok(n @ 1..=10)) => self.layout.rows = n as u8,
+            (Number::Percent, Ok(n @ 1..=1000)) => self.layout.percent = n as u16,
+            (Number::TileScale, Ok(n @ 1..=1000)) => self.layout.poster_percent = n as u16,
+            (Number::Overlap, Ok(n @ 0..=100)) => self.layout.overlap_mm = n as u16,
+            (Number::First, Ok(n)) if n > 0 => self.layout.first_sheet = n,
+            (Number::Last, _) if raw.trim().is_empty() => self.layout.last_sheet = None,
+            (Number::Last, Ok(n)) if n > 0 => self.layout.last_sheet = Some(n),
+            _ => {
+                self.invalid.insert(field, raw);
+            }
+        }
+    }
+
+    pub fn change(&mut self, message: Message) {
+        if self.busy() {
+            return;
+        }
+        self.error = None;
+        let mut reset = true;
+        match message {
+            Message::Scope(scope) => {
+                self.scope = scope;
+                self.subset = Subset::All;
+            }
+            Message::TogglePage(page) => self.toggle_page(page),
+            Message::Range(value) => {
+                self.range = value;
+                self.scope = Scope::Range;
+            }
+            Message::Orientation(value) => self.orientation = value,
+            Message::OfflinePaper(value)
+                if !self.device_pending() && !matches!(self.device, Some(Ok(_))) =>
+            {
+                self.offline_paper = value;
+            }
+            Message::Duplex(value) => {
+                self.duplex = value;
+                reset = false;
+            }
+            Message::Copies(value) => {
+                self.copies = value.clamp(1, 999);
+                self.invalid.remove(&Number::Copies);
+                reset = false;
+            }
+            Message::Collate(value) => {
+                self.collate = value;
+                reset = false;
+            }
+            Message::Subset(value) => self.subset = value,
+            Message::Reverse(value) => self.reverse = value,
+            Message::Number(field, value) => {
+                self.number(field, value);
+                reset = field != Number::Copies;
+            }
+            Message::Grid(value) => {
+                self.custom_grid = value.is_none();
+                if let Some((cols, rows)) = value {
+                    self.layout.columns = cols;
+                    self.layout.rows = rows;
+                    self.invalid.remove(&Number::Columns);
+                    self.invalid.remove(&Number::Rows);
+                }
+            }
+            Message::Layout(value) => {
+                reset = self.layout.mode != value.mode || self.layout.sides != value.sides;
+                if self.layout.mode != value.mode {
+                    self.invalid.retain(|key, _| *key == Number::Copies);
+                }
+                if value.scale != Scale::Custom {
+                    self.invalid.remove(&Number::Percent);
+                }
+                self.layout = value;
+            }
+            Message::Appearance(value) => {
+                self.appearance = value;
+                reset = false;
+            }
+            Message::Side(index) => {
+                self.side = index;
+                reset = false;
+            }
+            _ => return,
+        }
+        if reset {
+            self.side = 0;
+        }
+    }
+
+    fn build_plan(&self, sizes: &[PageSize], lang: Language) -> Result<Plan, String> {
+        if let Some(field) = self.invalid.keys().next() {
+            return Err(match field {
+                Number::Copies => lang.pick("份数应为 1–999。", "Enter 1–999 copies."),
+                Number::Columns | Number::Rows => {
+                    lang.pick("列数和行数应为 1–10。", "Use 1–10 columns and rows.")
+                }
+                Number::Percent | Number::TileScale => {
+                    lang.pick("缩放比例应为 1–1000%。", "Enter a scale of 1–1000%.")
+                }
+                Number::Overlap => {
+                    lang.pick("重叠宽度应为 0–100 毫米。", "Use an overlap of 0–100 mm.")
+                }
+                Number::First | Number::Last => {
+                    lang.pick("请填写有效的纸张编号。", "Enter valid sheet numbers.")
+                }
+            }
+            .to_owned());
+        }
+        if self.scope == Scope::Range && parse_range(&self.range, self.page_count).is_none() {
+            return Err(lang
+                .pick(
+                    "页码无效，请按 1-3, 5 的格式输入。",
+                    "Invalid page range. Try 1-3, 5.",
+                )
+                .to_owned());
+        }
+        Plan::new(sizes, &self.pages(), self.paper(), self.layout)
+    }
+
+    pub fn refresh(&mut self, sizes: &[PageSize], lang: Language) -> Option<Request> {
+        self.validation = None;
+        let plan = match self.build_plan(sizes, lang) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.plan = None;
+                self.revision = self.revision.wrapping_add(1);
+                self.preview_error = None;
+                self.image = None;
+                self.requested = None;
+                self.validation = Some(error);
+                return None;
+            }
+        };
+        self.side = self.side.min(plan.count - 1);
+        self.plan = Some(Arc::new(plan));
+        self.preview_request()
+    }
+
+    fn preview_request(&mut self) -> Option<Request> {
+        let side = self.plan.as_ref()?.side(self.side)?;
+        // The source and annotation snapshot are fixed for this dialog.
+        // Copies, collation and duplex may change without touching the image.
+        if self.preview_error.is_none()
+            && self
+                .requested
+                .as_ref()
+                .is_some_and(|(old, appearance)| old == &side && appearance == &self.appearance)
+        {
+            return None;
+        }
+        self.revision = self.revision.wrapping_add(1);
+        self.requested = Some((side.clone(), self.appearance));
+        self.preview_error = None;
+        self.image = None;
+        Some(Request {
+            doc: self.doc,
+            side,
+            appearance: self.appearance,
+            annotations: Arc::clone(&self.annotations),
+        })
     }
 }
 
@@ -207,13 +562,15 @@ pub fn parse_range(raw: &str, page_count: u32) -> Option<Vec<u32>> {
         return Some(Vec::new());
     }
 
-    let mut pages = Vec::new();
+    // Merge overlapping intervals before expansion. Repeating a long
+    // range should never allocate a copy of the document for every repeat.
+    let mut ranges = Vec::new();
     for part in raw
-        .split(',')
+        .split([',', '，', '、'])
         .map(str::trim)
         .filter(|part| !part.is_empty())
     {
-        let (from, to) = match part.split_once('-') {
+        let (from, to) = match part.split_once(['-', '–', '—']) {
             Some((from, to)) => {
                 let from: u32 = from.trim().parse().ok()?;
                 let to = match to.trim() {
@@ -231,11 +588,16 @@ pub fn parse_range(raw: &str, page_count: u32) -> Option<Vec<u32>> {
         if from == 0 || to < from || to > page_count {
             return None;
         }
-        pages.extend((from - 1)..to);
+        ranges.push((from - 1, to));
     }
 
-    pages.sort_unstable();
-    pages.dedup();
+    ranges.sort_unstable();
+    let mut pages = Vec::new();
+    let mut end: u32 = 0;
+    for (start, to) in ranges {
+        pages.extend(end.max(start)..to);
+        end = end.max(to);
+    }
     Some(pages)
 }
 
@@ -270,223 +632,95 @@ pub(super) fn view_print<'a>(
         .print
         .as_ref()
         .expect("print state");
-    let enabled = !state.properties_open;
+    let enabled = !state.busy();
     let pages = state.pages();
 
-    let mut settings = column![].spacing(16).width(Fill).push(field(
-        row![
-            note(lang.pick("打印机", "Printer"), p),
-            space().width(Fill),
-            properties_button(p, lang, state, enabled),
-        ]
-        .align_y(Center)
-        .into(),
-        printer_list(app, state, p, lang, enabled),
-    ));
-
-    settings = settings.push(field(
-        dimension_label(
-            lang.pick("页面范围", "Pages"),
-            count_note(lang, pages.len()),
-            p,
-        ),
-        scope_control(state, p, lang),
-    ));
-
-    if state.scope == Scope::Range {
-        settings = settings.push(field(
-            note(range_hint(lang), p),
-            text_input(range_hint(lang), &state.range)
-                .on_input(move |value| event(Message::Range(value)))
-                .padding([7, 9])
-                .size(theme::TEXT_CHROME)
-                .style(move |_, status| theme::input(p, status)),
-        ));
-        if parse_range(&state.range, state.page_count).is_none() {
-            settings = settings.push(
-                text(lang.pick(
-                    "页码写法无效，请使用 1-3, 5 这样的格式。",
-                    "Invalid pages; use a form like 1-3, 5.",
-                ))
-                .size(theme::TEXT_CHROME)
-                .color(p.danger),
-            );
-        }
-    }
-
-    settings = settings
-        .push(field(
-            note(lang.pick("方向", "Orientation"), p),
-            segment(
-                vec![
-                    choice(
-                        lang.pick("自动", "Auto"),
-                        state.orientation == Orientation::Auto,
-                        enabled,
-                        event(Message::Orientation(Orientation::Auto)),
-                        p,
-                    ),
-                    choice(
-                        lang.pick("纵向", "Portrait"),
-                        state.orientation == Orientation::Portrait,
-                        enabled,
-                        event(Message::Orientation(Orientation::Portrait)),
-                        p,
-                    ),
-                    choice(
-                        lang.pick("横向", "Landscape"),
-                        state.orientation == Orientation::Landscape,
-                        enabled,
-                        event(Message::Orientation(Orientation::Landscape)),
-                        p,
-                    ),
-                ],
-                p,
-            ),
-        ))
-        .push(field(
-            note(lang.pick("双面打印", "Two-sided"), p),
-            segment(
-                vec![
-                    choice(
-                        lang.pick("单面", "Single"),
-                        state.duplex == Duplex::Simplex,
-                        enabled,
-                        event(Message::Duplex(Duplex::Simplex)),
-                        p,
-                    ),
-                    choice(
-                        lang.pick("双面（长边）", "Long edge"),
-                        state.duplex == Duplex::LongEdge,
-                        enabled && state.can_duplex(),
-                        event(Message::Duplex(Duplex::LongEdge)),
-                        p,
-                    ),
-                    choice(
-                        lang.pick("双面（短边）", "Short edge"),
-                        state.duplex == Duplex::ShortEdge,
-                        enabled && state.can_duplex(),
-                        event(Message::Duplex(Duplex::ShortEdge)),
-                        p,
-                    ),
-                ],
-                p,
-            ),
-        ))
-        .push(
-            row![
-                text(lang.pick("份数", "Copies"))
-                    .size(theme::TEXT_UI)
-                    .width(Fill),
-                copies_control(state.copies, enabled, p),
-            ]
-            .align_y(Center),
-        );
-
-    if !state.can_duplex() && state.device.as_ref().is_some_and(|device| device.is_ok()) {
-        settings = settings.push(note(
-            lang.pick(
-                "此打印机不支持自动双面打印。",
-                "This printer does not support two-sided printing.",
-            ),
-            p,
-        ));
-    }
-
-    if state.properties_open {
-        settings = settings.push(note(
-            lang.pick("正在打印机属性中调整…", "Adjusting in printer properties…"),
-            p,
-        ));
-    }
-
-    if let Some(error) = state.error.as_deref() {
-        settings = settings.push(text(error).size(theme::TEXT_CHROME).color(p.danger));
-    }
-
-    let wide = panel_width >= 760.0;
-    let preview_height = if wide {
-        (window_height - 252.0).clamp(220.0, 620.0)
+    let wide = panel_width >= 730.0;
+    let height = (window_height - 250.0).clamp(300.0, 660.0);
+    let settings = controls::view(state, p, lang);
+    let preview = paper::view(app, state, &pages, if wide { height } else { 430.0 });
+    let body: Element<'a, AppMessage> = if wide {
+        let controls_width = ((panel_width - 72.0) * 0.52).clamp(390.0, 462.0);
+        let settings = scrollable(container(settings).width(Fill).padding(Padding {
+            right: 14.0,
+            ..Padding::ZERO
+        }))
+        .width(controls_width)
+        .height(height)
+        .style(move |_, status| theme::scroller(p, status));
+        row![settings, preview].spacing(20).into()
     } else {
-        240.0
+        column![settings, preview].spacing(20).into()
     };
-    let mut header = row![
-        note(lang.pick("打印预览", "Print preview"), p),
-        space().width(Fill)
-    ]
-    .align_y(Center)
-    .spacing(6);
-    if state.page_count > PREVIEW_PAGE_LIMIT {
-        let group = state.preview_pages();
-        let step = |label: &'static str, start: Option<u32>| {
+
+    let mut footer = row![].spacing(8).align_y(Center);
+    if state.saving.is_some() {
+        let total = if state.comments {
+            state.pages().len() as u32
+        } else {
+            state.plan.as_ref().map_or(0, |plan| plan.count)
+        };
+        footer = footer.push(note(
+            format!(
+                "{}  {} / {total}",
+                if state.comments {
+                    lang.pick("正在汇总注释…", "Summarizing comments…")
+                } else {
+                    lang.pick("正在保存排版 PDF…", "Saving layout PDF…")
+                },
+                state.saved_sides
+            ),
+            p,
+        ));
+    } else {
+        let secondary = |label, message, available: bool| {
             button(text(label).size(theme::TEXT_CHROME))
-                .padding([2, 8])
-                .on_press_maybe(
-                    start
-                        .filter(|_| enabled)
-                        .map(|n| event(Message::PreviewStart(n))),
-                )
+                .padding([8, 9])
+                .on_press_maybe((enabled && available).then_some(event(message)))
                 .style(move |_, status| theme::ghost_button(p, status, false))
         };
-        header = header
-            .push(step("‹", group.start.checked_sub(PREVIEW_PAGE_LIMIT)))
-            .push(
-                text(format!(
-                    "{}–{} / {}",
-                    group.start + 1,
-                    group.end,
-                    state.page_count
-                ))
-                .size(theme::TEXT_CAPTION)
-                .color(p.muted),
-            )
-            .push(step(
-                "›",
-                (group.end < state.page_count).then_some(group.end),
+        footer = footer
+            .push(secondary(
+                lang.pick("系统打印…", "System dialog…"),
+                Message::SystemDialog,
+                true,
+            ))
+            .push(secondary(
+                lang.pick("保存排版 PDF…", "Save layout PDF…"),
+                Message::SaveLayout,
+                state.can_save_layout(),
             ));
-    } else {
-        header = header.push(
-            text(lang.pick("点击缩略图选页", "Click thumbnails to select pages"))
-                .size(theme::TEXT_CAPTION)
-                .color(p.muted),
-        );
     }
-    let preview_pane = column![header, preview(app, state, &pages, p, preview_height)]
-        .spacing(10)
-        .width(Fill);
-    let body: Element<'a, AppMessage> = if wide {
-        row![settings.width(400), preview_pane].spacing(28).into()
+    let actions = row![
+        space().width(Fill),
+        secondary_button(
+            p,
+            lang.pick("取消", "Cancel"),
+            AppMessage::Dialog(super::Message::Close),
+        ),
+        button(
+            text(lang.pick("打印", "Print"))
+                .size(theme::TEXT_CHROME)
+                .font(super::super::strong())
+        )
+        .padding([8, 20])
+        .on_press_maybe(state.can_print().then_some(event(Message::Confirm)))
+        .style(
+            move |_, status| if matches!(status, button::Status::Disabled) {
+                theme::ghost_button(p, status, false)
+            } else {
+                theme::primary_button(p, status)
+            }
+        ),
+    ]
+    .spacing(8)
+    .align_y(Center);
+    let content = content.push(body).push(rule(p));
+    if panel_width < 526.0 {
+        content.push(footer).push(actions)
     } else {
-        column![settings, preview_pane].spacing(20).into()
-    };
-
-    content.push(body).push(rule(p)).push(
-        row![
-            button(
-                text(lang.pick("使用系统打印对话框", "Use system print dialog"))
-                    .size(theme::TEXT_CHROME)
-            )
-            .padding([8, 12])
-            .on_press_maybe(enabled.then_some(event(Message::SystemDialog)))
-            .style(move |_, status| theme::ghost_button(p, status, false)),
-            space().width(Fill),
-            secondary_button(
-                p,
-                lang.pick("取消", "Cancel"),
-                AppMessage::Dialog(super::Message::Close),
-            ),
-            button(
-                text(lang.pick("打印", "Print"))
-                    .size(theme::TEXT_CHROME)
-                    .font(super::super::strong())
-            )
-            .padding([8, 20])
-            .on_press_maybe(state.can_print().then_some(event(Message::Confirm)))
-            .style(move |_, status| theme::primary_button(p, status)),
-        ]
-        .spacing(8)
-        .align_y(Center),
-    )
+        content.push(footer.push(actions.width(Fill)))
+    }
 }
 
 const PREVIEW_PAGE_LIMIT: u32 = 240;
@@ -504,12 +738,17 @@ fn preview<'a>(
     let cells = state.preview_pages().map(|page| {
         let size = sizes.and_then(|sizes| sizes.get(page as usize)).copied();
         let thumbnail = app.tab.viewer.thumbnail(page).cloned();
-        let selected = state.scope != Scope::All && pages.binary_search(&page).is_ok();
-        page_cell(page, size, thumbnail, selected, !state.properties_open, p)
+        let selected = state.scope != Scope::All
+            && if state.reverse {
+                pages.binary_search_by(|n| page.cmp(n)).is_ok()
+            } else {
+                pages.binary_search(&page).is_ok()
+            };
+        page_cell(page, size, thumbnail, selected, !state.busy(), p)
     });
     let flow = grid(cells)
-        .fluid(140.0)
-        .spacing(10)
+        .fluid(74.0)
+        .spacing(6)
         .height(grid::Sizing::EvenlyDistribute(Length::Shrink));
 
     container(
@@ -518,7 +757,7 @@ fn preview<'a>(
             .height(Fill)
             .style(move |_, status| theme::scroller(p, status)),
     )
-    .padding(16)
+    .padding(8)
     .width(Fill)
     .height(height)
     .style(move |_| container::Style {
@@ -540,8 +779,8 @@ fn page_cell<'a>(
     enabled: bool,
     p: theme::Palette,
 ) -> Element<'a, AppMessage> {
-    const MAX_WIDTH: f32 = 124.0;
-    const MAX_HEIGHT: f32 = 152.0;
+    const MAX_WIDTH: f32 = 60.0;
+    const MAX_HEIGHT: f32 = 62.0;
     let (width, height) = match size {
         Some(size) if size.width > 0.0 && size.height > 0.0 => {
             crate::ui::organizer::fit_page(size, MAX_WIDTH, MAX_HEIGHT)
@@ -597,83 +836,6 @@ fn page_cell<'a>(
             style
         })
         .into()
-}
-
-fn printer_list<'a>(
-    app: &'a App,
-    state: &State,
-    p: theme::Palette,
-    lang: Language,
-    enabled: bool,
-) -> Element<'a, AppMessage> {
-    let _ = app;
-    match &state.printers {
-        None => note(lang.pick("正在读取打印机…", "Reading printers…"), p),
-        Some(Err(error)) => text(error.clone())
-            .size(theme::TEXT_CHROME)
-            .color(p.danger)
-            .into(),
-        Some(Ok(printers)) if printers.is_empty() => {
-            note(lang.pick("没有找到可用的打印机。", "No printers found."), p)
-        }
-        Some(Ok(printers)) => {
-            let mut list = column![].spacing(4).width(Fill);
-            for printer in printers {
-                list = list.push(printer_row(
-                    printer,
-                    printer.name == state.selected,
-                    enabled,
-                    p,
-                    lang,
-                ));
-            }
-            container(scrollable(list).style(move |_, status| theme::scroller(p, status)))
-                .max_height(96)
-                .into()
-        }
-    }
-}
-
-fn printer_row<'a>(
-    printer: &PrinterInfo,
-    active: bool,
-    enabled: bool,
-    p: theme::Palette,
-    lang: Language,
-) -> Element<'a, AppMessage> {
-    let message = event(Message::SelectPrinter(printer.name.clone()));
-    button(
-        row![
-            text(printer.name.clone())
-                .size(theme::TEXT_CHROME)
-                .line_height(1.5)
-                .width(Fill),
-            if printer.is_default {
-                text(lang.pick("默认", "Default"))
-                    .size(theme::TEXT_CAPTION)
-                    .color(p.muted)
-            } else {
-                text("").size(theme::TEXT_CAPTION)
-            }
-        ]
-        .align_y(Center),
-    )
-    .padding([7, 10])
-    .width(Fill)
-    .on_press_maybe(enabled.then_some(message))
-    .style(move |_, status| {
-        let mut style = theme::ghost_button(p, status, false);
-        if active {
-            style.background = Some(p.accent_soft.into());
-        }
-        style.border = iced::Border {
-            color: if active { p.accent } else { p.border },
-            width: 1.0,
-            radius: p.radii().control.into(),
-        };
-        style
-    })
-    .into()
 }
 
 fn properties_button<'a>(
@@ -737,31 +899,6 @@ fn scope_control<'a>(state: &State, p: theme::Palette, lang: Language) -> Elemen
     )
 }
 
-fn copies_control<'a>(copies: u16, enabled: bool, p: theme::Palette) -> Element<'a, AppMessage> {
-    let step = move |label: &'static str, value: u16, enabled: bool| {
-        button(text(label).size(theme::TEXT_CHROME))
-            .padding([2, 9])
-            .on_press_maybe(enabled.then_some(event(Message::Copies(value))))
-            .style(move |_, status| theme::ghost_button(p, status, false))
-    };
-
-    row![
-        step("−", copies.saturating_sub(1), enabled && copies > 1),
-        container(
-            text(copies)
-                .size(theme::TEXT_CHROME)
-                .width(28)
-                .align_x(Center)
-        )
-        .align_y(Center)
-        .center_y(28.0),
-        step("+", copies.saturating_add(1), enabled && copies < 999),
-    ]
-    .spacing(2)
-    .align_y(Center)
-    .into()
-}
-
 fn range_hint(lang: Language) -> &'static str {
     lang.pick("例如 1-3, 5", "e.g. 1-3, 5")
 }
@@ -782,6 +919,10 @@ mod tests {
 
     #[test]
     fn range_parsing_accepts_lists_and_open_ends() {
+        assert_eq!(
+            parse_range("4-8, 1-4, 6-7, 2-, 10", 10),
+            Some((0..10).collect())
+        );
         assert_eq!(parse_range("1-3, 5", 10), Some(vec![0, 1, 2, 4]));
         assert_eq!(parse_range("3", 10), Some(vec![2]));
         assert_eq!(parse_range("7-", 10), Some(vec![6, 7, 8, 9]));
@@ -858,5 +999,43 @@ mod tests {
         assert_eq!(state.pages(), vec![0, 2, 4]);
         state.scope = Scope::Even;
         assert_eq!(state.pages(), vec![1, 3, 5]);
+    }
+
+    #[test]
+    fn reverse_range_and_subset_are_composed_before_imposition() {
+        let mut s = state(12, 1);
+        s.change(Message::Range("3–7、9，11-".into()));
+        s.change(Message::Subset(Subset::Odd));
+        s.change(Message::Reverse(true));
+        assert_eq!(s.pages(), [10, 8, 6, 4, 2]);
+        s.change(Message::TogglePage(4));
+        assert_eq!(s.pages(), [10, 8, 6, 2]);
+        s.change(Message::Scope(Scope::All));
+        s.change(Message::Layout(Layout {
+            mode: Mode::Multiple,
+            ..Default::default()
+        }));
+        assert_eq!(s.output_orientation(), Orientation::Landscape);
+        s.change(Message::Grid(None));
+        s.change(Message::Number(Number::Columns, "0".into()));
+        let sizes = [PageSize {
+            width: 612.0,
+            height: 792.0,
+        }; 12];
+        assert!(s.refresh(&sizes, Language::En).is_none());
+        s.change(Message::Grid(Some((2, 3))));
+        assert_eq!(s.output_orientation(), Orientation::Portrait);
+        assert_eq!(s.refresh(&sizes, Language::En).unwrap().side.items.len(), 6);
+        assert_eq!(s.plan.as_ref().unwrap().count, 2);
+        let revision = s.revision;
+        s.change(Message::Copies(3));
+        assert!(s.refresh(&sizes, Language::En).is_none());
+        assert_eq!(
+            s.revision, revision,
+            "keep the pending preview when only copies change"
+        );
+        s.change(Message::Side(1));
+        assert!(s.refresh(&sizes, Language::En).is_some());
+        assert_ne!(s.revision, revision);
     }
 }

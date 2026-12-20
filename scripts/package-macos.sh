@@ -44,7 +44,6 @@ lipo -create \
     -output "$APP/Contents/MacOS/libpdfium.dylib"
 install_name_tool -id "@executable_path/libpdfium.dylib" "$APP/Contents/MacOS/libpdfium.dylib"
 
-cp "$ROOT/assets/icon/Assets.car" "$APP/Contents/Resources/Assets.car"
 cp "$ROOT/assets/icon/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/assets/icon/PdfDocIcon.icns" "$APP/Contents/Resources/PdfDocIcon.icns"
 cp "$ROOT/assets/icon/WordDocIcon.icns" "$APP/Contents/Resources/WordDocIcon.icns"
@@ -172,8 +171,6 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>CFBundleExecutable</key>
     <string>Folio Flow</string>
     <key>CFBundleIconFile</key>
-    <string>AppIcon</string>
-    <key>CFBundleIconName</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.kelsoz.folio-flow</string>

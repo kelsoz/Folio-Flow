@@ -99,6 +99,16 @@ impl App {
     }
 
     pub(super) fn dialog_close(&mut self) {
+        #[cfg(windows)]
+        if let Some(cancel) = self
+            .dialog
+            .as_ref()
+            .and_then(|d| d.print.as_ref())
+            .and_then(|s| s.saving.as_ref())
+        {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+            return;
+        }
         if self
             .dialog
             .as_ref()

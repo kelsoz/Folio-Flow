@@ -21,21 +21,7 @@ impl App {
         if self.tab.annotation.commit_text_edit() {
             self.record_annotation_undo();
         }
-        self.tab.annotation.export_snapshot(
-            self.tab.viewer_order.as_sources(),
-            |source| self.tab.edits.current().rotation_of(source),
-            |source| {
-                self.tab
-                    .edits
-                    .current()
-                    .crop_of(source)
-                    .unwrap_or(crate::engine::NormalizedCrop::FULL)
-            },
-            |slot| {
-                let sz = self.tab.viewer.size(slot);
-                Size::new(sz.width, sz.height)
-            },
-        )
+        self.tab.annotation_snapshot()
     }
 
     pub(super) fn save_reading(&mut self) {
@@ -612,7 +598,19 @@ impl App {
     }
 
     pub fn document_busy(&self) -> bool {
-        self.tab.pending_edit.is_some() || self.tab.pending_job.is_some()
+        if self.tab.pending_edit.is_some() || self.tab.pending_job.is_some() {
+            return true;
+        }
+        #[cfg(windows)]
+        if self
+            .dialog
+            .as_ref()
+            .and_then(|dialog| dialog.print.as_ref())
+            .is_some_and(|s| s.saving.is_some())
+        {
+            return true;
+        }
+        false
     }
 
     /// Whether switching away from or closing the active tab must wait for an

@@ -7,6 +7,8 @@ mod find;
 mod input;
 mod organizer;
 mod preferences;
+#[cfg(windows)]
+mod print_pdf;
 mod sidebar;
 mod tabs;
 mod view_nav;

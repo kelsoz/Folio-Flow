@@ -272,6 +272,25 @@ impl TabSession {
         self.viewer.document().is_some() && (self.edits.dirty() || self.annotation.is_dirty())
     }
 
+    pub(super) fn annotation_snapshot(
+        &self,
+    ) -> crate::annotation::rasterize::AnnotationExportSnapshot {
+        self.annotation.export_snapshot(
+            self.viewer_order.as_sources(),
+            |source| self.edits.current().rotation_of(source),
+            |source| {
+                self.edits
+                    .current()
+                    .crop_of(source)
+                    .unwrap_or(engine::NormalizedCrop::FULL)
+            },
+            |slot| {
+                let sz = self.viewer.size(slot);
+                iced::Size::new(sz.width, sz.height)
+            },
+        )
+    }
+
     pub fn document_path(&self) -> Option<&Path> {
         self.viewer
             .document()
@@ -333,7 +352,7 @@ impl TabSlot {
             .map_or(self.demo_dirty, TabSession::is_dirty)
     }
 
-    fn effective_path<'a>(&'a self, sessions: &'a TabSessions) -> Option<&'a Path> {
+    pub(super) fn effective_path<'a>(&'a self, sessions: &'a TabSessions) -> Option<&'a Path> {
         sessions
             .get(self.id)
             .and_then(TabSession::document_path)

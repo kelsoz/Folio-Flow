@@ -21,12 +21,33 @@ impl App {
                     .add_filter(lang.pick("图片", "Images"), crate::formats::IMAGES)
                     .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"])
                     .add_filter(lang.pick("所有文件", "All Files"), &["*"])
-                    .pick_file()
+                    .pick_files()
                     .await
-                    .map(|file| file.path().to_path_buf())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|file| file.path().to_owned())
+                    .collect::<Vec<_>>()
             },
-            Message::Open,
+            |mut paths| match paths.len() {
+                0 | 1 => Message::Open(paths.pop()),
+                _ => Message::OpenFiles(paths),
+            },
         )
+    }
+
+    pub(super) fn handle_open_files(&mut self, paths: Vec<PathBuf>) -> Task<Message> {
+        let mut paths = paths.into_iter();
+        let Some(first) = paths.next() else {
+            return Task::none();
+        };
+        let task = self.request_open(first);
+        // Match Explorer multi-open. Only load the foreground document now.
+        for path in paths {
+            if cfg!(test) || !crate::instance::try_activate_existing_document(&path) {
+                self.open_in_background_tab(path);
+            }
+        }
+        task
     }
 
     pub(super) fn handle_rotate(&mut self, quarter_turns: i8) {
@@ -392,7 +413,7 @@ impl App {
             return Task::none();
         }
         let stem = doc
-            .path
+            .suggested_path()
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document".into());
@@ -485,7 +506,7 @@ impl App {
         if self.tab.annotation.commit_text_edit() {
             self.record_annotation_undo();
         }
-        if crate::formats::is_derived(&doc.path) {
+        if doc.untitled() || crate::formats::is_derived(&doc.path) {
             return if self.is_dirty() {
                 self.handle(Message::SaveAs)
             } else {
@@ -540,7 +561,7 @@ impl App {
         let suggested = if crate::formats::is_derived(&doc.path) {
             doc.path.with_extension("pdf")
         } else {
-            doc.path.clone()
+            doc.suggested_path().to_owned()
         };
         let name = suggested
             .file_name()
@@ -583,13 +604,30 @@ impl App {
             self.jobs.leave_after_save = false;
             self.jobs.leave_action = None;
         }
-        if let Some(path) = path {
+        if let Some(mut path) = path {
             if self.document().is_none_or(|current| current.id != doc)
                 || self.jobs.dialog_serial != serial
                 || self.document_busy()
                 || self.tab.opening.is_some()
             {
                 return;
+            }
+            if self.document().is_some_and(|info| info.untitled()) {
+                if path.extension().is_none() {
+                    path.set_extension("pdf");
+                }
+                if !crate::formats::is_pdf(&path) || self.find_tab_by_path(&path).is_some() {
+                    self.jobs.leave_after_save = false;
+                    self.jobs.leave_action = None;
+                    self.notify(
+                        self.language.pick(
+                            "请另选一个 PDF 文件名，不能覆盖已打开的文档。",
+                            "Choose a PDF file name that is not already open.",
+                        ),
+                        Tone::Error,
+                    );
+                    return;
+                }
             }
             self.close_more_menu();
             self.toast = Some(Toast {
@@ -622,6 +660,11 @@ impl App {
         match choice {
             LeaveChoice::Discard => {
                 let action = self.jobs.leave_action.take().unwrap();
+                if matches!(action, LeaveAction::Close)
+                    && let Some(tab) = self.active_tab_id
+                {
+                    self.jobs.discarded_on_close.insert(tab);
+                }
                 self.finish_leave(action)
             }
             LeaveChoice::Save => {

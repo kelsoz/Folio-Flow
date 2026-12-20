@@ -1102,6 +1102,11 @@ fn more_menu(app: &App, available_width: f32) -> Element<'_, Message> {
                 ready.then_some(Message::Print),
             ),
             primary_item(
+                lang.pick("合并文档…", "Merge Documents…"),
+                "",
+                (ready && app.can_merge_documents()).then_some(Message::MergeDocuments),
+            ),
+            primary_item(
                 lang.pick("压缩 PDF…", "Compress PDF…"),
                 "",
                 ready.then_some(Message::Compact),
@@ -1207,6 +1212,7 @@ fn recent_submenu(app: &App, width: f32) -> Element<'_, Message> {
             .tab
             .viewer
             .document()
+            .filter(|doc| !doc.untitled())
             .map(|doc| crate::instance::normalize_document_key(&doc.path));
 
         for (path, label) in listed.iter().zip(labels) {

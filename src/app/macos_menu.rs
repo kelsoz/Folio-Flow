@@ -27,6 +27,7 @@ pub enum MenuCommand {
     CloseTab,
     Export,
     Compact,
+    MergeDocuments,
     Print,
     Undo,
     Redo,
@@ -70,6 +71,7 @@ impl MenuCommand {
             Self::SaveAs => Some(Message::SaveAs),
             Self::Export => Some(Message::Export),
             Self::Compact => Some(Message::Compact),
+            Self::MergeDocuments => Some(Message::MergeDocuments),
             Self::Print => Some(Message::Print),
             Self::Undo => Some(Message::Undo),
             Self::Redo => Some(Message::Redo),
@@ -135,6 +137,7 @@ impl MenuCommand {
             Self::ToggleImmersive => 41,
             Self::StartPresentation => 42,
             Self::MergeAllWindows => 43,
+            Self::MergeDocuments => 44,
             Self::OpenRecent(index) => RECENT_TAG_BASE + index as isize,
         }
     }
@@ -181,6 +184,7 @@ impl MenuCommand {
             41 => Self::ToggleImmersive,
             42 => Self::StartPresentation,
             43 => Self::MergeAllWindows,
+            44 => Self::MergeDocuments,
             _ => return None,
         })
     }
@@ -207,6 +211,7 @@ pub struct MenuState {
     pub presenting: bool,
     pub dialog_open: bool,
     pub can_merge_windows: bool,
+    pub can_merge_documents: bool,
     pub recent_files: Vec<PathBuf>,
 }
 
@@ -253,6 +258,7 @@ pub(crate) fn item_enabled(cmd: MenuCommand, state: &MenuState) -> bool {
         MenuCommand::NavigateForward => reader_ready && state.can_forward,
         MenuCommand::ToggleImmersive => interactive && state.has_document,
         MenuCommand::MergeAllWindows => interactive && !state.busy && state.can_merge_windows,
+        MenuCommand::MergeDocuments => doc_ready && state.can_merge_documents,
     }
 }
 
@@ -295,6 +301,7 @@ pub(crate) struct MenuLabels {
     pub close_tab: &'static str,
     pub export: &'static str,
     pub compact: &'static str,
+    pub merge_documents: &'static str,
     pub print: &'static str,
 
     pub edit: &'static str,
@@ -353,6 +360,7 @@ pub(crate) fn labels(language: Language) -> MenuLabels {
         close_tab: language.pick("关闭标签页", "Close Tab"),
         export: language.pick("导出…", "Export…"),
         compact: language.pick("压缩 PDF…", "Compress PDF…"),
+        merge_documents: language.pick("合并文档…", "Merge Documents…"),
         print: language.pick("打印…", "Print…"),
 
         edit: language.pick("编辑", "Edit"),
@@ -1017,6 +1025,14 @@ mod platform {
                 MOD_COMMAND,
                 MenuCommand::Export,
             );
+            add_command_item(
+                file_menu,
+                target,
+                l.merge_documents,
+                "",
+                0,
+                MenuCommand::MergeDocuments,
+            );
             add_command_item(file_menu, target, l.compact, "", 0, MenuCommand::Compact);
             add_separator(file_menu);
             add_command_item(
@@ -1458,6 +1474,7 @@ mod tests {
             presenting: false,
             dialog_open: false,
             can_merge_windows: false,
+            can_merge_documents: false,
             recent_files: vec![PathBuf::from("/tmp/sample.pdf")],
         }
     }
@@ -1534,6 +1551,7 @@ mod tests {
             MenuCommand::CloseTab,
             MenuCommand::Export,
             MenuCommand::Compact,
+            MenuCommand::MergeDocuments,
             MenuCommand::Print,
             MenuCommand::Undo,
             MenuCommand::Redo,

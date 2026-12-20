@@ -57,6 +57,7 @@ Screenshots show the running application. Sample document content and trademarks
 - **Export, compression, save & print:**
   - **Export:** Markdown (headings, paragraphs, lists, emphasis, code, and ruled tables with header/footer filtering), JPG, and PNG (72 DPI = 1×, 1×–3× options with live pixel dimensions), reflecting current edits.
   - **Compression:** Lossless rewrite or rasterized image-only PDFs (72/144/216 DPI and JPEG quality with sampled size estimation, saved as a copy).
+  - **Merge Documents.** Use the Open dialog to select several PDFs at once. Choose **File → Merge Documents…**, check the tabs to include, and arrange their order. The result opens in a new unsaved tab with the current page edits and editable Folio annotations. Save it when ready or discard it on close. The source tabs stay open.
   - **Save & print:** Atomic save, Save As, unsaved-change protection across tabs, and native printing with page ranges.
 
 Markdown export also works from the command line:

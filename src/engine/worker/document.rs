@@ -60,7 +60,9 @@ impl<'p> Session<'_, 'p> {
 
     pub(super) fn saved_info(&self, path: &Path) -> DocInfo {
         let mut info = describe(&self.document, self.info.id, path);
-        info.title = self.info.title.clone();
+        if !self.info.untitled() {
+            info.title = self.info.title.clone();
+        }
         info.outline = self.info.outline.clone();
         info
     }

@@ -20,6 +20,24 @@ impl<'p> Session<'_, 'p> {
         let page_count = self.info.pages.len() as u32;
 
         self.job = Some(match job {
+            Job::Snapshot { doc, reply } => {
+                let result = if self.info.id != doc {
+                    Err(crate::i18n::pick(
+                        "文档已更改，请重试。",
+                        "The document changed. Please retry.",
+                    )
+                    .into())
+                } else if let Some(error) = super::document::refuse_mismatched_document(
+                    self.document.pages().len() as usize,
+                    self.info.pages.len(),
+                ) {
+                    Err(error)
+                } else {
+                    self.document.save_to_bytes().map_err(|e| e.to_string())
+                };
+                let _ = reply.send(result);
+                return;
+            }
             Job::Raster {
                 request,
                 dest,
@@ -156,7 +174,7 @@ impl<'p> Session<'_, 'p> {
                             doc.save_to_bytes().map_err(|e| e.to_string())
                         })
                         .map(print::Source::Bytes)
-                } else if self.modified || annotations.is_some() {
+                } else if self.modified || annotations.is_some() || self.info.untitled() {
                     self.document
                         .save_to_bytes()
                         .map_err(|e| e.to_string())
@@ -473,7 +491,7 @@ impl<'p> Session<'_, 'p> {
                     let size = self.info.pages[page as usize];
                     let stem = self
                         .info
-                        .path
+                        .suggested_path()
                         .file_stem()
                         .unwrap_or_default()
                         .to_string_lossy();

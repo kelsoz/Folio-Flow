@@ -14,36 +14,48 @@ pub(super) fn view_leave<'a>(
 ) -> Column<'a, AppMessage> {
     let p = app.palette;
     let lang = app.language;
-    content
-        .push(note(
+    let content = if let Some(doc) = app.tab.viewer.document().filter(|d| d.untitled()) {
+        let warning = match lang {
+            Language::Zh => format!(
+                "“{}”尚未保存。选择“不保存”会丢弃这份合并结果，原文件不受影响。",
+                doc.title
+            ),
+            Language::En => format!(
+                "“{}” has not been saved. Don’t Save discards this merged document. The originals stay unchanged.",
+                doc.title
+            ),
+        };
+        content.push(note(warning, p))
+    } else {
+        content.push(note(
             lang.pick(
                 "文档有未保存的页面编辑。",
                 "This document has unsaved page edits.",
             ),
             p,
         ))
-        .push(rule(p))
-        .push(
-            row![
-                secondary_button(
-                    p,
-                    lang.pick("取消", "Cancel"),
-                    AppMessage::Dialog(super::Message::Close)
-                ),
-                space().width(Fill),
-                secondary_button(
-                    p,
-                    lang.pick("不保存", "Don't Save"),
-                    AppMessage::Dialog(super::Message::Leave(crate::app::LeaveChoice::Discard)),
-                ),
-                primary_button(
-                    p,
-                    lang.pick("保存并继续", "Save & Continue"),
-                    AppMessage::Dialog(super::Message::Leave(crate::app::LeaveChoice::Save)),
-                )
-            ]
-            .spacing(8),
-        )
+    };
+    content.push(rule(p)).push(
+        row![
+            secondary_button(
+                p,
+                lang.pick("取消", "Cancel"),
+                AppMessage::Dialog(super::Message::Close)
+            ),
+            space().width(Fill),
+            secondary_button(
+                p,
+                lang.pick("不保存", "Don't Save"),
+                AppMessage::Dialog(super::Message::Leave(crate::app::LeaveChoice::Discard)),
+            ),
+            primary_button(
+                p,
+                lang.pick("保存并继续", "Save & Continue"),
+                AppMessage::Dialog(super::Message::Leave(crate::app::LeaveChoice::Save)),
+            )
+        ]
+        .spacing(8),
+    )
 }
 
 pub(super) fn view_export_or_compress<'a>(

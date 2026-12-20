@@ -269,7 +269,28 @@ impl TabSession {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.viewer.document().is_some() && (self.edits.dirty() || self.annotation.is_dirty())
+        self.viewer
+            .document()
+            .is_some_and(|doc| doc.untitled() || self.edits.dirty() || self.annotation.is_dirty())
+    }
+
+    pub(super) fn annotation_snapshot(
+        &self,
+    ) -> crate::annotation::rasterize::AnnotationExportSnapshot {
+        self.annotation.export_snapshot(
+            self.viewer_order.as_sources(),
+            |source| self.edits.current().rotation_of(source),
+            |source| {
+                self.edits
+                    .current()
+                    .crop_of(source)
+                    .unwrap_or(engine::NormalizedCrop::FULL)
+            },
+            |slot| {
+                let sz = self.viewer.size(slot);
+                iced::Size::new(sz.width, sz.height)
+            },
+        )
     }
 
     pub fn document_path(&self) -> Option<&Path> {
@@ -277,6 +298,7 @@ impl TabSession {
             .document()
             .map(|doc| doc.path.as_path())
             .or_else(|| self.opening.as_ref().map(|o| o.path.as_path()))
+            .filter(|path| !path.as_os_str().is_empty())
     }
 }
 
@@ -333,7 +355,7 @@ impl TabSlot {
             .map_or(self.demo_dirty, TabSession::is_dirty)
     }
 
-    fn effective_path<'a>(&'a self, sessions: &'a TabSessions) -> Option<&'a Path> {
+    pub(super) fn effective_path<'a>(&'a self, sessions: &'a TabSessions) -> Option<&'a Path> {
         sessions
             .get(self.id)
             .and_then(TabSession::document_path)
@@ -420,13 +442,14 @@ impl App {
             .map(|doc| {
                 (
                     title_for_path(&doc.path, Some(&doc.title)),
-                    Some(doc.path.clone()),
+                    (!doc.untitled()).then(|| doc.path.clone()),
                 )
             })
             .or_else(|| {
                 self.tab
                     .opening
                     .as_ref()
+                    .filter(|o| !o.path.as_os_str().is_empty())
                     .map(|o| (title_for_path(&o.path, None), Some(o.path.clone())))
             });
         let Some((title, path)) = active_info else {
@@ -452,10 +475,7 @@ impl App {
                 continue;
             }
             let path = if idx == active {
-                self.document()
-                    .map(|doc| doc.path.as_path())
-                    .or_else(|| self.opening_path().map(PathBuf::as_path))
-                    .or(slot.path.as_deref())
+                self.tab.document_path().or(slot.path.as_deref())
             } else {
                 slot.effective_path(&self.tab)
             };
@@ -473,7 +493,12 @@ impl App {
         self.tab_slots
             .iter()
             .enumerate()
-            .find(|(idx, slot)| *idx != active && !slot.closing && slot.is_dormant_dirty(&self.tab))
+            .find(|(idx, slot)| {
+                *idx != active
+                    && !slot.closing
+                    && !self.jobs.discarded_on_close.contains(&slot.id)
+                    && slot.is_dormant_dirty(&self.tab)
+            })
             .map(|(idx, _)| idx)
     }
 
@@ -924,10 +949,9 @@ impl App {
         self.tab_slots.iter().position(|slot| {
             !slot.closing
                 && slot.path.is_none()
-                && self
-                    .tab
-                    .get(slot.id)
-                    .is_none_or(|session| session.document_path().is_none())
+                && self.tab.get(slot.id).is_none_or(|session| {
+                    session.viewer.document().is_none() && session.opening.is_none()
+                })
         })
     }
 
@@ -971,6 +995,38 @@ impl App {
         session.reader_sidebar_open = sidebar_open;
         self.tab.loaded.insert(id, session);
         self.tab_slots.push(slot);
+        let task = self.activate_loaded_tab(id);
+        self.reveal_active_tab();
+        task
+    }
+
+    /// A merge always creates its own session, even when a file with the same
+    /// suggested name already exists. Its tab has no filesystem identity.
+    pub(super) fn open_merged_tab(&mut self, merged: engine::merge::Merged) -> Task<Message> {
+        let base = self.language.pick("合并文档", "Merged document");
+        let title = (1..)
+            .map(|i| format!("{base} {i}.pdf"))
+            .find(|name| self.tab_slots.iter().all(|slot| slot.title != *name))
+            .expect("finite tab count");
+        self.sync_active_tab_slot();
+        self.touch_active_tab_seq();
+        let mut slot = TabSlot::active(title.clone(), None);
+        if !cfg!(test) {
+            slot.width.start(1.0, motion::duration::TAB_OPEN);
+        }
+        let id = slot.id;
+        self.deactivate_tab();
+        self.tab_slots.push(slot);
+        let mut session = self.new_tab_session();
+        session.load_generation = 1;
+        let request = session.engine.open_merged(title, merged, self.plan());
+        session.opening = Some(Opening {
+            request,
+            path: PathBuf::new(),
+        });
+        self.tab.loaded.insert(id, session);
+        self.dialog = None;
+        self.dialog_motion = Tween::new(0.0);
         let task = self.activate_loaded_tab(id);
         self.reveal_active_tab();
         task
@@ -1601,10 +1657,12 @@ impl App {
             return;
         }
         let mut paths = Vec::new();
-        if let Some(doc) = self.document() {
+        if let Some(doc) = self.document()
+            && !doc.untitled()
+        {
             paths.push(doc.path.as_path());
         }
-        if let Some(opening) = self.opening_path() {
+        if let Some(opening) = self.opening_path().filter(|p| !p.as_os_str().is_empty()) {
             paths.push(opening);
         }
         let active = self.active_tab_index();
@@ -1623,11 +1681,9 @@ impl App {
     /// its tab when open in a dormant slot.
     pub(super) fn focus_open_document(&mut self, document_key: &str) -> bool {
         if self
-            .document()
-            .is_some_and(|doc| crate::instance::normalize_document_key(&doc.path) == document_key)
-            || self
-                .opening_path()
-                .is_some_and(|path| crate::instance::normalize_document_key(path) == document_key)
+            .tab
+            .document_path()
+            .is_some_and(|path| crate::instance::normalize_document_key(path) == document_key)
         {
             return true;
         }

@@ -26,6 +26,7 @@ pub enum Message {
         path: Option<std::path::PathBuf>,
     },
     Leave(crate::app::LeaveChoice),
+    Merge(merge::Message),
     #[cfg(windows)]
     Print(print::Message),
 }
@@ -37,6 +38,7 @@ use crate::i18n::Language;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Export,
+    Merge,
     Compress,
     Leave,
     #[cfg(windows)]
@@ -81,6 +83,7 @@ pub struct State {
     pub estimate: Option<Result<u64, String>>,
     pub choosing: bool,
     pub original_bytes: Option<u64>,
+    pub merge: Option<merge::State>,
     /// Present only for [`Kind::Print`].
     #[cfg(windows)]
     pub print: Option<print::State>,
@@ -100,6 +103,7 @@ impl State {
             estimate: None,
             choosing: false,
             original_bytes: None,
+            merge: None,
             #[cfg(windows)]
             print: None,
         }
@@ -110,7 +114,9 @@ impl State {
     }
     pub fn operation(&self) -> Operation {
         match self.kind {
-            Kind::Leave | Kind::Settings | Kind::About | Kind::HiddenOptions => Operation::Compact,
+            Kind::Leave | Kind::Settings | Kind::About | Kind::HiddenOptions | Kind::Merge => {
+                Operation::Compact
+            }
             #[cfg(windows)]
             Kind::Print => Operation::Compact,
             Kind::Compress if !self.image_pdf => Operation::Compact,
@@ -301,6 +307,7 @@ pub(super) fn primary_button<'a>(
 fn dialog_title(kind: Kind, lang: Language) -> &'static str {
     match kind {
         Kind::Export => lang.pick("导出", "Export"),
+        Kind::Merge => lang.pick("合并文档", "Merge Documents"),
         Kind::Compress => lang.pick("压缩 PDF", "Compress PDF"),
         Kind::Leave => lang.pick("保存更改？", "Save changes?"),
         #[cfg(windows)]
@@ -312,6 +319,7 @@ fn dialog_title(kind: Kind, lang: Language) -> &'static str {
 }
 
 mod export;
+pub mod merge;
 #[cfg(windows)]
 pub mod print;
 mod settings;
@@ -329,6 +337,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, AppMessage> {
         .spacing(if compact { 16 } else { 20 })
         .width(Fill);
     let panel_width = match state.kind {
+        Kind::Merge => 640.0_f32.min((size.width - 48.0).max(1.0)),
         #[cfg(windows)]
         Kind::Print => print::dialog_width(size.width),
         _ => 480.0,
@@ -338,6 +347,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, AppMessage> {
         Kind::About => settings::view_about(app, content),
         Kind::HiddenOptions => settings::view_hidden_options(app, content),
         Kind::Leave => export::view_leave(app, content),
+        Kind::Merge => merge::view(app, content, size),
         #[cfg(windows)]
         Kind::Print => print::view_print(app, content, panel_width, size.height),
         Kind::Export | Kind::Compress => export::view_export_or_compress(app, state, content),

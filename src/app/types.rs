@@ -268,6 +268,7 @@ pub enum Message {
     /// Reopen the documents that were still open when the app last quit.
     ReopenLastSession,
     Open(Option<PathBuf>),
+    OpenFiles(Vec<PathBuf>),
     ToggleSidebar,
     /// Page jump kept for tests. The outline sends [`OpenOutline`] instead.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -306,6 +307,7 @@ pub enum Message {
         path: Option<PathBuf>,
     },
     Compact,
+    MergeDocuments,
     ToggleMore,
     SetRecentMenu(bool),
     OpenRecent(PathBuf),
@@ -716,6 +718,9 @@ pub(super) struct AsyncJobs {
     pub(super) estimate_revision: u64,
     pub(super) leave_action: Option<LeaveAction>,
     pub(super) leave_after_save: bool,
+    /// Discard confirmations apply only to the current window-close attempt.
+    /// Keep the underlying edits intact until the whole window closes.
+    pub(super) discarded_on_close: std::collections::HashSet<super::tabs::TabId>,
 }
 
 impl AsyncJobs {

@@ -3,6 +3,7 @@
 mod document;
 mod extract;
 mod jobs;
+pub(crate) mod merge;
 mod render;
 #[cfg(test)]
 mod tests;
@@ -78,6 +79,7 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
             request,
             path,
             plan,
+            merged,
         }) = next_open(&shared)
         else {
             return;
@@ -98,7 +100,11 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
         let opened = {
             let _exclusive = exclusive();
 
-            let opened = if crate::formats::is_image(&path) {
+            let mut memory = None;
+            let opened = if let Some((title, merged)) = merged {
+                memory = Some((title, merged.layers));
+                open_merged(pdfium, merged.bytes)
+            } else if crate::formats::is_image(&path) {
                 open_image(pdfium, &path)
             } else if crate::formats::is_word(&path) {
                 open_docx(pdfium, &path)
@@ -112,14 +118,18 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
                 .map_err(|e| describe_open_error(&e))
             };
             opened.map(|(mut document, baseline)| {
-                let loaded_annotations =
-                    crate::annotation::pdf_sync::extract_and_strip_annotations(&mut document);
-                (
-                    Arc::new(describe(&document, next_document_id(), &path)),
-                    document,
-                    baseline,
-                    loaded_annotations,
-                )
+                let (title, loaded_annotations) = match memory {
+                    Some((title, layers)) => (Some(title), layers),
+                    None => (
+                        None,
+                        crate::annotation::pdf_sync::extract_and_strip_annotations(&mut document),
+                    ),
+                };
+                let mut info = describe(&document, next_document_id(), &path);
+                if let Some(title) = title {
+                    info.title = title;
+                }
+                (Arc::new(info), document, baseline, loaded_annotations)
             })
         };
 
@@ -302,6 +312,21 @@ fn next_open(shared: &Shared) -> Option<Open> {
 
         queue = shared.wake.wait(queue).ok()?;
     }
+}
+
+fn open_merged(
+    pdfium: &Pdfium,
+    bytes: Vec<u8>,
+) -> Result<(PdfDocument<'_>, Option<PdfDocument<'_>>), String> {
+    // Editable page operations rebuild from the unmodified baseline. The two
+    // PDFium readers have independent cursors over one immutable allocation.
+    let bytes: Arc<[u8]> = bytes.into();
+    let load = || {
+        pdfium
+            .load_pdf_from_reader(std::io::Cursor::new(Arc::clone(&bytes)), None)
+            .map_err(|e| describe_open_error(&e))
+    };
+    Ok((load()?, Some(load()?)))
 }
 
 fn open_docx<'p>(

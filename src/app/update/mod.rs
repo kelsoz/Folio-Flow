@@ -5,8 +5,11 @@ mod dialog;
 mod document_ops;
 mod find;
 mod input;
+mod merge;
 mod organizer;
 mod preferences;
+#[cfg(windows)]
+mod print_pdf;
 mod sidebar;
 mod tabs;
 mod view_nav;
@@ -246,6 +249,7 @@ impl App {
             }
             Message::WindowAction(action) => self.handle_window_action(action),
             Message::OpenDialog => self.handle_open_dialog(),
+            Message::OpenFiles(paths) => self.handle_open_files(paths),
             Message::ReopenLastSession => self.reopen_last_session(),
             Message::Open(path) => {
                 if let Some(path) = path {
@@ -347,6 +351,10 @@ impl App {
                 if tab == self.active_tab_id {
                     self.handle_save_to(doc, serial, path);
                 }
+                Task::none()
+            }
+            Message::MergeDocuments => {
+                self.show_merge_dialog();
                 Task::none()
             }
             Message::Compact => {

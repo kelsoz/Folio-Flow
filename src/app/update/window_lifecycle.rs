@@ -28,6 +28,7 @@ impl App {
             immersive: self.immersive,
             presenting: self.presenting(),
             dialog_open: self.dialog.is_some(),
+            can_merge_documents: self.can_merge_documents(),
             can_merge_windows: self.sibling_windows
                 || (self.window_rt.process_entry
                     && !cfg!(test)

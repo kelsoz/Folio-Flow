@@ -11,6 +11,9 @@ use crate::i18n::Language;
 use crate::ui::dialog::ExportFormat;
 use crate::ui::theme::ChromeStyle;
 
+#[cfg(windows)]
+pub mod print_presets;
+
 pub const MAX_RECENT_FILES: usize = 10;
 /// Pinned welcome documents sit outside the recent cap. A further pin releases
 /// the oldest pin back into the recent list instead of deleting it.

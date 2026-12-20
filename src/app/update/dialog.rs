@@ -10,6 +10,7 @@ impl super::super::App {
         match message {
             dialog::Message::Leave(choice) => self.handle_leave_choice(choice),
             dialog::Message::Ignore => Task::none(),
+            dialog::Message::Merge(message) => self.handle_merge(message),
             #[cfg(windows)]
             dialog::Message::Print(message) => self.handle_print_dialog(message),
             dialog::Message::Close => {

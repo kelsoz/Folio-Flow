@@ -21,21 +21,7 @@ impl App {
         if self.tab.annotation.commit_text_edit() {
             self.record_annotation_undo();
         }
-        self.tab.annotation.export_snapshot(
-            self.tab.viewer_order.as_sources(),
-            |source| self.tab.edits.current().rotation_of(source),
-            |source| {
-                self.tab
-                    .edits
-                    .current()
-                    .crop_of(source)
-                    .unwrap_or(crate::engine::NormalizedCrop::FULL)
-            },
-            |slot| {
-                let sz = self.tab.viewer.size(slot);
-                Size::new(sz.width, sz.height)
-            },
-        )
+        self.tab.annotation_snapshot()
     }
 
     pub(super) fn save_reading(&mut self) {
@@ -194,6 +180,7 @@ impl App {
             sidebar.width = width;
 
             let position = if remember
+                && !doc.untitled()
                 && !crate::formats::is_image(&doc.path)
                 && options.page.is_none()
                 && options.zoom.is_none()
@@ -460,6 +447,7 @@ impl App {
     }
 
     pub(super) fn request_leave(&mut self, action: LeaveAction) -> Task<Message> {
+        self.jobs.discarded_on_close.clear();
         if self.document_busy() || self.tab.opening.is_some() {
             self.notify(
                 self.language.pick(
@@ -612,7 +600,15 @@ impl App {
     }
 
     pub fn document_busy(&self) -> bool {
-        self.tab.pending_edit.is_some() || self.tab.pending_job.is_some()
+        self.tab.pending_edit.is_some()
+            || self.tab.pending_job.is_some()
+            || self.dialog.as_ref().is_some_and(|dialog| {
+                #[cfg(windows)]
+                if dialog.print.as_ref().is_some_and(|s| s.saving.is_some()) {
+                    return true;
+                }
+                dialog.merge.as_ref().is_some_and(|s| s.cancel.is_some())
+            })
     }
 
     /// Whether switching away from or closing the active tab must wait for an

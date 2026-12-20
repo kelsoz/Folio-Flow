@@ -21,12 +21,33 @@ impl App {
                     .add_filter(lang.pick("图片", "Images"), crate::formats::IMAGES)
                     .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"])
                     .add_filter(lang.pick("所有文件", "All Files"), &["*"])
-                    .pick_file()
+                    .pick_files()
                     .await
-                    .map(|file| file.path().to_path_buf())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|file| file.path().to_owned())
+                    .collect::<Vec<_>>()
             },
-            Message::Open,
+            |mut paths| match paths.len() {
+                0 | 1 => Message::Open(paths.pop()),
+                _ => Message::OpenFiles(paths),
+            },
         )
+    }
+
+    pub(super) fn handle_open_files(&mut self, paths: Vec<PathBuf>) -> Task<Message> {
+        let mut paths = paths.into_iter();
+        let Some(first) = paths.next() else {
+            return Task::none();
+        };
+        let task = self.request_open(first);
+        // Match Explorer multi-open. Only load the foreground document now.
+        for path in paths {
+            if cfg!(test) || !crate::instance::try_activate_existing_document(&path) {
+                self.open_in_background_tab(path);
+            }
+        }
+        task
     }
 
     pub(super) fn handle_rotate(&mut self, quarter_turns: i8) {
@@ -392,7 +413,7 @@ impl App {
             return Task::none();
         }
         let stem = doc
-            .path
+            .suggested_path()
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document".into());
@@ -485,7 +506,7 @@ impl App {
         if self.tab.annotation.commit_text_edit() {
             self.record_annotation_undo();
         }
-        if crate::formats::is_derived(&doc.path) {
+        if doc.untitled() || crate::formats::is_derived(&doc.path) {
             return if self.is_dirty() {
                 self.handle(Message::SaveAs)
             } else {
@@ -540,7 +561,7 @@ impl App {
         let suggested = if crate::formats::is_derived(&doc.path) {
             doc.path.with_extension("pdf")
         } else {
-            doc.path.clone()
+            doc.suggested_path().to_owned()
         };
         let name = suggested
             .file_name()
@@ -583,13 +604,30 @@ impl App {
             self.jobs.leave_after_save = false;
             self.jobs.leave_action = None;
         }
-        if let Some(path) = path {
+        if let Some(mut path) = path {
             if self.document().is_none_or(|current| current.id != doc)
                 || self.jobs.dialog_serial != serial
                 || self.document_busy()
                 || self.tab.opening.is_some()
             {
                 return;
+            }
+            if self.document().is_some_and(|info| info.untitled()) {
+                if path.extension().is_none() {
+                    path.set_extension("pdf");
+                }
+                if !crate::formats::is_pdf(&path) || self.find_tab_by_path(&path).is_some() {
+                    self.jobs.leave_after_save = false;
+                    self.jobs.leave_action = None;
+                    self.notify(
+                        self.language.pick(
+                            "请另选一个 PDF 文件名，不能覆盖已打开的文档。",
+                            "Choose a PDF file name that is not already open.",
+                        ),
+                        Tone::Error,
+                    );
+                    return;
+                }
             }
             self.close_more_menu();
             self.toast = Some(Toast {
@@ -622,6 +660,11 @@ impl App {
         match choice {
             LeaveChoice::Discard => {
                 let action = self.jobs.leave_action.take().unwrap();
+                if matches!(action, LeaveAction::Close)
+                    && let Some(tab) = self.active_tab_id
+                {
+                    self.jobs.discarded_on_close.insert(tab);
+                }
                 self.finish_leave(action)
             }
             LeaveChoice::Save => {
@@ -748,9 +791,13 @@ impl App {
         finish: impl FnOnce(T) -> Message + Send + 'static,
     ) -> Task<Message> {
         let (sender, receiver) = oneshot::channel();
-        std::thread::spawn(move || {
-            let _ = sender.send(work());
-        });
+        // A failed spawn drops the sender. The ordinary error path below
+        // then returns the supplied fallback instead of aborting the app.
+        let _ = std::thread::Builder::new()
+            .name("print-driver".into())
+            .spawn(move || {
+                let _ = sender.send(work());
+            });
         Task::perform(receiver, move |value| finish(value.unwrap_or(cancelled)))
     }
 
@@ -856,24 +903,35 @@ impl App {
         let page_count = self.tab.viewer.page_count();
         let current = self.current_page();
         let prefs = self.print_prefs().clone();
+        let annotations = Arc::new(self.annotation_export_snapshot());
+        let from_organizer = if self.tab.view_mode == ViewMode::Organizer {
+            self.target_slots()
+        } else {
+            Vec::new()
+        };
         self.show_dialog(dialog::Kind::Print);
         if let Some(dialog) = &mut self.dialog {
-            dialog.print = Some(dialog::print::State::new(
-                doc, owner, page_count, current, prefs,
-            ));
+            let mut state = dialog::print::State::new(doc, owner, page_count, current, prefs);
+            state.load_presets(self.language);
+            state.annotations = annotations;
+            state.from_organizer = from_organizer;
+            dialog.print = Some(state);
         }
-        Self::printer_task(
+        let serial = self.jobs.dialog_serial;
+        let devices = Self::printer_task(
             print::printers,
             Err(
                 crate::i18n::pick("打印机列表读取失败。", "Could not read the printer list.")
                     .into(),
             ),
-            |printers| {
+            move |printers| {
                 Message::Dialog(dialog::Message::Print(dialog::print::Message::Devices(
+                    serial,
                     Once::new(printers),
                 )))
             },
-        )
+        );
+        Task::batch([devices, self.refresh_print_preview()])
     }
 
     #[cfg(windows)]
@@ -881,15 +939,119 @@ impl App {
         use dialog::print::Message as Print;
 
         match message {
-            Print::Devices(printers) => self.print_devices(printers),
-            Print::SelectPrinter(printer) => self.print_load(printer),
-            Print::Device { printer, settings } => {
-                self.print_device(printer, settings);
-                Task::none()
+            Print::Preset(action) => {
+                let Some(state) = self.dialog.as_mut().and_then(|d| d.print.as_mut()) else {
+                    return Task::none();
+                };
+                if state.busy() || self.dialog_motion.to == 0.0 {
+                    return Task::none();
+                }
+                use dialog::print::presets::{Action, NAME_FIELD};
+                let editing = matches!(action, Action::Edit);
+                let refresh = state.preset_action(action, self.language);
+                if editing {
+                    return Task::batch([
+                        iced::widget::operation::focus(NAME_FIELD),
+                        iced::widget::operation::select_all(NAME_FIELD),
+                    ]);
+                }
+                if !refresh {
+                    return Task::none();
+                }
+                let printer = state.selected.clone();
+                let reload = if printer.is_empty() || state.printers.is_none() {
+                    Task::none()
+                } else {
+                    self.print_load(printer)
+                };
+                Task::batch([reload, self.refresh_print_preview()])
             }
-            Print::Properties => self.print_properties(),
-            Print::PropertiesDone { printer, settings } => {
+            save @ (Print::SaveLayout
+            | Print::SaveComments
+            | Print::SaveTo(..)
+            | Print::Saving(..)
+            | Print::Saved(..)) => self.handle_print_pdf(save),
+            Print::Devices(serial, printers) => {
+                if serial == self.jobs.dialog_serial {
+                    self.print_devices(printers)
+                } else {
+                    Task::none()
+                }
+            }
+            Print::SelectPrinter(printer) => {
+                if let Some(state) = self
+                    .dialog
+                    .as_mut()
+                    .and_then(|d| d.print.as_mut())
+                    .filter(|s| !s.busy())
+                {
+                    state.presets.pending_paper = None;
+                    state.presets.warning = None;
+                }
+                self.print_load(printer)
+            }
+            Print::Device {
+                serial,
+                revision,
+                printer,
+                settings,
+            } => {
+                if serial != self.jobs.dialog_serial
+                    || self
+                        .dialog
+                        .as_ref()
+                        .and_then(|d| d.print.as_ref())
+                        .is_none_or(|s| s.device_revision != revision)
+                {
+                    return Task::none();
+                }
+                self.print_device(printer, settings);
+                let pending = self
+                    .dialog
+                    .as_mut()
+                    .and_then(|d| d.print.as_mut())
+                    .and_then(|state| state.restore_paper(self.language));
+                let paper = if let Some(choice) = pending {
+                    self.print_properties(Some(choice))
+                } else {
+                    Task::none()
+                };
+                Task::batch([paper, self.refresh_print_preview()])
+            }
+            Print::Properties => self.print_properties(None),
+            Print::SelectPaper(choice) => self.print_properties(Some(choice)),
+            Print::PropertiesDone {
+                serial,
+                printer,
+                settings,
+            } => {
+                if serial != self.jobs.dialog_serial {
+                    return Task::none();
+                }
                 self.print_properties_done(printer, settings);
+                self.refresh_print_preview()
+            }
+            Print::Rendered {
+                serial,
+                revision,
+                bitmap,
+            } => {
+                if self.jobs.dialog_serial == serial
+                    && let Some(state) = self.dialog.as_mut().and_then(|d| d.print.as_mut())
+                    && state.revision == revision
+                    && let Some(result) = bitmap.take()
+                {
+                    match result {
+                        Ok(image) => {
+                            state.image = Some(iced::widget::image::Handle::from_rgba(
+                                image.width,
+                                image.height,
+                                image.rgba,
+                            ));
+                        }
+                        Err(error) => state.preview_error = Some(error),
+                    }
+                }
                 Task::none()
             }
             Print::PreviewStart(start) => {
@@ -897,7 +1059,7 @@ impl App {
                     .dialog
                     .as_mut()
                     .and_then(|d| d.print.as_mut())
-                    .filter(|s| !s.properties_open)
+                    .filter(|s| !s.busy())
                 {
                     state.show_preview_group(start);
                     iced::widget::operation::snap_to(
@@ -921,8 +1083,10 @@ impl App {
                 Task::none()
             }
             option => {
-                self.print_option(option);
-                Task::none()
+                if let Some(state) = self.dialog.as_mut().and_then(|d| d.print.as_mut()) {
+                    state.change(option);
+                }
+                self.refresh_print_preview()
             }
         }
     }
@@ -937,7 +1101,7 @@ impl App {
             return Task::none();
         };
         let (owner, doc) = (state.owner, state.doc);
-        if state.properties_open
+        if state.busy()
             || self.dialog_motion.to == 0.0
             || self.document().is_none_or(|current| current.id != doc)
         {
@@ -948,29 +1112,33 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn print_option(&mut self, message: dialog::print::Message) {
-        use dialog::print::Message as Print;
-
+    fn refresh_print_preview(&mut self) -> Task<Message> {
+        let serial = self.jobs.dialog_serial;
+        let Some(doc) = self.tab.viewer.document() else {
+            return Task::none();
+        };
         let Some(state) = self
             .dialog
             .as_mut()
-            .and_then(|dialog| dialog.print.as_mut())
+            .and_then(|d| d.print.as_mut())
+            .filter(|s| s.doc == doc.id && self.dialog_motion.to > 0.0)
         else {
-            return;
+            return Task::none();
         };
-        match message {
-            Print::Scope(scope) => state.scope = scope,
-            Print::TogglePage(page) => state.toggle_page(page),
-            Print::Range(value) => {
-                state.range = value;
-                state.scope = dialog::print::Scope::Range;
-            }
-            Print::Orientation(orientation) => state.orientation = orientation,
-            Print::Duplex(duplex) => state.duplex = duplex,
-            Print::Copies(copies) => state.copies = copies.clamp(1, 999),
-            _ => return,
-        }
-        state.error = None;
+        let Some(preview) = state.refresh(&doc.pages, self.language) else {
+            return Task::none();
+        };
+        let revision = state.revision;
+        let receiver = self.tab.engine.print_preview(preview);
+        Task::perform(receiver, move |result| {
+            Message::Dialog(dialog::Message::Print(dialog::print::Message::Rendered {
+                serial,
+                revision,
+                bitmap: Once::new(result.unwrap_or_else(|_| {
+                    Err(crate::i18n::pick("无法生成预览。", "Preview unavailable.").into())
+                })),
+            }))
+        })
     }
 
     #[cfg(windows)]
@@ -996,6 +1164,14 @@ impl App {
             && printers
                 .iter()
                 .any(|printer| printer.name == state.selected);
+        if !remembered && state.presets.has_printer() {
+            state.presets.printer_missing(self.language);
+            // A named printer may be at a different location. Require an
+            // explicit choice before sending the job anywhere else.
+            state.selected.clear();
+            state.device = None;
+            return Task::none();
+        }
         let name = if remembered {
             state.selected.clone()
         } else {
@@ -1016,7 +1192,8 @@ impl App {
 
     #[cfg(windows)]
     fn print_load(&mut self, printer: String) -> Task<Message> {
-        {
+        let serial = self.jobs.dialog_serial;
+        let revision = {
             let Some(state) = self
                 .dialog
                 .as_mut()
@@ -1024,10 +1201,15 @@ impl App {
             else {
                 return Task::none();
             };
+            if state.busy() {
+                return Task::none();
+            }
             state.selected = printer.clone();
             state.device = None;
             state.error = None;
-        }
+            state.device_revision = state.device_revision.wrapping_add(1);
+            state.device_revision
+        };
 
         let work = printer.clone();
         let finish = printer;
@@ -1040,6 +1222,8 @@ impl App {
             .into()),
             move |settings| {
                 Message::Dialog(dialog::Message::Print(dialog::print::Message::Device {
+                    serial,
+                    revision,
                     printer: finish,
                     settings: Once::new(settings),
                 }))
@@ -1067,13 +1251,20 @@ impl App {
             return;
         }
         if settings.as_ref().is_ok_and(|device| !device.can_duplex()) {
+            if state.duplex != print::Duplex::Simplex && state.presets.active.is_some() {
+                state.presets.warn(self.language.pick(
+                    "当前打印机不支持预设的双面模式，已切换为单面。",
+                    "This printer cannot duplex. Switched to single-sided.",
+                ));
+            }
             state.duplex = print::Duplex::Simplex;
         }
         state.device = Some(settings);
     }
 
     #[cfg(windows)]
-    fn print_properties(&mut self) -> Task<Message> {
+    fn print_properties(&mut self, paper: Option<print::PaperChoice>) -> Task<Message> {
+        let serial = self.jobs.dialog_serial;
         let Some(state) = self
             .dialog
             .as_mut()
@@ -1084,7 +1275,7 @@ impl App {
         let Some(Ok(device)) = state.device.as_ref() else {
             return Task::none();
         };
-        if state.properties_open {
+        if state.busy() {
             return Task::none();
         }
         let printer = state.selected.clone();
@@ -1095,7 +1286,12 @@ impl App {
         let finish = printer;
         Self::printer_task(
             move || {
-                print::show_properties(owner, &mut settings).map(|kept| kept.then_some(settings))
+                if let Some(choice) = paper {
+                    settings.select_paper(&choice).map(|()| Some(settings))
+                } else {
+                    print::show_properties(owner, &mut settings)
+                        .map(|kept| kept.then_some(settings))
+                }
             },
             Err(crate::i18n::pick(
                 "打印机属性无法打开。",
@@ -1105,6 +1301,7 @@ impl App {
             move |settings| {
                 Message::Dialog(dialog::Message::Print(
                     dialog::print::Message::PropertiesDone {
+                        serial,
                         printer: finish,
                         settings: Once::new(settings),
                     },
@@ -1135,8 +1332,14 @@ impl App {
         state.properties_open = false;
         match settings {
             Ok(Some(device)) => {
-                if !device.can_duplex() {
-                    state.duplex = print::Duplex::Simplex;
+                state.error = None;
+                if let Some(Ok(old)) = &state.device {
+                    if device.driver_orientation() != old.driver_orientation() {
+                        state.orientation = device.driver_orientation();
+                    }
+                    if device.driver_duplex() != old.driver_duplex() || !device.can_duplex() {
+                        state.duplex = device.driver_duplex();
+                    }
                 }
                 state.device = Some(Ok(device));
             }
@@ -1155,7 +1358,7 @@ impl App {
             else {
                 return Task::none();
             };
-            if state.properties_open {
+            if !state.can_print() || self.dialog_motion.to == 0.0 {
                 return Task::none();
             }
             let Some(Ok(device)) = state.device.as_ref() else {
@@ -1175,9 +1378,12 @@ impl App {
                 state.doc,
                 print::TargetOptions {
                     selection: print::Selection::Pages(pages),
-                    orientation: state.orientation,
-                    duplex,
+                    orientation: state.output_orientation(),
+                    duplex: state.output_duplex(),
                     copies: state.copies,
+                    layout: state.layout,
+                    appearance: state.appearance,
+                    collate: state.collate,
                 },
                 crate::preferences::PrintPreferences {
                     printer: Some(state.selected.clone()),

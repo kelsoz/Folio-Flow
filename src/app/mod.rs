@@ -511,7 +511,7 @@ impl App {
 
     pub fn title(&self) -> String {
         match self.tab.viewer.document() {
-            Some(doc) => match window_document_name(&doc.path) {
+            Some(doc) => match window_document_name(doc.suggested_path()) {
                 Some(name) => format!(
                     "{}{name} — Folio Flow",
                     if self.is_dirty() { "● " } else { "" }

@@ -42,6 +42,7 @@ impl App {
                     self.restore_pdf_layout();
                 }
                 let restore = if !image
+                    && !doc.untitled()
                     && self.remember_reading
                     && self.options.page.is_none()
                     && self.options.zoom.is_none()
@@ -61,7 +62,9 @@ impl App {
                     &mut self.options,
                     doc,
                 );
-                self.record_recent(opened_path);
+                if !opened_path.as_os_str().is_empty() {
+                    self.record_recent(opened_path);
+                }
                 self.sync_instance_documents();
                 if let Some(position) = restore {
                     self.tab.viewer.restore_reading_position(&position);
@@ -238,7 +241,7 @@ impl App {
                     return Task::none();
                 }
                 self.tab.opening = None;
-                if !path.exists() {
+                if !path.as_os_str().is_empty() && !path.exists() {
                     self.remove_recent(&path);
                 }
                 let fallback_task = if self.tab_slots.len() > 1 && self.document().is_none() {

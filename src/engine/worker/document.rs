@@ -24,7 +24,7 @@ impl<'p> Session<'_, 'p> {
         // The links come with the text of a page on show, and with no other:
         // nothing that reads the whole document has a use for them.
         let text = self.page(index).and_then(|page| {
-            let mut text = extract(page, false)?;
+            let mut text = extract(page)?;
 
             let width = info
                 .pages
@@ -60,7 +60,9 @@ impl<'p> Session<'_, 'p> {
 
     pub(super) fn saved_info(&self, path: &Path) -> DocInfo {
         let mut info = describe(&self.document, self.info.id, path);
-        info.title = self.info.title.clone();
+        if !self.info.untitled() {
+            info.title = self.info.title.clone();
+        }
         info.outline = self.info.outline.clone();
         info
     }

@@ -12,7 +12,7 @@ use crate::engine::{
 use super::document::{
     atomic_save, atomic_write, publish_save, remap_outline, same_file, stage_save,
 };
-use super::extract::{extract, rules};
+use super::extract::{extract, markdown_page};
 use super::{Active, SEARCH_STRIDE, Session};
 
 impl<'p> Session<'_, 'p> {
@@ -20,6 +20,31 @@ impl<'p> Session<'_, 'p> {
         let page_count = self.info.pages.len() as u32;
 
         self.job = Some(match job {
+            #[cfg(windows)]
+            Job::PrintPreview { preview, reply } => {
+                if preview.doc == self.info.id && !reply.is_canceled() {
+                    let _ = reply.send(preview.render(&self.document));
+                }
+                return;
+            }
+            Job::Snapshot { doc, reply } => {
+                let result = if self.info.id != doc {
+                    Err(crate::i18n::pick(
+                        "文档已更改，请重试。",
+                        "The document changed. Please retry.",
+                    )
+                    .into())
+                } else if let Some(error) = super::document::refuse_mismatched_document(
+                    self.document.pages().len() as usize,
+                    self.info.pages.len(),
+                ) {
+                    Err(error)
+                } else {
+                    self.document.save_to_bytes().map_err(|e| e.to_string())
+                };
+                let _ = reply.send(result);
+                return;
+            }
             Job::Raster {
                 request,
                 dest,
@@ -146,9 +171,14 @@ impl<'p> Session<'_, 'p> {
                     });
                     return;
                 }
-                let source = if annotations
-                    .as_ref()
-                    .is_some_and(|s| s.has_visible_annotations())
+                #[cfg(windows)]
+                let include_annotations = target.print_annotations();
+                #[cfg(not(windows))]
+                let include_annotations = true;
+                let source = if include_annotations
+                    && annotations
+                        .as_ref()
+                        .is_some_and(|s| s.has_visible_annotations())
                 {
                     self.document_with_annotations(annotations.as_ref())
                         .and_then(|stamped| {
@@ -156,7 +186,7 @@ impl<'p> Session<'_, 'p> {
                             doc.save_to_bytes().map_err(|e| e.to_string())
                         })
                         .map(print::Source::Bytes)
-                } else if self.modified || annotations.is_some() {
+                } else if self.modified || annotations.is_some() || self.info.untitled() {
                     self.document
                         .save_to_bytes()
                         .map_err(|e| e.to_string())
@@ -167,16 +197,25 @@ impl<'p> Session<'_, 'p> {
                 match source {
                     Ok(source) => {
                         let info = std::sync::Arc::clone(&self.info);
+                        let forward = std::sync::Arc::clone(&emit);
                         let spawn =
                             std::thread::Builder::new()
                                 .name("pdf-print".into())
                                 .spawn(move || {
-                                    print::run_job(request, target, info, source, cancel, emit);
+                                    print::run_job(
+                                        request,
+                                        target,
+                                        info,
+                                        source,
+                                        cancel,
+                                        move |event| forward(event),
+                                    );
                                 });
                         if let Err(error) = spawn {
-                            // `emit` was moved into the closure on failure; spawn rarely fails,
-                            // and we cannot recover `emit` after moving it into the closure.
-                            let _ = error;
+                            emit(crate::engine::PrintEvent::Failed {
+                                request,
+                                error: error.to_string(),
+                            });
                         }
                     }
                     Err(error) => {
@@ -348,10 +387,7 @@ impl<'p> Session<'_, 'p> {
 
         let page = copy.page;
 
-        if let Some(text) = self
-            .with_passing_page(page, |page| extract(page, false))
-            .flatten()
-        {
+        if let Some(text) = self.with_passing_page(page, extract).flatten() {
             let range = text::selected_range(&text, page, &from, &to, granularity);
             let piece = text.text(range);
 
@@ -408,9 +444,7 @@ impl<'p> Session<'_, 'p> {
             return;
         }
 
-        let text = self
-            .with_passing_page(index, |page| extract(page, false))
-            .flatten();
+        let text = self.with_passing_page(index, extract).flatten();
 
         if let Some(text) = text {
             self.remember(index, &text);
@@ -473,7 +507,7 @@ impl<'p> Session<'_, 'p> {
                     let size = self.info.pages[page as usize];
                     let stem = self
                         .info
-                        .path
+                        .suggested_path()
                         .file_stem()
                         .unwrap_or_default()
                         .to_string_lossy();
@@ -578,13 +612,12 @@ impl<'p> Session<'_, 'p> {
                         width: 612.0,
                         height: 792.0,
                     });
-                    let (text, rules) = self
-                        .with_passing_page(page, |page| {
-                            (extract(page, true).unwrap_or_default(), rules(page))
-                        })
-                        .unwrap_or_default();
-
-                    pages.push(markdown::Page::new(&text, size, rules));
+                    pages.push(
+                        self.with_passing_page(page, |page| markdown_page(page, size))
+                            .unwrap_or_else(|| {
+                                markdown::Page::new(&Default::default(), size, Vec::new())
+                            }),
+                    );
 
                     let total = targets.len() as u32;
                     (self.emit)(Event::Progress {

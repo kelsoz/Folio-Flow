@@ -291,7 +291,18 @@ impl State {
     }
 
     pub fn can_save_layout(&self) -> bool {
-        !self.busy() && !self.device_pending() && self.plan.is_some()
+        !self.busy()
+            && !self.device_pending()
+            && self.plan.is_some()
+            && !self.layout_pdf_too_large()
+    }
+
+    pub fn layout_pdf_too_large(&self) -> bool {
+        self.plan.as_ref().is_some_and(|plan| {
+            self.appearance
+                .layout_pdf_bitmap_dpi()
+                .is_some_and(|dpi| plan.paper.bitmap_dimensions(dpi / 72.0).is_none())
+        })
     }
 
     pub fn busy(&self) -> bool {

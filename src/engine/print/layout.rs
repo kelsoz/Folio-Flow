@@ -121,6 +121,12 @@ impl Default for Appearance {
 }
 
 impl Appearance {
+    pub fn layout_pdf_bitmap_dpi(self) -> Option<f32> {
+        self.image_dpi
+            .or_else(|| (self.grayscale || self.save_ink).then_some(300))
+            .map(f32::from)
+    }
+
     pub fn adjust_rgb(self, rgb: &mut [u8]) {
         if self.grayscale {
             let gray =
@@ -181,6 +187,13 @@ pub struct Paper {
 }
 
 impl Paper {
+    /// Keep the complete sheet bitmap bounded for previews and PDF export.
+    pub fn bitmap_dimensions(self, scale: f32) -> Option<(u32, u32)> {
+        let width = (self.width * scale).round().max(1.0) as u32;
+        let height = (self.height * scale).round().max(1.0) as u32;
+        (u64::from(width) * u64::from(height) <= 48_000_000).then_some((width, height))
+    }
+
     pub fn a4(landscape: bool) -> Self {
         Self::standard(210.0, 297.0, landscape)
     }

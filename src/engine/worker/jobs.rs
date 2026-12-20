@@ -387,10 +387,7 @@ impl<'p> Session<'_, 'p> {
 
         let page = copy.page;
 
-        if let Some(text) = self
-            .with_passing_page(page, |page| extract(page))
-            .flatten()
-        {
+        if let Some(text) = self.with_passing_page(page, extract).flatten() {
             let range = text::selected_range(&text, page, &from, &to, granularity);
             let piece = text.text(range);
 
@@ -447,9 +444,7 @@ impl<'p> Session<'_, 'p> {
             return;
         }
 
-        let text = self
-            .with_passing_page(index, |page| extract(page))
-            .flatten();
+        let text = self.with_passing_page(index, extract).flatten();
 
         if let Some(text) = text {
             self.remember(index, &text);

@@ -1,5 +1,22 @@
 use super::*;
 
+#[test]
+fn sheet_bitmap_limit_covers_large_paper_and_high_dpi() {
+    let a3 = Paper::standard(297.0, 420.0, false);
+    assert!(a3.bitmap_dimensions(600.0 / 72.0).is_none());
+    assert!(a3.bitmap_dimensions(300.0 / 72.0).is_some());
+    assert!(Paper::a4(false).bitmap_dimensions(600.0 / 72.0).is_some());
+    assert_eq!(Appearance::default().layout_pdf_bitmap_dpi(), None);
+    assert_eq!(
+        Appearance {
+            grayscale: true,
+            ..Appearance::default()
+        }
+        .layout_pdf_bitmap_dpi(),
+        Some(300.0),
+    );
+}
+
 fn sheet() -> Paper {
     Paper {
         width: 640.0,

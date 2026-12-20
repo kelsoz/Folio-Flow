@@ -52,15 +52,13 @@ impl Request {
         scale: f32,
     ) -> Result<Bitmap, String> {
         let paper = self.side.paper;
-        let width = (paper.width * scale).round().max(1.0) as u32;
-        let height = (paper.height * scale).round().max(1.0) as u32;
-        if u64::from(width) * u64::from(height) > 48_000_000 {
+        let Some((width, height)) = paper.bitmap_dimensions(scale) else {
             return Err(crate::i18n::pick(
                 "图像过大，请降低分辨率。",
                 "Image too large. Reduce resolution.",
             )
             .into());
-        }
+        };
         let mut output = Bitmap {
             width,
             height,

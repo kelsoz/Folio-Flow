@@ -35,7 +35,9 @@ fn snapshot(engine: &Engine, doc: u64) -> Result<Vec<u8>, String> {
     let (reply, receive) = std::sync::mpsc::channel();
     engine.with_queue(move |queue| {
         if queue.doc == doc && !queue.close && !queue.shutdown && queue.open.is_none() {
-            queue.jobs.push_back(crate::engine::Job::Snapshot { doc, reply });
+            queue
+                .jobs
+                .push_back(crate::engine::Job::Snapshot { doc, reply });
         }
     });
     receive.recv().map_err(|_| {
@@ -87,17 +89,17 @@ impl Output {
             .load_pdf_from_byte_vec(bytes, None)
             .map_err(|e| e.to_string())?;
         let mut output = raster::Output::new(pdfium, path, raster::Format::Pdf)?;
-        let rasterize = self.appearance.grayscale
-            || self.appearance.save_ink
-            || self.appearance.image_dpi.is_some();
-        if !rasterize && self.appearance.annotations && self.annotations.has_visible_annotations() {
+        let bitmap_dpi = self.appearance.layout_pdf_bitmap_dpi();
+        if bitmap_dpi.is_none()
+            && self.appearance.annotations
+            && self.annotations.has_visible_annotations()
+        {
             apply_annotations_to_document(&mut source, &self.annotations, STAMP_DPI)?;
         }
         for index in 0..self.plan.count {
             check()?;
             let side = self.plan.side(index).expect("valid plan side");
-            if rasterize {
-                let dpi = f32::from(self.appearance.image_dpi.unwrap_or(300));
+            if let Some(dpi) = bitmap_dpi {
                 let bitmap = Request {
                     doc: self.doc,
                     side: side.clone(),

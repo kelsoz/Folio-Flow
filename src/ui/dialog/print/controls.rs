@@ -152,6 +152,15 @@ pub(super) fn view<'a>(
             p,
         ));
     }
+    if state.layout_pdf_too_large() {
+        settings = settings.push(note(
+            lang.pick(
+                "纸张过大，无法按当前分辨率保存排版 PDF。请降低分辨率或改用矢量输出；打印不受影响。",
+                "The sheet is too large to save as a PDF at this resolution. Lower DPI or use vector output. Printing is unaffected.",
+            ),
+            p,
+        ));
+    }
     if let Some(error) = &state.error {
         settings = settings.push(text(error).size(theme::TEXT_CHROME).color(p.danger));
     }

@@ -4,6 +4,7 @@ use crate::ui::viewer::PageSnapshot;
 use crate::ui::viewer::tests::on_screen;
 use iced::advanced::image as iced_image;
 
+#[cfg(windows)]
 include!("document_output_tests.rs");
 
 /// Runs updates until `done`, as the engine's wake-ups would.

@@ -27,6 +27,7 @@ impl<'p> Session<'_, 'p> {
                 }
                 return;
             }
+            #[cfg(windows)]
             Job::Snapshot { doc, reply } => {
                 let result = if self.info.id != doc {
                     Err(crate::i18n::pick(

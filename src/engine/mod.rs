@@ -124,6 +124,7 @@ pub struct DocInfo {
     pub outline: Vec<OutlineItem>,
 }
 
+#[cfg(windows)]
 impl DocInfo {
     pub fn untitled(&self) -> bool {
         self.path.as_os_str().is_empty()
@@ -440,6 +441,7 @@ pub(crate) enum Job {
         preview: print::preview::Request,
         reply: iced::futures::channel::oneshot::Sender<Result<Bitmap, String>>,
     },
+    #[cfg(windows)]
     Snapshot {
         doc: u64,
         reply: std::sync::mpsc::Sender<Result<Vec<u8>, String>>,

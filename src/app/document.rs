@@ -598,19 +598,15 @@ impl App {
     }
 
     pub fn document_busy(&self) -> bool {
-        if self.tab.pending_edit.is_some() || self.tab.pending_job.is_some() {
-            return true;
-        }
+        let busy = self.tab.pending_edit.is_some() || self.tab.pending_job.is_some();
         #[cfg(windows)]
-        if self
-            .dialog
-            .as_ref()
-            .and_then(|dialog| dialog.print.as_ref())
-            .is_some_and(|s| s.saving.is_some())
-        {
-            return true;
-        }
-        false
+        let busy = busy
+            || self
+                .dialog
+                .as_ref()
+                .and_then(|dialog| dialog.print.as_ref())
+                .is_some_and(|s| s.saving.is_some());
+        busy
     }
 
     /// Whether switching away from or closing the active tab must wait for an

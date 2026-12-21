@@ -529,6 +529,10 @@ impl App {
                 Task::none()
             }
             Message::SetTheme(mode) => self.handle_set_theme(mode),
+            Message::SetPageNightMode(mode) => {
+                self.handle_set_page_night_mode(mode);
+                Task::none()
+            }
             Message::SystemThemeChanged(mode) => self.handle_system_theme_changed(mode),
             Message::SetLanguage(language) => {
                 self.handle_set_language(language);

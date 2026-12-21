@@ -154,7 +154,44 @@ impl WindowPreferences {
     }
 }
 
-/// Persisted hidden / advanced options toggled from About -> Hidden Options.
+/// Page colors can follow the resolved application palette, including system changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageNightMode {
+    Off,
+    On,
+    #[default]
+    FollowTheme,
+}
+
+impl PageNightMode {
+    pub fn enabled(self, dark_theme: bool) -> bool {
+        match self {
+            Self::Off => false,
+            Self::On => true,
+            Self::FollowTheme => dark_theme,
+        }
+    }
+}
+
+// The first version of the setting stored a boolean in hidden.json.
+fn read_page_night_mode<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<PageNightMode, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Mode(PageNightMode),
+        Legacy(bool),
+    }
+    Ok(match Stored::deserialize(deserializer)? {
+        Stored::Mode(mode) => mode,
+        Stored::Legacy(true) => PageNightMode::On,
+        Stored::Legacy(false) => PageNightMode::Off,
+    })
+}
+
+/// Persisted display and advanced UI preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HiddenPreferences {
@@ -163,6 +200,8 @@ pub struct HiddenPreferences {
     pub font_rendering: FontRendering,
     pub wheel_behavior: WheelBehavior,
     pub accent: AccentStyle,
+    #[serde(deserialize_with = "read_page_night_mode")]
+    pub page_night_mode: PageNightMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -877,8 +916,44 @@ fn write_recent_files(path: &Path, paths: &[PathBuf]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::{HiddenPreferences, PageNightMode};
     use crate::i18n::Language;
     use crate::ui::dialog::ExportFormat;
+
+    #[test]
+    fn page_night_mode_reads_old_preferences() {
+        for (json, expected) in [
+            ("{}", PageNightMode::FollowTheme),
+            (r#"{"accent":"blue"}"#, PageNightMode::FollowTheme),
+            (r#"{"page_night_mode":false}"#, PageNightMode::Off),
+            (r#"{"page_night_mode":true}"#, PageNightMode::On),
+            (r#"{"page_night_mode":"off"}"#, PageNightMode::Off),
+            (r#"{"page_night_mode":"on"}"#, PageNightMode::On),
+        ] {
+            let prefs: HiddenPreferences = serde_json::from_str(json).unwrap();
+            assert_eq!(prefs.page_night_mode, expected);
+        }
+    }
+
+    #[test]
+    fn hidden_preferences_round_trip_page_night_mode() {
+        for mode in [
+            PageNightMode::Off,
+            PageNightMode::On,
+            PageNightMode::FollowTheme,
+        ] {
+            let prefs = HiddenPreferences {
+                page_night_mode: mode,
+                accent: super::AccentStyle::Blue,
+                ..HiddenPreferences::default()
+            };
+            let json = serde_json::to_string(&prefs).unwrap();
+            assert_eq!(
+                serde_json::from_str::<HiddenPreferences>(&json).unwrap(),
+                prefs
+            );
+        }
+    }
 
     #[test]
     fn theme_survives_reopening_and_can_be_replaced() {

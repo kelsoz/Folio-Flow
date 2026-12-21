@@ -54,6 +54,7 @@ const TEXT_CACHE: usize = 48;
 /// for pages in view, and a few the sidebar has just scrolled past.
 const THUMBNAIL_SPARE: usize = 12;
 const MAX_STALE_SCALES: usize = 4;
+const PAGE_NIGHT_PAPER: u8 = 34;
 
 const SCROLLBAR_WIDTH: f32 = 8.0;
 const SCROLLBAR_INSET: f32 = 3.0;
@@ -167,6 +168,7 @@ pub struct Viewer {
     thumbnails: LruCache<u32, image::Handle>,
     blurred_thumbnails: LruCache<u32, BlurredThumbnail>,
     frosted_backdrop: bool,
+    page_night_mode: bool,
     texts: LruCache<u32, Arc<PageText>>,
     selection: Option<Selection>,
     /// Search matches, in document order.
@@ -217,6 +219,7 @@ impl Default for Viewer {
             thumbnails: LruCache::new(NonZeroUsize::new(THUMBNAIL_SPARE).unwrap()),
             blurred_thumbnails: LruCache::new(NonZeroUsize::new(THUMBNAIL_SPARE * 2).unwrap()),
             frosted_backdrop: false,
+            page_night_mode: false,
             texts: LruCache::new(NonZeroUsize::new(TEXT_CACHE).unwrap()),
             selection: None,
             matches: Vec::new(),
@@ -243,6 +246,28 @@ impl Viewer {
 
     pub fn set_wheel_zoom_default(&mut self, zoom_default: bool) {
         self.wheel_zoom_default = zoom_default;
+    }
+
+    pub fn page_night_mode(&self) -> bool {
+        self.page_night_mode
+    }
+
+    pub fn paper_color(&self) -> iced::Color {
+        if self.page_night_mode {
+            iced::Color::from_rgb8(PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER)
+        } else {
+            crate::ui::theme::PAPER
+        }
+    }
+
+    pub fn set_page_night_mode(&mut self, enabled: bool) {
+        if self.page_night_mode == enabled {
+            return;
+        }
+        self.page_night_mode = enabled;
+        self.invalidate_tiles();
+        self.thumbnails.clear();
+        self.blurred_thumbnails.clear();
     }
 
     /// Drops rendered page tiles so the next sync re-renders them (e.g. after

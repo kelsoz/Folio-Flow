@@ -15,9 +15,38 @@ use crate::engine::{
 use crate::ui::frosted::{self, BackdropPage};
 
 use super::{
-    Fit, MAX_ZOOM, MIN_ZOOM, POINT, PageSnapshot, REVEAL_EDGE, REVEAL_TOP, SCROLLBAR_INSET,
-    SCROLLBAR_MIN, SCROLLBAR_WIDTH, Selection, THUMBNAIL_SPARE, TILE_SPARE, Tile, Viewer,
+    Fit, MAX_ZOOM, MIN_ZOOM, PAGE_NIGHT_PAPER, POINT, PageSnapshot, REVEAL_EDGE, REVEAL_TOP,
+    SCROLLBAR_INSET, SCROLLBAR_MIN, SCROLLBAR_WIDTH, Selection, THUMBNAIL_SPARE, TILE_SPARE, Tile,
+    Viewer,
 };
+
+const PAGE_NIGHT_INK: u8 = 220;
+
+/// Shift all channels together so light fills keep their tint on dark paper.
+/// Fade the shift out for vivid colors. A binary cutoff splits antialiased
+/// text from its background, leaving a dark outline around pale letters.
+fn apply_page_night_mode(bitmap: &mut Bitmap) {
+    const PAPER: i32 = PAGE_NIGHT_PAPER as i32;
+    const RANGE: i32 = PAGE_NIGHT_INK as i32 - PAPER;
+    const TINT: i32 = 64;
+    const VIVID: i32 = 192;
+    for [r, g, b, _] in bitmap.rgba.as_chunks_mut::<4>().0 {
+        if *r == *g && *g == *b {
+            let gray = (PAPER + (255 - i32::from(*r)) * RANGE / 255) as u8;
+            (*r, *g, *b) = (gray, gray, gray);
+            continue;
+        }
+
+        let (red, green, blue) = (i32::from(*r), i32::from(*g), i32::from(*b));
+        let chroma = red.max(green).max(blue) - red.min(green).min(blue);
+        let luma = (54 * red + 183 * green + 19 * blue + 128) >> 8;
+        let target = PAPER + (255 - luma) * RANGE / 255;
+        let weight = (VIVID - chroma).clamp(0, VIVID - TINT);
+        let shift = (target - luma) * weight / (VIVID - TINT);
+        let adjust = |c: i32| (c + shift).clamp(0, 255) as u8;
+        (*r, *g, *b) = (adjust(red), adjust(green), adjust(blue));
+    }
+}
 
 /// Decoded page images held by one viewer. Compared across a session move.
 #[cfg(test)]
@@ -342,6 +371,10 @@ impl Viewer {
     pub fn insert_tile(&mut self, key: TileKey, bitmap: Bitmap) {
         self.received += 1;
 
+        let mut bitmap = bitmap;
+        if self.page_night_mode {
+            apply_page_night_mode(&mut bitmap);
+        }
         let bytes = bitmap.rgba.len();
         self.compaction.changed(bytes);
         let handle = image::Handle::from_rgba(bitmap.width, bitmap.height, bitmap.rgba);
@@ -389,6 +422,10 @@ impl Viewer {
     }
 
     pub fn insert_thumbnail(&mut self, page: u32, bitmap: Bitmap) {
+        let mut bitmap = bitmap;
+        if self.page_night_mode {
+            apply_page_night_mode(&mut bitmap);
+        }
         self.compaction.changed(bitmap.rgba.len());
         if self.frosted_backdrop
             && let Some(blurred) = frosted::blur_thumbnail(&bitmap)
@@ -937,5 +974,108 @@ impl Viewer {
             width: SCROLLBAR_WIDTH,
             height: length,
         })
+    }
+}
+
+#[cfg(test)]
+mod page_night_mode_tests {
+    use super::*;
+
+    #[test]
+    fn page_night_mode_darkens_neutral_paper_and_brightens_neutral_ink() {
+        let mut bitmap = Bitmap {
+            width: 3,
+            height: 1,
+            rgba: vec![255, 255, 255, 255, 0, 0, 0, 255, 240, 30, 20, 255],
+        };
+
+        apply_page_night_mode(&mut bitmap);
+
+        assert_eq!(
+            &bitmap.rgba[..4],
+            &[PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER, 255]
+        );
+        assert_eq!(
+            &bitmap.rgba[4..8],
+            &[PAGE_NIGHT_INK, PAGE_NIGHT_INK, PAGE_NIGHT_INK, 255]
+        );
+        assert_eq!(&bitmap.rgba[8..12], [240, 30, 20, 255]);
+    }
+
+    #[test]
+    fn page_night_mode_keeps_tinted_headers_dark_and_text_edges_smooth() {
+        for [r, g, b] in [
+            [220u8, 230, 241],
+            [226, 239, 218],
+            [255, 242, 204],
+            [242, 220, 219],
+            [219, 229, 239],
+        ] {
+            // Simulate black glyphs at every coverage from solid ink to the bare fill.
+            let mut bitmap = Bitmap {
+                width: 256,
+                height: 1,
+                rgba: (0..=255u16)
+                    .flat_map(|x| {
+                        let mix = |c: u8| (u16::from(c) * x / 255) as u8;
+                        [mix(r), mix(g), mix(b), 255]
+                    })
+                    .collect(),
+            };
+            apply_page_night_mode(&mut bitmap);
+            let pixels = bitmap.rgba.as_chunks::<4>().0;
+            assert_eq!(pixels[0], [220, 220, 220, 255]);
+            assert!(pixels[255][..3].iter().all(|c| *c < 80));
+            assert_ne!(pixels[255][0], pixels[255][2], "preserve the tint");
+            for pair in pixels.windows(2) {
+                assert!((0..3).all(|c| pair[0][c].abs_diff(pair[1][c]) <= 3));
+            }
+        }
+    }
+
+    #[test]
+    fn switching_page_night_mode_invalidates_cached_page_images() {
+        let mut viewer = Viewer::default();
+        let bitmap = || Bitmap {
+            width: 1,
+            height: 1,
+            rgba: vec![255, 255, 255, 255],
+        };
+        let key = TileKey {
+            page: 0,
+            scale: 1.0_f32.to_bits(),
+            col: 0,
+            row: 0,
+        };
+        viewer.insert_tile(key, bitmap());
+        viewer.insert_thumbnail(0, bitmap());
+        assert_eq!(viewer.resident_cache().tiles.len(), 1);
+        assert!(viewer.thumbnail(0).is_some());
+
+        viewer.set_page_night_mode(true);
+
+        assert!(viewer.page_night_mode());
+        assert!(viewer.resident_cache().tiles.is_empty());
+        assert!(viewer.thumbnail(0).is_none());
+
+        viewer.insert_tile(key, bitmap());
+        viewer.insert_thumbnail(0, bitmap());
+        let Some(iced::advanced::image::Handle::Rgba { pixels, .. }) = viewer.thumbnail(0) else {
+            panic!("thumbnail is RGBA");
+        };
+        assert_eq!(
+            &pixels[0..4],
+            &[PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER, 255]
+        );
+        let Some(tile) = viewer.tiles.peek(&key) else {
+            panic!("tile was inserted");
+        };
+        let iced::advanced::image::Handle::Rgba { pixels, .. } = &tile.handle else {
+            panic!("tile is RGBA");
+        };
+        assert_eq!(
+            &pixels[0..4],
+            &[PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER, 255]
+        );
     }
 }

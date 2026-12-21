@@ -230,7 +230,7 @@ impl canvas::Program<Message> for Overlay<'_> {
                 rect.size(),
                 Color {
                     a: opacity,
-                    ..Color::WHITE
+                    ..self.app.tab.viewer.paper_color()
                 },
             );
             let thumbnail = self

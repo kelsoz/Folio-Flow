@@ -1027,6 +1027,12 @@ impl App {
                     Task::none()
                 }
             }
+            Print::ToggleMoreOptions => {
+                if let Some(state) = self.dialog.as_mut().and_then(|d| d.print.as_mut()) {
+                    state.toggle_more_options();
+                }
+                Task::none()
+            }
             Print::Confirm => self.print_confirm(),
             Print::SystemDialog => self.print_system_dialog(),
             Print::Started { doc, target } => {

@@ -57,6 +57,7 @@ pub enum Number {
 #[derive(Debug, Clone)]
 pub enum Message {
     Preset(presets::Action),
+    ToggleMoreOptions,
     Scope(Scope),
     Range(String),
     TogglePage(u32),
@@ -125,6 +126,7 @@ pub struct State {
     pub device: Option<Result<DeviceSettings, String>>,
     offline_paper: PaperChoice,
     pub presets: presets::Editor,
+    pub more_options: bool,
     pub scope: Scope,
     pub range: String,
     pub from_organizer: Vec<u32>,
@@ -176,6 +178,7 @@ impl State {
             device: None,
             offline_paper: PaperChoice::standard().next().unwrap(),
             presets: Default::default(),
+            more_options: false,
             scope: Scope::All,
             range: String::new(),
             from_organizer: Vec::new(),
@@ -391,6 +394,12 @@ impl State {
             _ => {
                 self.invalid.insert(field, raw);
             }
+        }
+    }
+
+    pub fn toggle_more_options(&mut self) {
+        if !self.busy() {
+            self.more_options = !self.more_options;
         }
     }
 
@@ -867,49 +876,6 @@ fn properties_button<'a>(
     }
 }
 
-fn scope_control<'a>(state: &State, p: theme::Palette, lang: Language) -> Element<'a, AppMessage> {
-    segment(
-        vec![
-            choice(
-                lang.pick("全部", "All"),
-                state.scope == Scope::All,
-                true,
-                event(Message::Scope(Scope::All)),
-                p,
-            ),
-            choice(
-                lang.pick("当前页", "Current"),
-                state.scope == Scope::Current,
-                true,
-                event(Message::Scope(Scope::Current)),
-                p,
-            ),
-            choice(
-                lang.pick("奇数页", "Odd"),
-                state.scope == Scope::Odd,
-                true,
-                event(Message::Scope(Scope::Odd)),
-                p,
-            ),
-            choice(
-                lang.pick("偶数页", "Even"),
-                state.scope == Scope::Even,
-                true,
-                event(Message::Scope(Scope::Even)),
-                p,
-            ),
-            choice(
-                lang.pick("自定义", "Custom"),
-                state.scope == Scope::Range,
-                true,
-                event(Message::Scope(Scope::Range)),
-                p,
-            ),
-        ],
-        p,
-    )
-}
-
 fn range_hint(lang: Language) -> &'static str {
     lang.pick("例如 1-3, 5", "e.g. 1-3, 5")
 }
@@ -926,6 +892,26 @@ mod tests {
             current,
             crate::preferences::PrintPreferences::default(),
         )
+    }
+
+    #[test]
+    fn more_options_do_not_change_the_selected_pages_or_preview() {
+        let mut state = state(8, 0);
+        state.change(Message::Range("2-6".into()));
+        state.change(Message::Subset(Subset::Even));
+        state.change(Message::Reverse(true));
+        state.side = 1;
+        state.revision = 42;
+        let pages = state.pages();
+
+        assert!(!state.more_options);
+        state.toggle_more_options();
+        assert!(state.more_options);
+        state.toggle_more_options();
+        assert!(!state.more_options);
+        assert_eq!(state.pages(), pages);
+        assert_eq!(state.side, 1);
+        assert_eq!(state.revision, 42);
     }
 
     #[test]

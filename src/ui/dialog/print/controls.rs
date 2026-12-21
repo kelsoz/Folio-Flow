@@ -22,7 +22,7 @@ fn check<'a>(
 
 fn number<'a>(state: &State, field: Number, hint: &str, p: theme::Palette) -> Control<'a> {
     text_input(hint, &state.number_text(field))
-        .width(62)
+        .width(if field == Number::Copies { 40 } else { 62 })
         .size(theme::TEXT_CHROME)
         .padding([6, 7])
         .on_input_maybe(
@@ -92,7 +92,7 @@ fn copies<'a>(state: &State, p: theme::Palette, lang: Language) -> Control<'a> {
     let enabled = !state.busy();
     let step = move |label: &'static str, value: u16, available: bool| {
         button(text(label).size(theme::TEXT_CHROME))
-            .padding([3, 9])
+            .padding([3, 5])
             .on_press_maybe((enabled && available).then_some(event(Message::Copies(value))))
             .style(move |_, status| theme::ghost_button(p, status, false))
     };
@@ -103,16 +103,104 @@ fn copies<'a>(state: &State, p: theme::Palette, lang: Language) -> Control<'a> {
         step("−", state.copies.saturating_sub(1), state.copies > 1),
         number(state, Number::Copies, "1", p),
         step("+", state.copies.saturating_add(1), state.copies < 999),
-        space().width(Fill),
+    ]
+    .spacing(3)
+    .align_y(Center)
+    .into()
+}
+
+fn page_controls<'a>(state: &State, p: theme::Palette, lang: Language) -> Control<'a> {
+    let enabled = !state.busy();
+    let scope = segment(
+        [
+            (Scope::All, lang.pick("全部", "All")),
+            (Scope::Current, lang.pick("当前", "Current")),
+            (Scope::Odd, lang.pick("奇数", "Odd")),
+            (Scope::Even, lang.pick("偶数", "Even")),
+            (Scope::Range, lang.pick("自定", "Custom")),
+        ]
+        .into_iter()
+        .map(|(scope, label)| {
+            choice_with_padding(
+                label,
+                state.scope == scope,
+                enabled,
+                event(Message::Scope(scope)),
+                p,
+                3,
+            )
+        })
+        .collect(),
+        p,
+    );
+    row![
+        scope,
+        check(
+            lang.pick("逆序", "Reverse"),
+            state.reverse,
+            enabled,
+            Message::Reverse
+        ),
         check(
             lang.pick("逐份打印", "Collate"),
             state.collate,
             enabled && state.copies > 1,
-            Message::Collate
+            Message::Collate,
         ),
     ]
-    .spacing(6)
     .align_y(Center)
+    .spacing(8)
+    .into()
+}
+
+fn custom_range<'a>(state: &State, p: theme::Palette, lang: Language) -> Control<'a> {
+    let enabled = !state.busy();
+    let filters = [
+        (Subset::All, lang.pick("范围内全部", "All in range")),
+        (Subset::Odd, lang.pick("仅奇数页", "Odd only")),
+        (Subset::Even, lang.pick("仅偶数页", "Even only")),
+    ];
+    let selected = filters
+        .iter()
+        .find(|(value, _)| *value == state.subset)
+        .map(|(_, label)| *label);
+    let choices = filters.map(|(_, label)| label);
+    row![
+        text_input(range_hint(lang), &state.range)
+            .on_input_maybe(enabled.then_some(|value| event(Message::Range(value))))
+            .padding([7, 9])
+            .size(theme::TEXT_CHROME)
+            .style(move |_, status| theme::input(p, status)),
+        pick_list(
+            if enabled {
+                choices.to_vec()
+            } else {
+                Vec::new()
+            },
+            selected,
+            move |label| {
+                let subset = filters
+                    .iter()
+                    .find(|(_, title)| *title == label)
+                    .map(|(value, _)| *value)
+                    .unwrap_or_default();
+                event(Message::Subset(subset))
+            }
+        )
+        .text_size(theme::TEXT_CHROME)
+        .padding([7, 9])
+        .style(move |_, _| pick_list::Style {
+            text_color: p.text,
+            placeholder_color: p.muted,
+            handle_color: p.muted,
+            background: p.raised.into(),
+            border: iced::border::rounded(p.radii().control)
+                .width(1)
+                .color(p.border),
+        }),
+    ]
+    .align_y(Center)
+    .spacing(8)
     .into()
 }
 
@@ -211,50 +299,73 @@ pub(super) fn view<'a>(
             .spacing(12),
         );
     }
+    settings = settings.push(
+        row![
+            copies(state, p, lang),
+            check(
+                lang.pick("灰度", "Grayscale"),
+                appearance.grayscale,
+                enabled,
+                move |grayscale| Message::Appearance(Appearance {
+                    grayscale,
+                    ..appearance
+                })
+            ),
+            check(
+                lang.pick("节省墨水", "Save ink"),
+                appearance.save_ink,
+                enabled,
+                move |save_ink| Message::Appearance(Appearance {
+                    save_ink,
+                    ..appearance
+                })
+            ),
+            check(
+                lang.pick("按图像打印", "Print as image"),
+                appearance.image_dpi.is_some(),
+                enabled,
+                move |on| Message::Appearance(Appearance {
+                    image_dpi: on.then_some(300),
+                    ..appearance
+                })
+            ),
+        ]
+        .align_y(Center)
+        .spacing(8),
+    );
+    let image_detail: Control<'a> = if let Some(dpi) = appearance.image_dpi {
+        options(
+            p,
+            enabled,
+            dpi,
+            &[(150, "150 DPI"), (300, "300 DPI"), (600, "600 DPI")],
+            |dpi| {
+                Message::Appearance(Appearance {
+                    image_dpi: Some(dpi),
+                    ..appearance
+                })
+            },
+        )
+    } else if appearance.grayscale || appearance.save_ink {
+        note(
+            lang.pick(
+                "灰度或省墨模式以 300 DPI 渲染。",
+                "Grayscale and ink saving use 300 DPI.",
+            ),
+            p,
+        )
+    } else {
+        space().width(0).height(0).into()
+    };
     settings = settings
-        .push(copies(state, p, lang))
-        .push(
-            row![
-                check(
-                    lang.pick("灰度打印", "Grayscale"),
-                    appearance.grayscale,
-                    enabled,
-                    move |grayscale| Message::Appearance(Appearance {
-                        grayscale,
-                        ..appearance
-                    })
-                ),
-                check(
-                    lang.pick("节省墨水 / 墨粉", "Save ink / toner"),
-                    appearance.save_ink,
-                    enabled,
-                    move |save_ink| Message::Appearance(Appearance {
-                        save_ink,
-                        ..appearance
-                    })
-                ),
-            ]
-            .spacing(22),
-        )
+        .push(image_detail)
         .push(rule(p))
-        .push(
-            row![
-                dimension_label(
-                    lang.pick("页面范围", "Pages"),
-                    count_note(lang, state.pages().len()),
-                    p
-                ),
-                check(
-                    lang.pick("逆序", "Reverse"),
-                    state.reverse,
-                    enabled,
-                    Message::Reverse
-                ),
-            ]
-            .align_y(Center)
-            .spacing(18),
-        )
-        .push(scope_control(state, p, lang));
+        .push(dimension_label(
+            lang.pick("页面范围", "Pages"),
+            count_note(lang, state.pages().len()),
+            p,
+        ))
+        .push(page_controls(state, p, lang));
     if !state.from_organizer.is_empty() {
         let count = state.from_organizer.len();
         let label = match lang {
@@ -270,70 +381,11 @@ pub(super) fn view<'a>(
                 .style(move |_, status| theme::ghost_button(p, status, false)),
         );
     }
-    if state.scope == Scope::Range {
-        settings = settings
-            .push(
-                text_input(range_hint(lang), &state.range)
-                    .on_input_maybe(enabled.then_some(|value| event(Message::Range(value))))
-                    .padding([7, 9])
-                    .size(theme::TEXT_CHROME)
-                    .style(move |_, status| theme::input(p, status)),
-            )
-            .push(options(
-                p,
-                enabled,
-                state.subset,
-                &[
-                    (Subset::All, lang.pick("范围内全部", "All in range")),
-                    (Subset::Odd, lang.pick("仅奇数页", "Odd only")),
-                    (Subset::Even, lang.pick("仅偶数页", "Even only")),
-                ],
-                Message::Subset,
-            ));
-    }
-    settings = settings
-        .push(rule(p))
-        .push(note(
-            lang.pick("页面大小和排版", "Page sizing and handling"),
-            p,
-        ))
-        .push(options(
-            p,
-            enabled,
-            layout.mode,
-            &[
-                (Mode::Size, lang.pick("大小", "Size")),
-                (Mode::Poster, lang.pick("海报", "Poster")),
-                (Mode::Multiple, lang.pick("多页", "Multiple")),
-                (Mode::Booklet, lang.pick("小册子", "Booklet")),
-            ],
-            |mode| Message::Layout(Layout { mode, ..layout }),
-        ))
-        .push(mode_options(state, p, lang))
-        .push(rule(p))
-        .push(note(lang.pick("纸张方向", "Paper orientation"), p))
-        .push(options(
-            p,
-            enabled,
-            state.orientation,
-            &[
-                (Orientation::Auto, lang.pick("自动", "Auto")),
-                (Orientation::Portrait, lang.pick("纵向", "Portrait")),
-                (Orientation::Landscape, lang.pick("横向", "Landscape")),
-            ],
-            Message::Orientation,
-        ))
-        .push(check(
-            lang.pick("自动旋转页面以匹配纸张", "Auto-rotate pages to fit"),
-            layout.auto_rotate,
-            enabled,
-            move |auto_rotate| {
-                Message::Layout(Layout {
-                    auto_rotate,
-                    ..layout
-                })
-            },
-        ));
+    settings = settings.push(if state.scope == Scope::Range {
+        custom_range(state, p, lang)
+    } else {
+        space().width(0).height(0).into()
+    });
 
     if matches!(layout.mode, Mode::Size | Mode::Multiple) {
         settings = settings
@@ -369,6 +421,93 @@ pub(super) fn view<'a>(
     }
     settings = settings
         .push(rule(p))
+        .push(note(lang.pick("排版", "Layout"), p))
+        .push(options(
+            p,
+            enabled,
+            layout.mode,
+            &[
+                (Mode::Size, lang.pick("一页一张", "Single page")),
+                (Mode::Multiple, lang.pick("多页合一", "Multiple")),
+                (Mode::Booklet, lang.pick("小册子", "Booklet")),
+                (Mode::Poster, lang.pick("海报", "Poster")),
+            ],
+            |mode| Message::Layout(Layout { mode, ..layout }),
+        ))
+        .push(mode_options(state, p, lang));
+    let summary = more_summary(state, lang);
+    let disclosure = button(
+        row![
+            text(if state.more_options {
+                lang.pick("⌄  更多设置", "⌄  More settings")
+            } else {
+                lang.pick("›  更多设置", "›  More settings")
+            })
+            .size(theme::TEXT_CHROME),
+            space().width(Fill),
+            text(summary).size(theme::TEXT_CAPTION).color(p.muted),
+        ]
+        .spacing(8)
+        .align_y(Center),
+    )
+    .width(Fill)
+    .padding([7, 0])
+    .on_press_maybe(enabled.then_some(event(Message::ToggleMoreOptions)))
+    .style(move |_, status| theme::ghost_button(p, status, false));
+    settings = settings.push(rule(p)).push(disclosure);
+    if !state.more_options {
+        return settings;
+    }
+
+    settings = settings
+        .push(note(lang.pick("纸张方向", "Paper orientation"), p))
+        .push(options(
+            p,
+            enabled,
+            state.orientation,
+            &[
+                (Orientation::Auto, lang.pick("自动", "Auto")),
+                (Orientation::Portrait, lang.pick("纵向", "Portrait")),
+                (Orientation::Landscape, lang.pick("横向", "Landscape")),
+            ],
+            Message::Orientation,
+        ))
+        .push(check(
+            lang.pick("自动旋转页面以匹配纸张", "Auto-rotate pages to fit"),
+            layout.auto_rotate,
+            enabled,
+            move |auto_rotate| {
+                Message::Layout(Layout {
+                    auto_rotate,
+                    ..layout
+                })
+            },
+        ));
+    if layout.mode == Mode::Multiple {
+        let l = layout;
+        settings = settings
+            .push(note(lang.pick("页面顺序", "Page order"), p))
+            .push(options(
+                p,
+                enabled,
+                l.order,
+                &[
+                    (Order::Across, lang.pick("横向", "Across")),
+                    (Order::AcrossReverse, lang.pick("横向反序", "Across ←")),
+                    (Order::Down, lang.pick("纵向", "Down")),
+                    (Order::DownReverse, lang.pick("纵向反序", "Down ←")),
+                ],
+                |order| Message::Layout(Layout { order, ..l }),
+            ))
+            .push(check(
+                lang.pick("打印页面边框", "Print page borders"),
+                l.border,
+                enabled,
+                move |border| Message::Layout(Layout { border, ..l }),
+            ));
+    }
+    settings = settings
+        .push(rule(p))
         .push(
             row![
                 note(lang.pick("打印内容", "Print content"), p),
@@ -397,41 +536,39 @@ pub(super) fn view<'a>(
                     ..appearance
                 })
             },
-        ))
-        .push(check(
-            lang.pick("按图像打印", "Print as image"),
-            appearance.image_dpi.is_some(),
-            enabled,
-            move |on| {
-                Message::Appearance(Appearance {
-                    image_dpi: on.then_some(300),
-                    ..appearance
-                })
-            },
         ));
-    if let Some(dpi) = appearance.image_dpi {
-        settings = settings.push(options(
-            p,
-            enabled,
-            dpi,
-            &[(150, "150 DPI"), (300, "300 DPI"), (600, "600 DPI")],
-            |dpi| {
-                Message::Appearance(Appearance {
-                    image_dpi: Some(dpi),
-                    ..appearance
-                })
-            },
-        ));
-    } else if appearance.grayscale || appearance.save_ink {
-        settings = settings.push(note(
-            lang.pick(
-                "灰度或省墨模式以 300 DPI 渲染。",
-                "Grayscale and ink saving use 300 DPI.",
-            ),
-            p,
-        ));
-    }
     settings
+}
+
+fn more_summary(state: &State, lang: Language) -> String {
+    let mut labels = Vec::new();
+    match state.orientation {
+        Orientation::Auto => {}
+        Orientation::Portrait => labels.push(lang.pick("纵向", "Portrait")),
+        Orientation::Landscape => labels.push(lang.pick("横向", "Landscape")),
+    }
+    if !state.appearance.annotations {
+        labels.push(lang.pick("仅文档", "Document only"));
+    }
+    if !state.layout.auto_rotate {
+        labels.push(lang.pick("不自动旋转", "No auto-rotate"));
+    }
+    if state.layout.mode == Mode::Multiple
+        && (state.layout.order != Order::Across || state.layout.border)
+    {
+        labels.push(lang.pick("拼版细节已调整", "Custom grid options"));
+    }
+    let mut summary = labels
+        .iter()
+        .take(2)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let hidden = labels.len().saturating_sub(2);
+    if hidden > 0 {
+        summary.push_str(&format!(" +{hidden}"));
+    }
+    summary
 }
 
 fn mode_options<'a>(state: &State, p: theme::Palette, lang: Language) -> Control<'a> {
@@ -483,7 +620,7 @@ fn mode_options<'a>(state: &State, p: theme::Palette, lang: Language) -> Control
                         (Some((3, 2)), "6"),
                         (Some((3, 3)), "9"),
                         (Some((4, 4)), "16"),
-                        (None, lang.pick("自定", "More")),
+                        (None, lang.pick("自定", "Custom")),
                     ],
                     Message::Grid,
                 ));
@@ -499,26 +636,6 @@ fn mode_options<'a>(state: &State, p: theme::Palette, lang: Language) -> Control
                     .align_y(Center),
                 );
             }
-            group = group
-                .push(note(lang.pick("页面顺序", "Page order"), p))
-                .push(options(
-                    p,
-                    enabled,
-                    l.order,
-                    &[
-                        (Order::Across, lang.pick("横向", "Across")),
-                        (Order::AcrossReverse, lang.pick("横向反序", "Across ←")),
-                        (Order::Down, lang.pick("纵向", "Down")),
-                        (Order::DownReverse, lang.pick("纵向反序", "Down ←")),
-                    ],
-                    |order| Message::Layout(Layout { order, ..l }),
-                ))
-                .push(check(
-                    lang.pick("打印页面边框", "Print page borders"),
-                    l.border,
-                    enabled,
-                    move |border| Message::Layout(Layout { border, ..l }),
-                ));
         }
         Mode::Poster => {
             group = group

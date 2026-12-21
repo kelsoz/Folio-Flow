@@ -168,6 +168,17 @@ pub(super) fn choice<'a>(
     message: AppMessage,
     palette: theme::Palette,
 ) -> (bool, Element<'a, AppMessage>) {
+    choice_with_padding(name, active, enabled, message, palette, 12)
+}
+
+pub(super) fn choice_with_padding<'a>(
+    name: &'a str,
+    active: bool,
+    enabled: bool,
+    message: AppMessage,
+    palette: theme::Palette,
+    horizontal_padding: u16,
+) -> (bool, Element<'a, AppMessage>) {
     let btn = button(
         text(name)
             .size(theme::TEXT_CHROME)
@@ -175,7 +186,7 @@ pub(super) fn choice<'a>(
             .width(Fill)
             .align_x(Center),
     )
-    .padding([6, 12])
+    .padding([6, horizontal_padding])
     .width(Fill)
     .on_press_maybe(enabled.then_some(message))
     .style(move |_, status| {

@@ -44,7 +44,7 @@ macro_rules! icons {
 
 icons! {
     Sidebar => "panel-left",
-    Open => "folder-open",
+    Menu => "menu",
     Pin => "pin",
     Export => "external-link",
     Settings => "settings",

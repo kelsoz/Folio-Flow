@@ -46,7 +46,7 @@ fn pin_button_toggles_without_an_open_document_in_both_toolbars() {
 }
 
 #[test]
-fn hover_wrapper_keeps_tool_clicks() {
+fn hover_wrapper_keeps_file_menu_clicks() {
     let (app, _) = crate::app::App::boot(crate::app::Options::default());
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
@@ -54,9 +54,9 @@ fn hover_wrapper_keeps_tool_clicks() {
         tool(
             &app,
             ToolbarControl::Open,
-            Icon::Open,
-            "Open",
-            Some(Message::OpenDialog),
+            Icon::Menu,
+            "File menu",
+            Some(Message::ToggleMore),
             false,
         ),
     );
@@ -70,7 +70,7 @@ fn hover_wrapper_keeps_tool_clicks() {
     assert!(
         messages
             .iter()
-            .any(|message| matches!(message, Message::OpenDialog))
+            .any(|message| matches!(message, Message::ToggleMore))
     );
 }
 

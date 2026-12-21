@@ -110,7 +110,7 @@ pub(super) fn file_capsule_for(
         tool(
             app,
             ToolbarControl::Open,
-            Icon::Open,
+            Icon::Menu,
             lang.pick("文件菜单", "File menu"),
             Some(Message::ToggleMore),
             app.more_open,
@@ -165,7 +165,7 @@ pub(super) fn read_tools_at(
         tools = tools.push(tool(
             app,
             ToolbarControl::Open,
-            Icon::Open,
+            Icon::Menu,
             lang.pick("文件菜单", "File menu"),
             Some(Message::ToggleMore),
             app.more_open,

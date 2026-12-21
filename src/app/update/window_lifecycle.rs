@@ -82,19 +82,18 @@ impl App {
         {
             self.view_transition = None;
         }
-        if self.tab.organizer.scrolling() {
-            self.tab.organizer.advance_scroll(now);
-            self.sync();
-        }
+        let organizer_scrolling = self.tab.organizer.scrolling();
         let sidebar_scrolling = self.sidebar.scrolling();
+        let viewer_scrolling = self.tab.viewer.scrolling();
+        if organizer_scrolling {
+            self.tab.organizer.advance_scroll(now);
+        }
         if sidebar_scrolling {
             self.sidebar.advance_scroll(now);
-            self.sync();
         }
-        if self.tab.viewer.scrolling() {
+        if viewer_scrolling {
             let page_before = self.current_page();
             self.tab.viewer.advance_scroll(now);
-            self.sync();
             let page = self.current_page();
             if page != page_before {
                 self.refresh_page_input();
@@ -117,12 +116,17 @@ impl App {
         if let Some(animation) = &mut self.edit_animation {
             animation.advance(now);
         }
-        if !self.motion.is_active(now)
-            && !self.hover.is_active(now)
-            && self
-                .edit_animation
-                .as_ref()
-                .is_none_or(|animation| !animation.is_active(now))
+        // Request tiles and thumbnails once, using the final positions of
+        // both views. Include the frame on which a scroll comes to rest.
+        if viewer_scrolling
+            || sidebar_scrolling
+            || organizer_scrolling
+            || (!self.motion.is_active(now)
+                && !self.hover.is_active(now)
+                && self
+                    .edit_animation
+                    .as_ref()
+                    .is_none_or(|animation| !animation.is_active(now)))
         {
             self.sync();
         }

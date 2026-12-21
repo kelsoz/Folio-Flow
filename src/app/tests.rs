@@ -4560,11 +4560,19 @@ fn viewer_wheel_scroll_reveals_active_page_in_sidebar_consistently() {
     assert_eq!(app.sidebar.offset, 0.0);
 
     // Smooth wheel-scroll the viewer down to the last page via Message::Animate.
-    app.tab.viewer.wheel_by(0.0, 10_000.0);
+    let _ = app.update(Message::Viewer(Interaction::Scrolled {
+        dx: 0.0,
+        dy: 10_000.0,
+    }));
     let start = Instant::now();
+    let mut both_scrolling = false;
     for step in 1..=40 {
+        both_scrolling |= app.tab.viewer.scrolling() && app.sidebar.scrolling();
+        let before = app.probe.sync_count;
         let _ = app.update(Message::Animate(start + Duration::from_millis(step * 16)));
+        assert_eq!(app.probe.sync_count - before, 1, "frame {step}");
     }
+    assert!(both_scrolling);
     assert_eq!(app.current_page(), 2);
     assert!(
         app.sidebar.offset > 0.0,

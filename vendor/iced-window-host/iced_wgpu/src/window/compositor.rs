@@ -412,6 +412,20 @@ impl graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) {
+        // With a single frame in flight, DXGI can block texture acquisition
+        // until the compositor has consumed the previous frame. Allow the
+        // next frame to overlap that wait without disabling vertical sync.
+        let frame_latency = if cfg!(windows)
+            && matches!(
+                self.settings.present_mode,
+                wgpu::PresentMode::AutoVsync | wgpu::PresentMode::Fifo
+            )
+            && self.adapter.get_info().backend == wgpu::Backend::Dx12
+        {
+            2
+        } else {
+            1
+        };
         surface.configure(
             &self.engine.device,
             &wgpu::SurfaceConfiguration {
@@ -422,7 +436,7 @@ impl graphics::Compositor for Compositor {
                 height,
                 alpha_mode: self.alpha_mode,
                 view_formats: vec![],
-                desired_maximum_frame_latency: 1,
+                desired_maximum_frame_latency: frame_latency,
             },
         );
     }

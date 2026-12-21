@@ -165,6 +165,9 @@ struct ScrollTest {
 /// Diagnostic screenshot and scroll-benchmark probe state.
 #[derive(Default)]
 struct DevProbe {
+    /// Counts request calculations, including ones deduplicated before dispatch.
+    #[cfg(test)]
+    sync_count: usize,
     /// Frames to wait before taking the requested screenshot.
     screenshot_countdown: Option<u8>,
     scroll_test: Option<ScrollTest>,

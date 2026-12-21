@@ -1016,6 +1016,10 @@ impl App {
     }
 
     pub(super) fn sync(&mut self) {
+        #[cfg(test)]
+        {
+            self.probe.sync_count += 1;
+        }
         let mut sidebar_pages =
             sidebar_thumbnails(&self.sidebar, &self.tab.order, &self.tab.viewer_order);
         if let Some(transition) = &self.view_transition {

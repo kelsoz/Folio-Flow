@@ -144,9 +144,9 @@ impl CanvasState {
         order: &PageOrder,
         animation: Option<&EditAnimation>,
     ) -> bool {
-        if !self.previous_order.is_empty()
-            && (self.previous_order != order.as_sources() || self.previous_tops != layout.tops)
-        {
+        let changed =
+            self.previous_order != order.as_sources() || self.previous_tops != layout.tops;
+        if changed && !self.previous_order.is_empty() {
             let old_slots: HashMap<u32, u32> = self
                 .previous_order
                 .iter()
@@ -175,8 +175,10 @@ impl CanvasState {
             }
         }
 
-        self.previous_order = order.as_sources().to_vec();
-        self.previous_tops = layout.tops.clone();
+        if changed {
+            order.as_sources().clone_into(&mut self.previous_order);
+            self.previous_tops.clone_from(&layout.tops);
+        }
         let dt = self
             .last_frame
             .map_or(0.0, |last| now.duration_since(last).as_secs_f32());

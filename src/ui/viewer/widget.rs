@@ -328,19 +328,18 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                         mouse::ScrollDelta::Lines { x, y } => {
                             let notches = if y.abs() >= x.abs() { y } else { x };
                             let now = std::time::Instant::now();
+                            let mode = crate::ui::system_wheel_scroll_mode();
                             let gain = if notches != 0.0
-                                && matches!(
-                                    crate::ui::system_wheel_scroll_mode(),
-                                    crate::ui::WheelScrollMode::Lines(_)
-                                ) {
+                                && matches!(mode, crate::ui::WheelScrollMode::Lines(_))
+                            {
                                 state.wheel_accel.scale(notches, now)
                             } else {
                                 state.wheel_accel.reset();
                                 1.0
                             };
                             (
-                                x * crate::ui::content_wheel_step(bounds.width) * gain,
-                                y * crate::ui::content_wheel_step(bounds.height) * gain,
+                                x * crate::ui::wheel_scroll_step(mode, bounds.width) * gain,
+                                y * crate::ui::wheel_scroll_step(mode, bounds.height) * gain,
                             )
                         }
                         mouse::ScrollDelta::Pixels { x, y } => (x, y),

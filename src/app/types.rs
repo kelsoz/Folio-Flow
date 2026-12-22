@@ -380,6 +380,8 @@ pub enum Message {
     },
     Tick(Instant),
     Animate(Instant),
+    CompactCache(Instant),
+    CachePacked(Box<crate::ui::viewer::PackedImages>),
     /// A frame of the scroll test.
     Frame(Instant),
     DismissToast,

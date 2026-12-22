@@ -82,6 +82,7 @@ pub struct App {
     pub toast: Option<Toast>,
     pub more_open: bool,
     pub recent_menu_open: bool,
+    packing_tab: Option<tabs::TabId>,
     pub can_merge_windows: bool,
     /// True when this process already has another window. The host updates it.
     sibling_windows: bool,
@@ -299,6 +300,7 @@ impl App {
             toast: None,
             more_open: false,
             recent_menu_open: false,
+            packing_tab: None,
             can_merge_windows: false,
             sibling_windows: false,
             recent_files: if cfg!(test) {
@@ -959,6 +961,13 @@ impl App {
             iced::event::listen_with(escape),
             iced::event::listen_with(window_event),
         ];
+
+        if self.packing_tab.is_none()
+            && self.active_tab_id.is_some()
+            && let Some(timer) = self.tab.viewer.idle_cache_timer()
+        {
+            subscriptions.push(timer.map(Message::CompactCache));
+        }
 
         if self.theme_mode == ThemeMode::System {
             subscriptions.push(iced::system::theme_changes().map(Message::SystemThemeChanged));

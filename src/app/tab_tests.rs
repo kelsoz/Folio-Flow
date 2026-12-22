@@ -972,3 +972,31 @@ fn blank_tab_shares_close_routes_and_preserves_unsaved_neighbor() {
     let _ = app.update(Message::MenuCommand(MenuCommand::CloseTab));
     assert!(app.dialog.is_some());
 }
+
+#[test]
+fn cache_completion_stays_with_its_original_tab_and_never_runs_twice() {
+    use crate::ui::viewer::PackedImages;
+    use iced_winit::graphics::image::is_packed_rgba;
+    let (mut app, _) = App::boot(Options::default());
+    let first = app.bind_welcome_tab_for_test("first.pdf");
+    let bitmap = |value| engine::Bitmap {
+        width: 256,
+        height: 128,
+        rgba: vec![value; 256 * 128 * 4],
+    };
+    app.tab.viewer.insert_thumbnail(0, bitmap(200));
+    let original = app.tab.viewer.thumbnail(0).unwrap().clone();
+    let later = Instant::now() + Duration::from_secs(1);
+    assert_eq!(app.update(Message::CompactCache(later)).units(), 1);
+    assert_eq!(app.packing_tab, Some(first));
+    let _ = app.open_new_tab();
+    app.tab.viewer.insert_thumbnail(0, bitmap(100));
+    assert_eq!(app.update(Message::CompactCache(later)).units(), 0);
+    let packed = PackedImages::pack(vec![original]);
+    let _ = app.update(Message::CachePacked(Box::new(packed)));
+    assert!(app.packing_tab.is_none());
+    assert!(!is_packed_rgba(app.tab.viewer.thumbnail(0).unwrap()));
+    assert!(is_packed_rgba(
+        app.tab.get(first).unwrap().viewer.thumbnail(0).unwrap()
+    ));
+}

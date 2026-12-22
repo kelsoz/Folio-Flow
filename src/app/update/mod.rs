@@ -17,6 +17,34 @@ mod window_lifecycle;
 use super::*;
 
 impl App {
+    fn compact_cache(&mut self, now: Instant) -> Task<Message> {
+        use crate::ui::viewer::PackedImages;
+        if self.packing_tab.is_some() || self.active_tab_id.is_none() {
+            return Task::none();
+        }
+        if self.tab.viewer.scrolling()
+            || self.view_transition.is_some()
+            || self.sidebar.scrolling()
+            || self.tab.organizer.scrolling()
+        {
+            self.tab.viewer.postpone_compaction();
+            return Task::none();
+        }
+        let batch = self.tab.viewer.compact_batch(now);
+        if batch.is_empty() {
+            return Task::none();
+        }
+        self.packing_tab = self.active_tab_id;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || PackedImages::pack(batch))
+                    .await
+                    .unwrap_or_default()
+            },
+            |result| Message::CachePacked(Box::new(result)),
+        )
+    }
+
     pub fn update(&mut self, mut message: Message) -> Task<Message> {
         while let Message::WindowInput {
             source,
@@ -42,6 +70,18 @@ impl App {
                 return Task::none();
             }
             message = *input;
+        }
+        match message {
+            Message::CompactCache(now) => return self.compact_cache(now),
+            Message::CachePacked(result) => {
+                if let Some(id) = self.packing_tab.take()
+                    && let Some(viewer) = self.tab.viewer_mut(id)
+                {
+                    viewer.apply_packed(*result);
+                }
+                return self.compact_cache(Instant::now());
+            }
+            _ => {}
         }
         let tab_layout = |app: &Self| {
             (
@@ -542,6 +582,7 @@ impl App {
                 self.shape_or_prepare_window_task()
             }
             Message::Tick(now) => self.handle_tick(now),
+            Message::CompactCache(_) | Message::CachePacked(_) => Task::none(),
             Message::Frame(now) => self.scroll_test_frame(now),
             Message::DismissToast => {
                 self.toast = None;

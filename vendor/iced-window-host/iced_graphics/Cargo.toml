@@ -46,6 +46,7 @@ fira-sans = []
 geometry = ["lyon_path"]
 image = [
     "dep:image",
+    "dep:lz4_flex",
     "kamadak-exif",
 ]
 svg = []
@@ -85,6 +86,12 @@ optional = true
 
 [dependencies.log]
 version = "0.4"
+
+[dependencies.lz4_flex]
+version = "0.14.2"
+optional = true
+default-features = false
+features = ["std", "safe-encode", "safe-decode", "checked-decode"]
 
 [dependencies.lyon_path]
 version = "1.0"

@@ -2749,3 +2749,136 @@ fn clicked_small_bottom_page_stays_active_until_scrolled_out_of_viewport() {
         "once clicked page scrolls out of viewport, active page should follow scroll again"
     );
 }
+
+#[test]
+fn idle_compaction_is_lossless_and_keeps_tile_geometry_ids_and_recency() {
+    use iced_winit::graphics::image::{is_packed_rgba, load};
+    use std::time::{Duration, Instant};
+    let mut v = viewer(3);
+    let key = TileKey {
+        page: 0,
+        col: 0,
+        row: 0,
+        scale: 1f32.to_bits(),
+    };
+    let pattern: Vec<u8> = (0..179 * 246 * 4).map(|i| (i % 251) as u8).collect();
+    let new_image = || Bitmap {
+        width: 179,
+        height: 246,
+        rgba: pattern.clone(),
+    };
+    v.insert_tile(key, new_image());
+    v.insert_tile(TileKey { page: 1, ..key }, new_image());
+    v.insert_thumbnail(1, new_image());
+    let before = v.resident_cache();
+    let oldest = *v.tiles.peek_lru().unwrap().0;
+    assert!(v.compact_batch(Instant::now()).is_empty());
+    let later = Instant::now() + Duration::from_secs(1);
+    let batch = v.compact_batch(later);
+    assert_eq!(batch.len(), 3);
+    v.apply_packed(PackedImages::pack(batch));
+    assert!(!v.compaction_pending());
+    assert_eq!(*v.tiles.peek_lru().unwrap().0, oldest);
+    assert_eq!(v.resident_cache(), before);
+    for h in [&v.tiles.peek(&key).unwrap().handle, v.thumbnail(1).unwrap()] {
+        assert!(is_packed_rgba(h));
+        assert!(super::compact::bytes(h) < pattern.len() / 2);
+        let decoded = load(h).unwrap();
+        assert_eq!(decoded.dimensions(), (179, 246));
+        assert_eq!(&decoded.as_raw()[..], &pattern);
+    }
+}
+
+#[test]
+fn late_compaction_cannot_replace_new_page_or_thumbnail() {
+    use std::time::{Duration, Instant};
+    let mut v = viewer(2);
+    let key = TileKey {
+        page: 0,
+        col: 0,
+        row: 0,
+        scale: 1f32.to_bits(),
+    };
+    let bitmap = |value| Bitmap {
+        width: 256,
+        height: 128,
+        rgba: vec![value; 256 * 128 * 4],
+    };
+    v.insert_tile(key, bitmap(255));
+    v.insert_thumbnail(0, bitmap(255));
+    let batch = v.compact_batch(Instant::now() + Duration::from_secs(1));
+    v.insert_tile(key, bitmap(0));
+    v.insert_thumbnail(0, bitmap(0));
+    let before = v.resident_cache();
+    v.apply_packed(PackedImages::pack(batch));
+    assert_eq!(v.resident_cache(), before);
+    assert!(v.compaction_pending());
+}
+
+#[test]
+fn packed_cache_rejects_corrupt_dimensions_and_truncated_payloads() {
+    use iced_winit::graphics::image::{load, pack_rgba};
+    let raw = image::Handle::from_rgba(128, 128, vec![7; 128 * 128 * 4]);
+    let image::Handle::Bytes(_, bytes) = pack_rgba(&raw, &mut Vec::new()).unwrap() else {
+        panic!("expected compact bytes");
+    };
+    for cut in [8, 12, 15, 16, bytes.len() / 2] {
+        assert!(load(&image::Handle::from_bytes(bytes[..cut].to_vec())).is_err());
+    }
+    let mut corrupt = bytes.to_vec();
+    corrupt[8..16].fill(255);
+    assert!(load(&image::Handle::from_bytes(corrupt)).is_err());
+    assert!(
+        pack_rgba(
+            &image::Handle::from_rgba(512, 512, vec![0; 5]),
+            &mut Vec::new()
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn compact_batch_is_bounded_and_does_not_retry_uncompressible_images() {
+    use std::time::{Duration, Instant};
+    let mut v = viewer(18);
+    v.wanted_thumbnails(&(0..18).collect::<Vec<_>>());
+    let mut state = 123456789u32;
+    let random: Vec<_> = (0..512 * 512 * 4)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        })
+        .collect();
+    v.insert_thumbnail(
+        0,
+        Bitmap {
+            width: 512,
+            height: 512,
+            rgba: random,
+        },
+    );
+    let later = Instant::now() + Duration::from_secs(5);
+    let first = v.compact_batch(later);
+    assert_eq!(first.len(), 1);
+    v.apply_packed(PackedImages::pack(first));
+    assert!(matches!(
+        v.thumbnail(0).unwrap(),
+        image::Handle::Rgba { .. }
+    ));
+    for page in 1..=17 {
+        v.insert_thumbnail(
+            page,
+            Bitmap {
+                width: 512,
+                height: 1024,
+                rgba: vec![255; 2 * 1024 * 1024],
+            },
+        );
+    }
+    assert_eq!(v.compact_batch(later).len(), 16);
+    assert!(v.compaction_pending());
+    assert_eq!(v.compact_batch(later).len(), 1);
+    assert!(!v.compaction_pending());
+}

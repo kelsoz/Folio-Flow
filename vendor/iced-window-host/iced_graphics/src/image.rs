@@ -42,6 +42,11 @@ impl Image {
 pub type Buffer = ::image::ImageBuffer<::image::Rgba<u8>, Bytes>;
 
 #[cfg(feature = "image")]
+mod packed;
+#[cfg(feature = "image")]
+pub use packed::{is_packed_rgba, pack_rgba};
+
+#[cfg(feature = "image")]
 /// Tries to load an image by its [`Handle`].
 ///
 /// [`Handle`]: image::Handle
@@ -128,6 +133,9 @@ pub fn load(handle: &image::Handle) -> Result<Buffer, image::Error> {
             let rgba = operation.perform(image).into_rgba8();
 
             (rgba.width(), rgba.height(), Bytes::from(rgba.into_raw()))
+        }
+        image::Handle::Bytes(_, bytes) if is_packed_rgba(handle) => {
+            return packed::unpack(bytes).ok_or(image::Error::Empty);
         }
         image::Handle::Bytes(_, bytes) => {
             let image = ::image::load_from_memory(bytes).map_err(to_error)?;

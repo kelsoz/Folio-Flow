@@ -142,6 +142,10 @@ impl TabSessions {
         self.loaded.get(&id)
     }
 
+    pub(super) fn viewer_mut(&mut self, id: TabId) -> Option<&mut Viewer> {
+        self.loaded.get_mut(&id).map(|session| &mut session.viewer)
+    }
+
     fn bind_welcome(&mut self, id: TabId) {
         if self.current.is_none() {
             let session = self.welcome.take().expect("welcome session");
@@ -721,7 +725,10 @@ impl App {
         if was_current {
             self.deactivate_tab();
         }
-        let session = self.tab.loaded.remove(&id)?;
+        let mut session = self.tab.loaded.remove(&id)?;
+        if self.packing_tab == Some(id) {
+            session.viewer.retry_compaction();
+        }
         let slot = self.tab_slots.remove(index);
         let task = if was_current {
             if let Some(next) = self

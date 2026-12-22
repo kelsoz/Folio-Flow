@@ -7,6 +7,8 @@
 //! length.
 
 mod cache;
+mod compact;
+pub use compact::PackedImages;
 mod layout;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -157,6 +159,7 @@ pub struct Viewer {
     scale_factor: f32,
     tiles: LruCache<TileKey, Tile>,
     tile_bytes: usize,
+    compaction: compact::Compaction,
     /// Rendered scales kept stretched until tiles at the current scale arrive.
     stale_scales: Vec<u32>,
     /// Visible tiles at those scales that the cache budget must retain.
@@ -208,6 +211,7 @@ impl Default for Viewer {
             scale_factor: 1.0,
             tiles: LruCache::unbounded(),
             tile_bytes: 0,
+            compaction: compact::Compaction::default(),
             stale_scales: Vec::new(),
             fallback_bytes: 0,
             thumbnails: LruCache::new(NonZeroUsize::new(THUMBNAIL_SPARE).unwrap()),
@@ -255,6 +259,7 @@ impl Viewer {
     /// Clears the active document and its caches while preserving window-level
     /// viewer preferences (viewport, scale factor, and double-page mode).
     pub fn clear_document(&mut self) {
+        self.compaction = compact::Compaction::default();
         self.page_scroll = None;
         self.wheel = None;
         self.doc = None;
@@ -280,6 +285,7 @@ impl Viewer {
     }
 
     pub fn set_document(&mut self, doc: Arc<DocInfo>) {
+        self.compaction = compact::Compaction::default();
         self.page_scroll = None;
         self.wheel = None;
         self.doc = Some(doc);
@@ -407,6 +413,7 @@ impl Viewer {
         for (slot, thumbnail) in thumbnails {
             self.thumbnails.put(slot, thumbnail);
         }
+        self.retry_compaction();
         for (slot, blurred_thumbnail) in blurred {
             self.blurred_thumbnails.put(slot, blurred_thumbnail);
         }

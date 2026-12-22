@@ -475,6 +475,7 @@ impl Viewer {
     // --- Navigation -------------------------------------------------------
 
     pub fn scroll_by(&mut self, dx: f32, dy: f32) {
+        self.compaction.postpone();
         if dy != 0.0 {
             self.heading = dy.signum() as f64;
         }
@@ -629,6 +630,9 @@ impl Viewer {
     }
 
     pub fn advance_scroll(&mut self, now: std::time::Instant) {
+        if self.scrolling() {
+            self.compaction.postpone();
+        }
         if self.page_scroll.is_some() {
             self.advance_page_scroll(now);
             return;
@@ -696,6 +700,7 @@ impl Viewer {
     }
 
     pub fn scroll_to_fraction(&mut self, fraction: f32) {
+        self.compaction.postpone();
         self.scroll_y = self.max_scroll().1 * fraction.clamp(0.0, 1.0) as f64;
         self.clamp();
     }
@@ -1030,6 +1035,7 @@ impl Viewer {
     /// Brings a place on a page, `top` points down it, to the top of the
     /// view; the top of the page itself, without one.
     pub fn go_to(&mut self, page: u32, top: Option<f32>) {
+        self.compaction.postpone();
         if self.page_count() == 0 {
             return;
         }
@@ -1295,6 +1301,7 @@ impl Viewer {
     /// Zooms keeping the document point under `anchor` (viewport space)
     /// where it is; the viewport centre when `None`.
     pub fn zoom_to(&mut self, zoom: f32, anchor: Option<Point>) {
+        self.compaction.postpone();
         self.page_scroll = None;
         self.fit = Fit::Manual;
         self.apply_zoom(zoom, anchor);

@@ -394,8 +394,10 @@ fn load_image<'a>(
         if cfg!(target_arch = "wasm32") {
             // TODO: Concurrent support for Wasm
             cache.insert(handle, Memory::load(handle));
-        } else if let core::image::Handle::Rgba { .. } = handle {
-            // Load RGBA handles synchronously, since it's very cheap
+        } else if matches!(handle, core::image::Handle::Rgba { .. })
+            || crate::graphics::image::is_packed_rgba(handle)
+        {
+            // Packed reader tiles must be ready in the same frame, too.
             cache.insert(handle, Memory::load(handle));
         } else if !pending.contains_key(&handle.id()) {
             let _ = pending.insert(handle.id(), Vec::from_iter(callback));

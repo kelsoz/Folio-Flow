@@ -343,6 +343,7 @@ impl Viewer {
         self.received += 1;
 
         let bytes = bitmap.rgba.len();
+        self.compaction.changed(bytes);
         let handle = image::Handle::from_rgba(bitmap.width, bitmap.height, bitmap.rgba);
 
         if let Some(previous) = self.tiles.put(key, Tile { handle, bytes }) {
@@ -388,6 +389,7 @@ impl Viewer {
     }
 
     pub fn insert_thumbnail(&mut self, page: u32, bitmap: Bitmap) {
+        self.compaction.changed(bitmap.rgba.len());
         if self.frosted_backdrop
             && let Some(blurred) = frosted::blur_thumbnail(&bitmap)
         {

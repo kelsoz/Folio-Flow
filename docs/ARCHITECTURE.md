@@ -17,7 +17,7 @@
 | `src/app/file_dialog.rs` | 文件弹窗、栅格估算、选项校验与导出目标分发 |
 | `src/app/navigation.rs` | 当前阅读页查询、source/slot 目标解析与导航表现 |
 | `src/engine/` | Engine 协议、单 PDFium worker、打开/编辑/保存/导出/搜索 |
-| `src/ui/viewer.rs` | Reader 布局、滚动、缩放、缓存、选择、搜索与放映几何 |
+| `src/ui/viewer/` | Reader 布局、滚动、缩放、缓存、选择、搜索与放映几何 |
 | `src/ui/organizer.rs` | 整理网格、source 焦点/选区、拖动预览 |
 | `src/ui/sidebar.rs` | 缩略图、书签、平滑滚动与跟随 |
 | `src/ui/{chrome,dialog,theme,transition,order,file_drop,wheel_gate}.rs` | 公共 UI、转场、页面顺序、拖入与滚轮门控 |
@@ -126,6 +126,8 @@ Engine 为打开、编辑、导入和非估算作业生成单调递增 request I
 文件输出统一先在目标同目录用 `OpenOptions::create_new(true)` 独占创建隐藏临时文件，`AlreadyExists` 有界换名；只有成功创建者持有清理权，写入、flush、`sync_all` 后再 rename 发布。Markdown、提取、压缩、纯图 PDF 和保存均沿用它。Markdown worker 在创建输出前拒绝目标与源 PDF 同文件，CLI 与 GUI 都受保护。原路径/符号链接同文件检查先比较字面路径，再比较 canonical 路径；另存到不同目标使用原子副本语义并更新 `DocInfo.path`，同一文件（含 `alias/../saved.pdf` 这类路径别名）先关闭/重开 PDFium 文档，再发布临时文件，避免 Windows 文件占用。阅读记录与主题/记忆开关仍使用原 JSON 路径和格式。
 
 编辑完成后，Viewer 以新文档 ID 重键高清瓦片和文字；重排复用未变化 source 的缩略图，旋转刷新变化页，删除/导入保留幸存页缓存。阶段 5 未删除调用链代码，也没有在缺少大批量删除测量时改 `EditState::delete_slots`。
+
+阅读渲染按同页同缩放批处理：小整页不超过 800 万像素，高倍时按相邻瓦片组成有界区域（临时 RGBA 约 24 MiB 上限），可见瓦片先于缩略图发送。Viewer 在停稳后后台分批用 LZ4 无损压缩已缓存 RGBA，每批最多 32 MiB 原始数据；保留图像 ID、解压尺寸和原始 LRU 按字节预算。异步结果按原标签和原图像 ID 校验，滚动动画期间延期，不影响 PDFium 或原文件。
 
 ## 7. 公共 UI 与动画所有权
 

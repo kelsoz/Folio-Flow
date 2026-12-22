@@ -343,3 +343,26 @@ fn hide_empty_leaf_outline_keeps_parents_and_drops_empty_leaves() {
         ]
     );
 }
+
+#[test]
+fn grouped_tile_budget_is_bounded_at_every_page_width() {
+    use crate::engine::TILE;
+    for width in [
+        1,
+        TILE,
+        4 * TILE,
+        8 * TILE,
+        9 * TILE,
+        12 * TILE,
+        13 * TILE,
+        16 * TILE,
+        u32::MAX,
+    ] {
+        let (cols, rows) = batch_grid(width);
+        assert!(cols >= 4 && rows >= 1);
+        assert!(
+            u64::from(cols) * u64::from(rows) * u64::from(TILE) * u64::from(TILE) * 4
+                <= 24 * 1024 * 1024
+        );
+    }
+}

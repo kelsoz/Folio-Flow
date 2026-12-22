@@ -507,9 +507,22 @@ enum Exit {
 
 /// Maximum full-page pixel area eligible for single-pass whole-page rendering
 /// followed by in-memory tile slicing (~32 MiB temporary RGBA buffer). Above
-/// this threshold (e.g. high zoom), tiles are rendered individually so peak
-/// memory stays strictly bounded.
+/// this threshold (e.g. high zoom), nearby tiles share a bounded subregion.
 const WHOLE_PAGE_RENDER_MAX_PIXELS: u64 = 8_000_000;
+
+/// A vertical scroll exposes a horizontal strip. On a wide screen, send
+/// that strip through PDFium together instead of decoding the same page
+/// three or four times across its width. When 9–12 columns are needed,
+/// allow two consecutive rows per pass (at most ~24 MiB of temporary RGBA).
+fn batch_grid(page_width: u32) -> (u16, u16) {
+    let cols = page_width.div_ceil(super::TILE).clamp(4, 16) as u16;
+    let rows = if (9..=12).contains(&cols) {
+        2
+    } else {
+        16 / cols
+    };
+    (cols, rows)
+}
 
 enum Task {
     /// Nothing is left to do: let go of what the work needed.
@@ -686,28 +699,31 @@ impl<'p> Session<'_, 'p> {
 
                         if let Some(size) = self.size(first.page) {
                             let (pw, ph) = page_pixels(size, first.scale());
-                            if (pw as u64).saturating_mul(ph as u64) <= WHOLE_PAGE_RENDER_MAX_PIXELS
-                            {
-                                let mut i = 0;
-                                while i < queue.wanted.tiles.len() {
-                                    let candidate = queue.wanted.tiles[i];
-                                    if candidate.page == first.page
-                                        && candidate.scale == first.scale
-                                    {
-                                        keys.push(queue.wanted.tiles.remove(i));
-                                    } else {
-                                        i += 1;
-                                    }
+                            let whole =
+                                u64::from(pw) * u64::from(ph) <= WHOLE_PAGE_RENDER_MAX_PIXELS;
+                            let (cols, rows) = batch_grid(pw);
+                            queue.wanted.tiles.retain(|&candidate| {
+                                let same_block = candidate.col / cols == first.col / cols
+                                    && candidate.row / rows == first.row / rows;
+                                if candidate.page == first.page
+                                    && candidate.scale == first.scale
+                                    && (whole || same_block)
+                                {
+                                    keys.push(candidate);
+                                    false
+                                } else {
+                                    true
                                 }
-                                if let Some(pos) = queue
+                            });
+                            if whole
+                                && let Some(pos) = queue
                                     .wanted
                                     .thumbnails
                                     .iter()
                                     .position(|&p| p == first.page)
-                                {
-                                    queue.wanted.thumbnails.remove(pos);
-                                    also_thumbnail = true;
-                                }
+                            {
+                                queue.wanted.thumbnails.remove(pos);
+                                also_thumbnail = true;
                             }
                         }
 

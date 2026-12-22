@@ -73,11 +73,10 @@ pub(super) fn view_settings<'a>(
     app: &'a App,
     mut content: Column<'a, AppMessage>,
 ) -> Column<'a, AppMessage> {
-    use crate::preferences::ThemeMode;
+    use crate::preferences::{PageNightMode, ThemeMode};
     let p = app.palette;
     let lang = app.language;
-    let theme_choice = |label: &'static str, mode: ThemeMode| {
-        let active = app.theme_mode == mode;
+    let option = |label: &'static str, active: bool, message: AppMessage| {
         choice(
             label,
             active,
@@ -85,9 +84,18 @@ pub(super) fn view_settings<'a>(
             if active {
                 AppMessage::Dialog(super::Message::Ignore)
             } else {
-                AppMessage::SetTheme(mode)
+                message
             },
             p,
+        )
+    };
+    let theme_choice =
+        |label, mode| option(label, app.theme_mode == mode, AppMessage::SetTheme(mode));
+    let page_choice = |label, mode| {
+        option(
+            label,
+            app.hidden.page_night_mode == mode,
+            AppMessage::SetPageNightMode(mode),
         )
     };
     let theme_options = segment(
@@ -98,29 +106,28 @@ pub(super) fn view_settings<'a>(
         ],
         p,
     );
+    let page_options = segment(
+        vec![
+            page_choice(lang.pick("原色", "Original"), PageNightMode::Off),
+            page_choice(lang.pick("深色", "Dark"), PageNightMode::On),
+            page_choice(
+                lang.pick("跟随外观", "Match app"),
+                PageNightMode::FollowTheme,
+            ),
+        ],
+        p,
+    );
     let language_options = segment(
         vec![
-            choice(
+            option(
                 "中文",
                 lang == Language::Zh,
-                true,
-                if lang == Language::Zh {
-                    AppMessage::Dialog(super::Message::Ignore)
-                } else {
-                    AppMessage::SetLanguage(Language::Zh)
-                },
-                p,
+                AppMessage::SetLanguage(Language::Zh),
             ),
-            choice(
+            option(
                 "English",
                 lang == Language::En,
-                true,
-                if lang == Language::En {
-                    AppMessage::Dialog(super::Message::Ignore)
-                } else {
-                    AppMessage::SetLanguage(Language::En)
-                },
-                p,
+                AppMessage::SetLanguage(Language::En),
             ),
         ],
         p,
@@ -131,7 +138,17 @@ pub(super) fn view_settings<'a>(
             row![
                 text(lang.pick("外观", "Appearance")).size(theme::TEXT_UI),
                 space().width(Fill),
-                container(theme_options).width(216)
+                container(theme_options).width(270)
+            ]
+            .align_y(Center),
+        )
+        .push(rule(p))
+        .push(
+            row![
+                text(lang.pick("页面配色", "Page colors"))
+                    .size(theme::TEXT_UI)
+                    .width(Fill),
+                container(page_options).width(270)
             ]
             .align_y(Center),
         )

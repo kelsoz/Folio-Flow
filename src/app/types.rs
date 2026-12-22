@@ -16,7 +16,9 @@ use crate::engine::JobKind;
 use crate::engine::print;
 use crate::i18n::Language;
 use crate::motion::Tween;
-use crate::preferences::{AccentStyle, FontRendering, LeftButtonHabit, ThemeMode, WheelBehavior};
+use crate::preferences::{
+    AccentStyle, FontRendering, LeftButtonHabit, PageNightMode, ThemeMode, WheelBehavior,
+};
 use crate::ui::order::EditHistory;
 use crate::ui::theme;
 use crate::ui::viewer::{Fit, Interaction, PageSnapshot};
@@ -337,6 +339,7 @@ pub enum Message {
         target: Once<Result<Option<print::Target>, String>>,
     },
     SetTheme(ThemeMode),
+    SetPageNightMode(PageNightMode),
     SystemThemeChanged(iced::theme::Mode),
     SetLanguage(Language),
     ShowSettings,

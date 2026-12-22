@@ -868,7 +868,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                         },
                         snap: true,
                     },
-                    Color::WHITE,
+                    viewer.paper_color(),
                 );
 
                 let fallback = if complete {

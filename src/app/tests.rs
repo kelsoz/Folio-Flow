@@ -116,7 +116,8 @@ fn seed_thumbnails(app: &mut App) {
             engine::Bitmap {
                 width: 1,
                 height: 1,
-                rgba: vec![page as u8 * 40, 99, 77, 255],
+                // Keep the source marker saturated so both page palettes preserve it.
+                rgba: vec![page as u8 * 40, 0, 255, 255],
             },
         );
     }
@@ -3576,7 +3577,114 @@ fn system_theme_option_follows_os_changes_only_when_selected() {
         assert!(ui.find("Light").is_ok());
         assert!(ui.find("Dark").is_ok());
         assert!(ui.find("System").is_ok());
+        assert!(ui.find("Page colors").is_ok());
+        assert!(ui.find("Original").is_ok());
+        assert!(ui.find("Match app").is_ok());
     }
+}
+
+#[test]
+fn page_night_mode_is_independent_from_the_application_theme() {
+    let (mut app, _) = App::boot(Options::default());
+    let _ = app.update(Message::SetTheme(ThemeMode::Light));
+    assert!(!app.palette.is_dark);
+    assert!(!app.tab.viewer.page_night_mode());
+
+    let _ = app.update(Message::SetPageNightMode(PageNightMode::On));
+    assert_eq!(app.hidden.page_night_mode, PageNightMode::On);
+    assert!(app.tab.viewer.page_night_mode());
+    assert!(!app.palette.is_dark);
+
+    let _ = app.update(Message::SetPageNightMode(PageNightMode::Off));
+    let _ = app.update(Message::SetTheme(ThemeMode::Dark));
+    assert_eq!(app.hidden.page_night_mode, PageNightMode::Off);
+    assert!(!app.tab.viewer.page_night_mode());
+    assert!(app.palette.is_dark);
+}
+
+#[test]
+fn page_night_mode_follows_manual_and_system_theme_changes() {
+    let (mut app, _) = App::boot(Options::default());
+    assert_eq!(app.hidden.page_night_mode, PageNightMode::FollowTheme);
+    assert!(app.tab.viewer.page_night_mode());
+    let _ = app.update(Message::ShowSettings);
+    app.dialog_motion = Tween::new(1.0);
+    let choose = |app: &mut App, label: &'static str| {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..Default::default()
+            },
+            Size::new(1000.0, 760.0),
+            app.view(),
+        );
+        assert!(ui.find("页面配色").is_ok());
+        ui.click(label).unwrap();
+        let message = ui
+            .into_messages()
+            .find(|m| matches!(m, Message::SetPageNightMode(_)))
+            .expect("page color choice");
+        let _ = app.update(message);
+    };
+    choose(&mut app, "原色");
+    assert!(!app.tab.viewer.page_night_mode());
+    choose(&mut app, "跟随外观");
+    assert!(app.tab.viewer.page_night_mode());
+    let _ = app.update(Message::SetTheme(ThemeMode::Light));
+    assert!(!app.tab.viewer.page_night_mode());
+    let _ = app.update(Message::SystemThemeChanged(iced::theme::Mode::Dark));
+    assert!(!app.tab.viewer.page_night_mode());
+    let _ = app.update(Message::SetTheme(ThemeMode::System));
+    assert!(app.tab.viewer.page_night_mode());
+    let _ = app.update(Message::SystemThemeChanged(iced::theme::Mode::Light));
+    assert!(!app.tab.viewer.page_night_mode());
+    let _ = app.update(Message::SystemThemeChanged(iced::theme::Mode::Dark));
+    assert!(app.tab.viewer.page_night_mode());
+    assert_eq!(app.hidden.page_night_mode, PageNightMode::FollowTheme);
+}
+
+#[test]
+fn page_night_mode_refreshes_active_and_dormant_tabs_only_when_colors_change() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    let ready = |a: &App| a.tab.viewer.is_complete() && a.tab.viewer.thumbnail(0).is_some();
+    let paper = |a: &App| {
+        let iced_image::Handle::Rgba { pixels, .. } = a.tab.viewer.thumbnail(0).unwrap() else {
+            panic!("expected RGBA thumbnail");
+        };
+        pixels[0]
+    };
+    settle(&mut app, ready);
+    assert_eq!(paper(&app), 34);
+    let _ = app.update(Message::SetPageNightMode(PageNightMode::Off));
+    settle(&mut app, ready);
+    assert_eq!(paper(&app), 255);
+    let _ = app.update(Message::SetPageNightMode(PageNightMode::On));
+    settle(&mut app, ready);
+    assert_eq!(paper(&app), 34);
+    let thumbnail = app.tab.viewer.thumbnail(0).unwrap().id();
+    let _ = app.update(Message::SetPageNightMode(PageNightMode::FollowTheme));
+    assert_eq!(app.tab.viewer.thumbnail(0).unwrap().id(), thumbnail);
+    let first = app.active_tab_id.unwrap();
+
+    let second = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/geometry.pdf");
+    let _ = app.update(Message::Open(Some(second.clone())));
+    settle(&mut app, |a| {
+        a.tab.document_path() == Some(second.as_path()) && ready(a)
+    });
+    assert!(app.tab.viewer.page_night_mode());
+    let _ = app.update(Message::SetTheme(ThemeMode::Light));
+    assert!(!app.tab.viewer.page_night_mode());
+    let dormant = &app.tab.get(first).unwrap().viewer;
+    assert!(!dormant.page_night_mode());
+    assert!(dormant.thumbnail(0).is_none());
+    let _ = app.key_pressed(Key::Character("1".into()), keyboard::Modifiers::COMMAND);
+    assert_eq!(app.active_tab_id, Some(first));
+    settle(&mut app, ready);
+    assert_eq!(paper(&app), 255);
+    assert!(!app.is_dirty());
 }
 
 #[test]

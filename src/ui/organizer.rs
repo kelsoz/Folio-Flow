@@ -1198,7 +1198,11 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                     {
                         frame.draw_image(picture, image::Image::new(handle.clone()));
                     } else {
-                        frame.fill_rectangle(picture.position(), picture.size(), theme::PAPER);
+                        frame.fill_rectangle(
+                            picture.position(),
+                            picture.size(),
+                            self.viewer.paper_color(),
+                        );
                     }
                     self.paint_still_ink(renderer, bounds.size(), source, picture, page_size);
                 }
@@ -1336,7 +1340,11 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                 {
                     frame.draw_image(picture, image::Image::new(handle.clone()));
                 } else {
-                    frame.fill_rectangle(picture.position(), picture.size(), theme::PAPER);
+                    frame.fill_rectangle(
+                        picture.position(),
+                        picture.size(),
+                        self.viewer.paper_color(),
+                    );
                 }
                 self.paint_still_ink(renderer, bounds.size(), pressed.source, picture, size);
                 if !self.clone_dragging

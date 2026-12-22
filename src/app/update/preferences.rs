@@ -124,6 +124,32 @@ impl App {
         self.sync();
     }
 
+    pub(super) fn handle_set_page_night_mode(&mut self, mode: PageNightMode) {
+        if self.hidden.page_night_mode == mode {
+            return;
+        }
+        self.hidden.page_night_mode = mode;
+        self.sync_page_night_mode();
+        if !cfg!(test)
+            && let Err(error) = crate::preferences::save_hidden_preferences(self.hidden)
+        {
+            self.notify(
+                self.language.save_theme_error(&error.to_string()),
+                Tone::Error,
+            );
+        }
+    }
+
+    fn sync_page_night_mode(&mut self) {
+        let enabled = self.hidden.page_night_mode.enabled(self.palette.is_dark);
+        if self.tab.viewer.page_night_mode() != enabled {
+            self.tab.set_page_night_mode(enabled);
+            // Both animations can hold snapshots of the previous page colors.
+            self.edit_animation = None;
+            self.view_transition = None;
+        }
+    }
+
     pub(super) fn handle_set_wheel_behavior(&mut self, behavior: WheelBehavior) {
         if self.hidden.wheel_behavior == behavior {
             return;
@@ -314,6 +340,7 @@ impl App {
             self.chrome_style,
             self.hidden.accent,
         );
+        self.sync_page_night_mode();
         if !cfg!(test)
             && let Err(error) = crate::preferences::save_theme(mode)
         {
@@ -352,6 +379,7 @@ impl App {
             );
             if next != self.palette {
                 self.palette = next;
+                self.sync_page_night_mode();
                 return native_window::shape_window_task(
                     self.window_rt.id,
                     self.window_rt.process_entry,

@@ -44,7 +44,9 @@ use crate::annotation::{AnnotationMessage, AnnotationState, tool::ToolId};
 use crate::engine::{self, DocInfo, JobKind, Target, print};
 use crate::i18n::Language;
 use crate::motion::{Motion, Tween};
-use crate::preferences::{AccentStyle, FontRendering, HiddenPreferences, ThemeMode, WheelBehavior};
+use crate::preferences::{
+    AccentStyle, FontRendering, HiddenPreferences, PageNightMode, ThemeMode, WheelBehavior,
+};
 use crate::trace;
 use crate::ui::order::{EditHistory, EditState, PageOrder};
 use crate::ui::theme::{self, Palette};
@@ -234,6 +236,7 @@ impl App {
         let palette = resolve_palette(theme_mode, system_theme_light, chrome_style, hidden.accent);
         let mut viewer = Viewer::default();
         viewer.set_wheel_zoom_default(hidden.wheel_behavior == WheelBehavior::Zoom);
+        viewer.set_page_night_mode(hidden.page_night_mode.enabled(palette.is_dark));
         let demo_tabs = if options.demo_tabs {
             vec![
                 tabs::TabSlot::demo("未命名.pdf", false),

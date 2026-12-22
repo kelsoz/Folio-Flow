@@ -15,7 +15,7 @@ pub mod permissions;
 pub mod signature;
 pub mod signatures;
 
-use crate::bindgen::FPDF_DOCUMENT;
+use crate::bindgen::{FPDF_DOCUMENT, FPDF_REMOVE_SECURITY};
 use crate::error::PdfiumError;
 use crate::error::PdfiumInternalError;
 use crate::pdf::document::attachments::PdfAttachments;
@@ -28,8 +28,8 @@ use crate::pdf::document::pages::PdfPages;
 use crate::pdf::document::permissions::PdfPermissions;
 use crate::pdf::document::signatures::PdfSignatures;
 use crate::pdfium::PdfiumLibraryBindingsAccessor;
-use crate::utils::files::get_pdfium_file_writer_from_writer;
 use crate::utils::files::FpdfFileAccessExt;
+use crate::utils::files::get_pdfium_file_writer_from_writer;
 use std::fmt::{Debug, Formatter};
 use std::io::Cursor;
 use std::io::Write;
@@ -326,13 +326,21 @@ impl<'a> PdfDocument<'a> {
     /// If the given writer implementation itself calls Pdfium functions, then it will block
     /// when used in conjunction with this crate's `thread_safe` feature.
     pub fn save_to_writer<W: Write + 'static>(&self, writer: &mut W) -> Result<(), PdfiumError> {
-        // TODO: AJRC - 25/5/22 - investigate supporting the FPDF_INCREMENTAL, FPDF_NO_INCREMENTAL,
-        // and FPDF_REMOVE_SECURITY flags defined in fpdf_save.h. There's not a lot of information
-        // on what they actually do, however.
-        // Some small info at https://forum.patagames.com/posts/t155-PDF-SaveFlags.
+        self.save_to_writer_with_flags(writer, 0)
+    }
 
-        let flags = 0;
+    /// Writes a copy without the document security handler. Call only after explicit unlock.
+    pub fn save_unencrypted_to_bytes(&self) -> Result<Vec<u8>, PdfiumError> {
+        let mut writer = Cursor::new(Vec::new());
+        self.save_to_writer_with_flags(&mut writer, FPDF_REMOVE_SECURITY as _)?;
+        Ok(writer.into_inner())
+    }
 
+    fn save_to_writer_with_flags<W: Write + 'static>(
+        &self,
+        writer: &mut W,
+        flags: crate::bindgen::FPDF_DWORD,
+    ) -> Result<(), PdfiumError> {
         let mut pdfium_file_writer = get_pdfium_file_writer_from_writer(writer);
 
         let result = match self.output_version {

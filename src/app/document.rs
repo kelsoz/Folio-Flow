@@ -115,6 +115,10 @@ impl App {
     }
 
     pub(super) fn open(&mut self, path: PathBuf) {
+        self.open_with_password(path, None);
+    }
+
+    pub(super) fn open_with_password(&mut self, path: PathBuf, password: Option<String>) {
         let from_welcome = self.document().is_none() && self.tab.opening.is_none();
         if from_welcome
             && self.tab.view_mode == ViewMode::Reader
@@ -150,7 +154,10 @@ impl App {
                 action: None,
             });
         }
-        let request = self.tab.engine.open(path.clone(), Some(self.plan()));
+        let request = self
+            .tab
+            .engine
+            .open_with_password(path.clone(), password, Some(self.plan()));
         self.tab.opening = Some(Opening { request, path });
         self.sync_active_tab_slot();
         self.sync_instance_documents();
@@ -615,7 +622,12 @@ impl App {
     /// Intentionally excludes `pending_print` so an unresponsive printer cannot
     /// trap the user on the current tab (full print isolation is tracked in TD-3B).
     pub(super) fn tab_transition_blocked(&self) -> bool {
-        self.document_busy() || self.tab.opening.is_some()
+        self.document_busy()
+            || self.tab.opening.is_some()
+            || self
+                .dialog
+                .as_ref()
+                .is_some_and(|d| d.kind == dialog::Kind::Password)
     }
 
     pub(super) fn edit_slot(&self, source: u32) -> Option<u32> {

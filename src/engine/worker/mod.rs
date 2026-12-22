@@ -79,6 +79,7 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
         let Some(Open {
             request,
             path,
+            password,
             plan,
         }) = next_open(&shared)
         else {
@@ -101,17 +102,31 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
             let _exclusive = exclusive();
 
             let opened = if crate::formats::is_image(&path) {
-                open_image(pdfium, &path)
+                open_image(pdfium, &path).map_err(OpenError::Other)
             } else if crate::formats::is_word(&path) {
-                open_docx(pdfium, &path)
+                open_docx(pdfium, &path).map_err(OpenError::Other)
             } else {
                 {
                     #[cfg(test)]
                     shared.document_loads.fetch_add(1, Ordering::Relaxed);
-                    pdfium.load_pdf_from_file(&path, None)
+                    pdfium.load_pdf_from_file(&path, password.as_deref())
                 }
-                .map(|doc| (doc, None))
-                .map_err(|e| describe_open_error(&e))
+                .map_err(|e| {
+                    if is_password_error(&e) {
+                        OpenError::Password {
+                            wrong_password: password.is_some(),
+                        }
+                    } else {
+                        OpenError::Other(describe_open_error(&e))
+                    }
+                })
+                .and_then(|doc| {
+                    if password.is_some() {
+                        unlocked_copy(pdfium, doc).map_err(OpenError::Other)
+                    } else {
+                        Ok((doc, None))
+                    }
+                })
             };
             opened.map(|(mut document, baseline)| {
                 let loaded_annotations =
@@ -125,14 +140,26 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
             })
         };
 
+        drop(password);
         let (info, document, source_baseline, loaded_annotations) = match opened {
             Ok(opened) => opened,
             Err(error) => {
-                emit(Event::OpenFailed {
-                    request,
-                    path,
-                    error,
-                });
+                match error {
+                    OpenError::Password { wrong_password } => {
+                        emit(Event::PasswordRequired {
+                            request,
+                            path,
+                            wrong_password,
+                        });
+                    }
+                    OpenError::Other(error) => {
+                        emit(Event::OpenFailed {
+                            request,
+                            path,
+                            error,
+                        });
+                    }
+                }
                 if let Some(active) = session.as_mut() {
                     let exit = active.serve();
                     if session.is_some() {
@@ -335,6 +362,35 @@ fn open_image<'p>(
         .append(&source)
         .map_err(|e| e.to_string())?;
     Ok((document, Some(source)))
+}
+
+/// Create an independent, password-free working PDF and its baseline in memory.
+fn unlocked_copy<'p>(
+    pdfium: &'p Pdfium,
+    encrypted: PdfDocument<'p>,
+) -> Result<(PdfDocument<'p>, Option<PdfDocument<'p>>), String> {
+    let bytes = encrypted
+        .save_unencrypted_to_bytes()
+        .map_err(|e| e.to_string())?;
+    let baseline = pdfium
+        .load_pdf_from_byte_vec(bytes.clone(), None)
+        .map_err(|e| e.to_string())?;
+    let working = pdfium
+        .load_pdf_from_byte_vec(bytes, None)
+        .map_err(|e| e.to_string())?;
+    Ok((working, Some(baseline)))
+}
+
+enum OpenError {
+    Password { wrong_password: bool },
+    Other(String),
+}
+
+fn is_password_error(error: &PdfiumError) -> bool {
+    matches!(
+        error,
+        PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)
+    )
 }
 
 fn describe_open_error(error: &PdfiumError) -> String {

@@ -26,6 +26,8 @@ pub enum Message {
         path: Option<std::path::PathBuf>,
     },
     Leave(crate::app::LeaveChoice),
+    Password(PasswordInput),
+    SubmitPassword,
     #[cfg(windows)]
     Print(print::Message),
 }
@@ -39,6 +41,7 @@ pub enum Kind {
     Export,
     Compress,
     Leave,
+    Password,
     #[cfg(windows)]
     Print,
     Settings,
@@ -81,9 +84,32 @@ pub struct State {
     pub estimate: Option<Result<u64, String>>,
     pub choosing: bool,
     pub original_bytes: Option<u64>,
+    /// Present only for [`Kind::Password`].
+    pub password: Option<PasswordState>,
     /// Present only for [`Kind::Print`].
     #[cfg(windows)]
     pub print: Option<print::State>,
+}
+
+/// Sensitive input is intentionally redacted from Debug/logging.
+#[derive(Clone)]
+pub struct PasswordInput(pub String);
+
+impl std::fmt::Debug for PasswordInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+pub struct PasswordState {
+    pub path: std::path::PathBuf,
+    pub value: String,
+    pub wrong_password: bool,
+}
+
+impl PasswordState {
+    /// Identifies the password field for focus operations.
+    pub const FIELD: &'static str = "pdf-password";
 }
 
 impl State {
@@ -100,6 +126,7 @@ impl State {
             estimate: None,
             choosing: false,
             original_bytes: None,
+            password: None,
             #[cfg(windows)]
             print: None,
         }
@@ -110,7 +137,9 @@ impl State {
     }
     pub fn operation(&self) -> Operation {
         match self.kind {
-            Kind::Leave | Kind::Settings | Kind::About | Kind::HiddenOptions => Operation::Compact,
+            Kind::Leave | Kind::Password | Kind::Settings | Kind::About | Kind::HiddenOptions => {
+                Operation::Compact
+            }
             #[cfg(windows)]
             Kind::Print => Operation::Compact,
             Kind::Compress if !self.image_pdf => Operation::Compact,
@@ -314,6 +343,7 @@ fn dialog_title(kind: Kind, lang: Language) -> &'static str {
         Kind::Export => lang.pick("导出", "Export"),
         Kind::Compress => lang.pick("压缩 PDF", "Compress PDF"),
         Kind::Leave => lang.pick("保存更改？", "Save changes?"),
+        Kind::Password => lang.pick("输入密码", "Enter password"),
         #[cfg(windows)]
         Kind::Print => print::title(lang),
         Kind::Settings => lang.pick("设置", "Settings"),
@@ -323,6 +353,7 @@ fn dialog_title(kind: Kind, lang: Language) -> &'static str {
 }
 
 mod export;
+mod password;
 #[cfg(windows)]
 pub mod print;
 mod settings;
@@ -349,6 +380,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, AppMessage> {
         Kind::About => settings::view_about(app, content),
         Kind::HiddenOptions => settings::view_hidden_options(app, content),
         Kind::Leave => export::view_leave(app, content),
+        Kind::Password => password::view_password(app, state, content),
         #[cfg(windows)]
         Kind::Print => print::view_print(app, content, panel_width, size.height),
         Kind::Export | Kind::Compress => export::view_export_or_compress(app, state, content),

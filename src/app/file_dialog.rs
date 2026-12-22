@@ -43,7 +43,10 @@ impl App {
     pub(super) fn show_dialog(&mut self, kind: dialog::Kind) {
         if !matches!(
             kind,
-            dialog::Kind::Settings | dialog::Kind::About | dialog::Kind::HiddenOptions
+            dialog::Kind::Settings
+                | dialog::Kind::About
+                | dialog::Kind::HiddenOptions
+                | dialog::Kind::Password
         ) && (self.document_busy()
             || self.tab.opening.is_some()
             || self.document().is_none_or(|doc| doc.pages.is_empty()))
@@ -68,6 +71,26 @@ impl App {
         self.dialog_motion = Tween::new(0.0);
         self.dialog_motion
             .retarget(1.0, crate::motion::duration::DIALOG_OPEN);
+    }
+
+    pub(super) fn show_password_dialog(
+        &mut self,
+        path: PathBuf,
+        wrong_password: bool,
+    ) -> Task<Message> {
+        self.more_open = false;
+        self.jobs.next_dialog_serial();
+        let mut state = dialog::State::new(dialog::Kind::Password);
+        state.password = Some(dialog::PasswordState {
+            path,
+            value: String::new(),
+            wrong_password,
+        });
+        self.dialog = Some(state);
+        self.dialog_motion = Tween::new(0.0);
+        self.dialog_motion
+            .retarget(1.0, crate::motion::duration::DIALOG_OPEN);
+        iced::widget::operation::focus(iced::widget::Id::new(dialog::PasswordState::FIELD))
     }
 
     fn estimate_dialog(&mut self) {
@@ -120,6 +143,26 @@ impl App {
         self.jobs.next_dialog_serial();
         self.dialog_motion
             .retarget(0.0, crate::motion::duration::DIALOG_CLOSE);
+    }
+
+    pub(super) fn cancel_password_dialog(&mut self) -> Task<Message> {
+        self.dialog = None;
+        self.dialog_motion = Tween::new(0.0);
+        self.jobs.next_dialog_serial();
+        let task = if self.document().is_none() && !self.options.demo_tabs {
+            if self.tab_slots.len() > 1 {
+                self.close_tab_now(self.active_tab_index())
+            } else {
+                self.tab_slots.clear();
+                self.tab.return_to_welcome();
+                self.active_tab_id = None;
+                Task::none()
+            }
+        } else {
+            Task::none()
+        };
+        self.sync_instance_documents();
+        task
     }
 
     fn save_export_prefs(&self) {
@@ -250,6 +293,7 @@ impl App {
                     | dialog::Kind::About
                     | dialog::Kind::HiddenOptions
                     | dialog::Kind::Leave
+                    | dialog::Kind::Password
             )
         }) {
             return Task::none();

@@ -9,10 +9,37 @@ impl super::super::App {
     pub(super) fn handle_dialog(&mut self, message: dialog::Message) -> Task<Message> {
         match message {
             dialog::Message::Leave(choice) => self.handle_leave_choice(choice),
+            dialog::Message::Password(value) => {
+                if let Some(pw) = self.dialog.as_mut().and_then(|d| d.password.as_mut()) {
+                    pw.value = value.0;
+                    pw.wrong_password = false;
+                }
+                Task::none()
+            }
+            dialog::Message::SubmitPassword => {
+                let submitted = self
+                    .dialog
+                    .as_mut()
+                    .filter(|d| d.kind == dialog::Kind::Password)
+                    .and_then(|d| d.password.as_mut())
+                    .filter(|pw| !pw.value.is_empty())
+                    .map(|pw| (pw.path.clone(), std::mem::take(&mut pw.value)));
+                if let Some((path, password)) = submitted {
+                    self.open_with_password(path, Some(password));
+                }
+                Task::none()
+            }
             dialog::Message::Ignore => Task::none(),
             #[cfg(windows)]
             dialog::Message::Print(message) => self.handle_print_dialog(message),
             dialog::Message::Close => {
+                if self
+                    .dialog
+                    .as_ref()
+                    .is_some_and(|d| d.kind == dialog::Kind::Password)
+                {
+                    return self.cancel_password_dialog();
+                }
                 self.dialog_close();
                 Task::none()
             }

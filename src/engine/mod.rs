@@ -192,6 +192,13 @@ pub enum Event {
         pages: u32,
         pdf: Result<Vec<u8>, String>,
     },
+    /// Opening a PDF failed because it requires a password (or the supplied
+    /// password was rejected).
+    PasswordRequired {
+        request: u64,
+        path: PathBuf,
+        wrong_password: bool,
+    },
     OpenFailed {
         request: u64,
         path: PathBuf,
@@ -293,6 +300,7 @@ pub type Plan = Box<dyn FnOnce(&Arc<DocInfo>) -> Wanted + Send>;
 pub(crate) struct Open {
     pub request: u64,
     pub path: PathBuf,
+    pub password: Option<String>,
     pub plan: Option<Plan>,
 }
 
@@ -595,12 +603,25 @@ impl Engine {
     /// loads successfully. With a `plan`, rendering starts before
     /// [`Event::Opened`] is answered.
     pub fn open(&self, path: PathBuf, plan: Option<Plan>) -> u64 {
+        self.open_with_password(path, None, plan)
+    }
+
+    /// Opens a document using an optional password for encrypted PDFs.
+    /// Existing work is cancelled only after the replacement loads
+    /// successfully.
+    pub fn open_with_password(
+        &self,
+        path: PathBuf,
+        password: Option<String>,
+        plan: Option<Plan>,
+    ) -> u64 {
         let request = next_request_id();
         self.with_queue(|queue| {
             queue.close = false;
             queue.open = Some(Open {
                 request,
                 path,
+                password,
                 plan,
             });
         });
@@ -978,6 +999,93 @@ pub(crate) mod tests {
         });
 
         fixture
+    }
+
+    // A synthetic two-page encrypted PDF, no user data. Hex-encoded to keep the
+    // test independent of external tools and temporary fixture paths.
+    const ENCRYPTED_FIXTURE: &str = concat!(
+        "255044462d312e330a25e2e3cfd30a312030206f626a0a3c3c0a2f50726f6475636572203c363764356664623166353e0a2f",
+        "5469746c65203c3434643565336131666238373661663661363332336166626566363062656561383136313239386561633e",
+        "0a3e3e0a656e646f626a0a322030206f626a0a3c3c0a2f54797065202f50616765730a2f436f756e7420320a2f4b69647320",
+        "5b203420302052203520302052205d0a3e3e0a656e646f626a0a332030206f626a0a3c3c0a2f54797065202f436174616c6f",
+        "670a2f50616765732032203020520a3e3e0a656e646f626a0a342030206f626a0a3c3c0a2f54797065202f506167650a2f52",
+        "65736f7572636573203c3c0a3e3e0a2f4d65646961426f78205b20302e3020302e302031303020323030205d0a2f50617265",
+        "6e742032203020520a3e3e0a656e646f626a0a352030206f626a0a3c3c0a2f54797065202f506167650a2f5265736f757263",
+        "6573203c3c0a3e3e0a2f4d65646961426f78205b20302e3020302e302031333020323230205d0a2f506172656e7420322030",
+        "20520a3e3e0a656e646f626a0a362030206f626a0a3c3c0a2f5620320a2f5220330a2f4c656e677468203132380a2f502034",
+        "3239343936373239320a2f46696c746572202f5374616e646172640a2f4f203c306330333830383965396231356165343634",
+        "643334626131336137656564323933333963303731383339316165373038373763323837326263616264633463663e0a2f55",
+        "203c643265366437303433306135326137643438313063613066396636336536663732386266346535653465373538613431",
+        "363430303465353666666661303130383e0a3e3e0a656e646f626a0a787265660a3020370a30303030303030303030203635",
+        "3533352066200a30303030303030303135203030303030206e200a30303030303030313131203030303030206e200a303030",
+        "30303030313736203030303030206e200a30303030303030323235203030303030206e200a30303030303030333139203030",
+        "303030206e200a30303030303030343133203030303030206e200a747261696c65720a3c3c0a2f53697a6520370a2f526f6f",
+        "742033203020520a2f496e666f2031203020520a2f4944205b203c6432373232623736303232613530643064663534666435",
+        "3565646639316330363e203c64323732326237363032326135306430646635346664353565646639316330363e205d0a2f45",
+        "6e63727970742036203020520a3e3e0a7374617274787265660a3632380a2525454f460a",
+    );
+    pub(crate) fn encrypted_fixture_bytes() -> Vec<u8> {
+        ENCRYPTED_FIXTURE
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn password_unlock_retries_and_preserves_original_until_save() {
+        let path = std::env::temp_dir().join(format!("folio-encrypted-{}.pdf", std::process::id()));
+        let dest = path.with_file_name(format!("folio-unlocked-{}.pdf", std::process::id()));
+        let bytes = encrypted_fixture_bytes();
+        std::fs::write(&path, &bytes).unwrap();
+        let (sender, events) = mpsc::channel();
+        let engine = Engine::spawn(move |event| {
+            let _ = sender.send(event);
+        });
+        for (password, wrong) in [(None, false), (Some("wrong".to_owned()), true)] {
+            let req = engine.open_with_password(path.clone(), password, None);
+            assert!(
+                matches!(events.recv_timeout(Duration::from_secs(20)).unwrap(),
+                Event::PasswordRequired { request, path: actual, wrong_password } if request == req && actual == path && wrong_password == wrong)
+            );
+        }
+        let req = engine.open_with_password(path.clone(), Some("folio-test".to_owned()), None);
+        let info = match events.recv_timeout(Duration::from_secs(20)).unwrap() {
+            Event::Opened { request, info } if request == req => info,
+            other => panic!("unexpected unlock result: {other:?}"),
+        };
+        assert_eq!(info.pages.len(), 2);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let fixture = Fixture {
+            engine,
+            events,
+            doc: info.clone(),
+        };
+        fixture.engine.apply_edit(EditRequest {
+            doc: info.id,
+            sources: vec![1, 0],
+            rotations: Vec::new(),
+            crops: Vec::new(),
+        });
+        let edited = fixture.wait(|event| match event {
+            Event::Edited { info, .. } => Some(info),
+            _ => None,
+        });
+        assert_eq!(edited.pages[0].width, 130.0);
+        fixture.engine.save(dest.clone());
+        fixture.wait(|event| match event {
+            Event::Saved { path, .. } if path == dest => Some(()),
+            _ => None,
+        });
+        drop(fixture);
+        let reopened = open_path(dest.clone());
+        assert_eq!(reopened.doc.pages[0].width, 130.0);
+        drop(reopened);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(dest).unwrap();
     }
 
     fn disposable_fixture() -> PathBuf {

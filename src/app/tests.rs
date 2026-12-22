@@ -5172,3 +5172,35 @@ fn animation_frames_only_follow_the_owning_window() {
     assert_eq!(frames(left), [now, later]);
     assert_eq!(frames(right), [now, later]);
 }
+
+#[test]
+fn password_dialog_retry_cancel_and_redacted_debug() {
+    let encrypted =
+        std::env::temp_dir().join(format!("folio-password-dialog-{}.pdf", std::process::id()));
+    std::fs::write(&encrypted, crate::engine::tests::encrypted_fixture_bytes()).unwrap();
+    let (mut app, _) = App::boot(Options {
+        file: Some(encrypted.clone()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| {
+        a.dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == dialog::Kind::Password)
+    });
+    let secret = dialog::PasswordInput("wrong".to_owned());
+    assert!(!format!("{secret:?}").contains("wrong"));
+    let _ = app.update(Message::Dialog(dialog::Message::Password(secret)));
+    let _ = app.update(Message::Dialog(dialog::Message::SubmitPassword));
+    settle(&mut app, |a| {
+        a.dialog
+            .as_ref()
+            .and_then(|d| d.password.as_ref())
+            .is_some_and(|p| p.wrong_password)
+    });
+    let _ = app.update(Message::Dialog(dialog::Message::Close));
+    assert!(app.dialog.is_none());
+    assert!(app.document().is_none());
+    assert!(app.tab_slots.is_empty());
+    drop(app);
+    std::fs::remove_file(encrypted).unwrap();
+}

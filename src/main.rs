@@ -290,6 +290,10 @@ fn export(input: PathBuf, output: PathBuf) -> i32 {
                 println!("{}", path.display());
                 return 0;
             }
+            Event::PasswordRequired { .. } => {
+                eprintln!("error: this document is password-protected");
+                return 1;
+            }
             Event::OpenFailed { error, .. } | Event::JobFailed { error, .. } => {
                 eprintln!("error: {error}");
                 return 1;

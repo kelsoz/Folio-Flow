@@ -224,6 +224,23 @@ impl App {
                     self.tab.annotation.load_document_annotations(loaded);
                 }
             }
+            engine::Event::PasswordRequired {
+                request,
+                path,
+                wrong_password,
+            } => {
+                if !self
+                    .tab
+                    .opening
+                    .as_ref()
+                    .is_some_and(|opening| opening.request == request && opening.path == path)
+                {
+                    return Task::none();
+                }
+                self.tab.opening = None;
+                self.toast = None;
+                return self.show_password_dialog(path, wrong_password);
+            }
             engine::Event::OpenFailed {
                 request,
                 path,

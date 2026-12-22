@@ -27,6 +27,10 @@ pub fn run(path: PathBuf) -> i32 {
     let doc = loop {
         match events.recv() {
             Ok(Event::Opened { info: doc, .. }) => break doc,
+            Ok(Event::PasswordRequired { .. }) => {
+                eprintln!("error: this document is password-protected");
+                return 1;
+            }
             Ok(Event::OpenFailed { error, .. }) => {
                 eprintln!("error: {error}");
                 return 1;

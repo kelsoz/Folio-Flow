@@ -269,7 +269,10 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                             touch: None,
                         });
                         self.update_liquid(state, bounds, Some(position), Instant::now());
-                        return Some(Action::request_redraw().and_capture());
+                        return Some(
+                            Action::publish(AppMessage::Sidebar(super::Message::StopWheel))
+                                .and_capture(),
+                        );
                     }
                     if point.x >= scrollbar::gutter_left(bounds.size()) {
                         return Some(Action::capture());
@@ -286,7 +289,10 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                     });
                     state.drag_target = None;
                     self.update_liquid(state, bounds, None, Instant::now());
-                    return Some(Action::request_redraw().and_capture());
+                    return Some(
+                        Action::publish(AppMessage::Sidebar(super::Message::StopWheel))
+                            .and_capture(),
+                    );
                 }
             }
             iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
@@ -480,7 +486,10 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                         touch: Some(*id),
                     });
                     self.update_liquid(state, bounds, Some(*position), Instant::now());
-                    return Some(Action::request_redraw().and_capture());
+                    return Some(
+                        Action::publish(AppMessage::Sidebar(super::Message::StopWheel))
+                            .and_capture(),
+                    );
                 }
             }
             iced::Event::Touch(iced::touch::Event::FingerMoved { id, position }) => {
@@ -1149,14 +1158,20 @@ mod liquid_scrollbar_tests {
         with_canvas(12, |canvas, bounds| {
             let mut state = CanvasState::default();
             let from = Point::new(120.0, 30.0);
-            canvas
+            let (msg, _, capture) = canvas
                 .update(
                     &mut state,
                     &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
                     bounds,
                     mouse::Cursor::Available(from),
                 )
-                .unwrap();
+                .unwrap()
+                .into_inner();
+            assert!(matches!(
+                msg,
+                Some(AppMessage::Sidebar(super::super::Message::StopWheel))
+            ));
+            assert!(matches!(capture, iced::event::Status::Captured));
             let near = Point::new(bounds.width - 19.0, 45.0);
             let (msg, _, _) = canvas
                 .update(

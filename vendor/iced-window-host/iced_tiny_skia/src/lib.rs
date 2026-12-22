@@ -47,6 +47,8 @@ pub struct Renderer {
     default_text_size: Pixels,
     layers: layer::Stack,
     engine: Engine, // TODO: Shared engine
+    profile: Option<std::path::PathBuf>,
+    profiled_frames: u8,
 }
 
 impl Renderer {
@@ -56,6 +58,8 @@ impl Renderer {
             default_text_size,
             layers: layer::Stack::new(),
             engine: Engine::new(),
+            profile: std::env::var_os("FOLIO_TRACE_CPU").map(Into::into),
+            profiled_frames: 0,
         }
     }
 
@@ -72,37 +76,70 @@ impl Renderer {
         damage: &[Rectangle],
         background_color: Color,
     ) {
+        self.draw_with_mask(
+            pixels,
+            engine::ClipMask::new(clip_mask),
+            viewport,
+            damage,
+            background_color,
+        );
+    }
+
+    fn draw_with_mask(
+        &mut self,
+        pixels: &mut tiny_skia::PixmapMut<'_>,
+        mut clip_mask: engine::ClipMask<'_>,
+        viewport: &Viewport,
+        damage: &[Rectangle],
+        background_color: Color,
+    ) {
         let scale_factor = viewport.scale_factor();
 
+        // Optional startup diagnostics. In ordinary use no clocks are read.
+        let mut stamp =
+            self.profile.as_ref().map(|_| std::time::Instant::now());
+        let mut times = [0_u128; 5];
+        let mut lap = |index: usize| {
+            if let Some(start) = &mut stamp {
+                let now = std::time::Instant::now();
+                times[index] += (now - *start).as_micros();
+                *start = now;
+            }
+        };
         self.layers.flush();
 
         for &damage_bounds in damage {
             let damage_bounds = damage_bounds * scale_factor;
 
-            let path = tiny_skia::PathBuilder::from_rect(
-                tiny_skia::Rect::from_xywh(
-                    damage_bounds.x,
-                    damage_bounds.y,
-                    damage_bounds.width,
-                    damage_bounds.height,
-                )
-                .expect("Create damage rectangle"),
-            );
-
-            pixels.fill_path(
-                &path,
-                &tiny_skia::Paint {
-                    shader: tiny_skia::Shader::SolidColor(engine::into_color(
-                        background_color,
-                    )),
-                    anti_alias: false,
-                    blend_mode: tiny_skia::BlendMode::Source,
-                    ..Default::default()
-                },
-                tiny_skia::FillRule::default(),
-                tiny_skia::Transform::identity(),
-                None,
-            );
+            let color = engine::into_color(background_color);
+            // A new surface has a full-window clear. Avoid constructing
+            // and rasterizing a path when all pixels will be overwritten.
+            if damage_bounds.x <= 0.0 && damage_bounds.y <= 0.0
+                && damage_bounds.x + damage_bounds.width >= pixels.width() as f32
+                && damage_bounds.y + damage_bounds.height >= pixels.height() as f32
+            {
+                pixels.fill(color);
+            } else if let Some(rect) = tiny_skia::Rect::from_xywh(
+                damage_bounds.x,
+                damage_bounds.y,
+                damage_bounds.width,
+                damage_bounds.height,
+            ) {
+                let path = tiny_skia::PathBuilder::from_rect(rect);
+                pixels.fill_path(
+                    &path,
+                    &tiny_skia::Paint {
+                        shader: tiny_skia::Shader::SolidColor(color),
+                        anti_alias: false,
+                        blend_mode: tiny_skia::BlendMode::Source,
+                        ..Default::default()
+                    },
+                    tiny_skia::FillRule::default(),
+                    tiny_skia::Transform::identity(),
+                    None,
+                );
+            }
+            lap(0);
 
             for layer in self.layers.iter() {
                 let Some(layer_bounds) =
@@ -110,8 +147,6 @@ impl Renderer {
                 else {
                     continue;
                 };
-
-                engine::adjust_clip_mask(clip_mask, layer_bounds);
 
                 if !layer.quads.is_empty() {
                     let render_span = debug::render(debug::Primitive::Quad);
@@ -121,11 +156,12 @@ impl Renderer {
                             background,
                             Transformation::scale(scale_factor),
                             pixels,
-                            clip_mask,
+                            &mut clip_mask,
                             layer_bounds,
                         );
                     }
                     render_span.finish();
+                    lap(1);
                 }
 
                 if !layer.primitives.is_empty() {
@@ -139,23 +175,20 @@ impl Renderer {
                             continue;
                         };
 
-                        engine::adjust_clip_mask(clip_mask, group_bounds);
-
                         for primitive in group.as_slice() {
                             self.engine.draw_primitive(
                                 primitive,
                                 Transformation::scale(scale_factor)
                                     * group.transformation(),
                                 pixels,
-                                clip_mask,
+                                &mut clip_mask,
                                 group_bounds,
                             );
                         }
-
-                        engine::adjust_clip_mask(clip_mask, layer_bounds);
                     }
 
                     render_span.finish();
+                    lap(2);
                 }
 
                 if !layer.images.is_empty() {
@@ -166,12 +199,13 @@ impl Renderer {
                             image,
                             Transformation::scale(scale_factor),
                             pixels,
-                            clip_mask,
+                            &mut clip_mask,
                             layer_bounds,
                         );
                     }
 
                     render_span.finish();
+                    lap(3);
                 }
 
                 if !layer.text.is_empty() {
@@ -184,18 +218,43 @@ impl Renderer {
                                 Transformation::scale(scale_factor)
                                     * group.transformation(),
                                 pixels,
-                                clip_mask,
+                                &mut clip_mask,
                                 layer_bounds,
                             );
                         }
                     }
 
                     render_span.finish();
+                    lap(4);
                 }
             }
         }
 
         self.engine.trim();
+        if let Some(path) = self.profile.as_ref() {
+            use std::io::Write;
+            self.profiled_frames += 1;
+            if let Ok(mut file) = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(
+                    file,
+                    "CPU frame {}: {} regions, us clear={} quads={} shapes={} images={} text={}",
+                    self.profiled_frames,
+                    damage.len(),
+                    times[0],
+                    times[1],
+                    times[2],
+                    times[3],
+                    times[4],
+                );
+            }
+            if self.profiled_frames >= 4 {
+                self.profile = None;
+            }
+        }
     }
 }
 
@@ -221,6 +280,13 @@ impl core::Renderer for Renderer {
         quad: renderer::Quad,
         background: impl Into<Background>,
     ) {
+        // Debug builds and tests stop at the widget that asked for an
+        // impossible quad; release builds skip it when drawing.
+        debug_assert!(
+            quad.bounds.width >= 0.0 && quad.bounds.height >= 0.0,
+            "fill_quad with negative size {:?}",
+            quad.bounds
+        );
         let (layer, transformation) = self.layers.current_mut();
         layer.draw_quad(quad, background.into(), transformation);
     }

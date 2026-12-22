@@ -5204,3 +5204,84 @@ fn password_dialog_retry_cancel_and_redacted_debug() {
     drop(app);
     std::fs::remove_file(encrypted).unwrap();
 }
+
+#[test]
+fn sidebar_thumbnail_click_keeps_manually_scrolled_position_during_reader_jump() {
+    for double in [false, true] {
+        for rolling in [false, true] {
+            let (mut app, _) = App::boot(Options {
+                sidebar: Some("hidden".into()),
+                window_size: Some(Size::new(1200.0, 800.0)),
+                ..Options::default()
+            });
+            let doc = Arc::new(engine::DocInfo {
+                id: 1,
+                path: PathBuf::new(),
+                title: String::new(),
+                pages: vec![
+                    engine::PageSize {
+                        width: 612.0,
+                        height: 792.0
+                    };
+                    30
+                ],
+                outline: Vec::new(),
+            });
+            app.tab.viewer.set_document(doc.clone());
+            app.tab.order.reset(30);
+            app.tab.viewer_order.reset(30);
+            app.tab.organizer.set_document(30);
+            let _ = app.update(Message::SetReadingLayout(double));
+            app.tab.viewer.go_to_page(0);
+            app.sidebar.set_document(&doc);
+            app.sidebar.open = true;
+            app.sidebar.show(sidebar::Tab::Pages);
+            app.sidebar.set_pages_size(
+                Size::new(220.0, 400.0),
+                30,
+                &app.tab.order,
+                &app.tab.viewer_order,
+            );
+            // The first visible thumbnail (source 12) is partly clipped above
+            // the viewport. It was located by manual sidebar scrolling.
+            let _ = app.update(Message::Sidebar(sidebar::Message::PagesScrolled(
+                12.0 * 191.0 + 50.0,
+            )));
+            if rolling {
+                let _ = app.update(Message::Sidebar(sidebar::Message::Wheel(150.0)));
+                let _ = app.update(Message::Animate(Instant::now() + Duration::from_millis(16)));
+            }
+            let before = app.sidebar.offset;
+            assert!(before > 12.0 * 191.0 && before < 13.0 * 191.0);
+            let _ = app.update(Message::Sidebar(sidebar::Message::PageClicked {
+                source: 12,
+            }));
+            let start = Instant::now();
+            for step in 1..=40 {
+                let _ = app.update(Message::Animate(start + Duration::from_millis(step * 16)));
+                assert!(
+                    (app.sidebar.offset - before).abs() < 0.05,
+                    "sidebar jumped at frame {step}: {before} -> {} (double={double}, wheel={rolling})",
+                    app.sidebar.offset
+                );
+            }
+            assert_eq!(app.current_page(), 12);
+            assert!(!app.sidebar.scrolling());
+
+            // External page-number navigation still moves the sidebar to the
+            // destination, without chasing the intervening pages.
+            app.tab.page_input = "26".to_owned();
+            let _ = app.update(Message::PageSubmit);
+            assert!(app.sidebar.scrolling());
+            let start = Instant::now();
+            let mut previous = app.sidebar.offset;
+            for step in 1..=40 {
+                let _ = app.update(Message::Animate(start + Duration::from_millis(step * 16)));
+                assert!(app.sidebar.offset + 0.05 >= previous);
+                previous = app.sidebar.offset;
+            }
+            assert_eq!(app.current_page(), 25);
+            assert!(app.sidebar.offset > before);
+        }
+    }
+}

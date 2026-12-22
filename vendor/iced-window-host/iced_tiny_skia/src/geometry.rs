@@ -427,10 +427,9 @@ fn convert_path(path: &Path) -> Option<tiny_skia::Path> {
 pub fn into_paint(style: Style) -> tiny_skia::Paint<'static> {
     tiny_skia::Paint {
         shader: match style {
-            Style::Solid(color) => tiny_skia::Shader::SolidColor(
-                tiny_skia::Color::from_rgba(color.b, color.g, color.r, color.a)
-                    .expect("Create color"),
-            ),
+            Style::Solid(color) => {
+                tiny_skia::Shader::SolidColor(crate::engine::into_color(color))
+            }
             Style::Gradient(gradient) => match gradient {
                 Gradient::Linear(linear) => {
                     let stops: Vec<tiny_skia::GradientStop> = linear
@@ -440,16 +439,19 @@ pub fn into_paint(style: Style) -> tiny_skia::Paint<'static> {
                         .map(|stop| {
                             tiny_skia::GradientStop::new(
                                 stop.offset,
-                                tiny_skia::Color::from_rgba(
-                                    stop.color.b,
-                                    stop.color.g,
-                                    stop.color.r,
-                                    stop.color.a,
-                                )
-                                .expect("Create color"),
+                                crate::engine::into_color(stop.color),
                             )
                         })
                         .collect();
+
+                    let fallback = linear
+                        .stops
+                        .into_iter()
+                        .flatten()
+                        .last()
+                        .map_or(tiny_skia::Color::TRANSPARENT, |stop| {
+                            crate::engine::into_color(stop.color)
+                        });
 
                     tiny_skia::LinearGradient::new(
                         tiny_skia::Point {
@@ -471,7 +473,7 @@ pub fn into_paint(style: Style) -> tiny_skia::Paint<'static> {
                         tiny_skia::SpreadMode::Pad,
                         tiny_skia::Transform::identity(),
                     )
-                    .expect("Create linear gradient")
+                    .unwrap_or(tiny_skia::Shader::SolidColor(fallback))
                 }
             },
         },

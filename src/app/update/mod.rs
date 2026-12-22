@@ -96,7 +96,27 @@ impl App {
         if before != tab_layout(self) && !self.tab_drag.is_some_and(|drag| drag.moved) {
             self.reveal_active_tab();
         }
+        #[cfg(windows)]
+        iced_winit::block_acceleration(
+            self.window_rt.id,
+            self.dialog.is_some()
+                || self.tab.find.open
+                || self.tab.annotation.is_text_editing()
+                || self.tab_drag.is_some(),
+        );
         task
+    }
+
+    // Follow the destination of a deliberate reader jump, not the transient
+    // pages swept past during its animation. Ordinary scrolling still follows
+    // the current visible page.
+    fn sidebar_follow_source(&self) -> Option<u32> {
+        if self.tab.view_mode == ViewMode::Reader
+            && let Some(page) = self.tab.viewer.navigation_page()
+        {
+            return Some(self.viewer_source(page));
+        }
+        self.focus_source()
     }
 
     fn update_inner(&mut self, message: Message) -> Task<Message> {
@@ -111,7 +131,13 @@ impl App {
         }
 
         let page_before = self.current_page();
-        let focus_before = self.focus_source();
+        let focus_before = self.sidebar_follow_source();
+        // A thumbnail is already reachable by the pointer, including when
+        // partly clipped at the top or bottom. Do not recenter it on selection.
+        let thumbnail_click = matches!(
+            &message,
+            Message::Sidebar(crate::ui::sidebar::Message::PageClicked { .. })
+        );
         let produced = self.drain();
         let task = self.handle(message);
         self.apply_page_copy_notice();
@@ -119,12 +145,13 @@ impl App {
         self.sync();
 
         let page = self.current_page();
-        let focus = self.focus_source();
+        let focus = self.sidebar_follow_source();
 
         if page != page_before {
             self.refresh_page_input();
         }
-        if focus != focus_before
+        if !thumbnail_click
+            && focus != focus_before
             && let Some(source) = focus
         {
             self.sidebar

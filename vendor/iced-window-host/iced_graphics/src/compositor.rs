@@ -140,7 +140,11 @@ impl<T> Display for T where T: HasDisplayHandle + MaybeSend + MaybeSync + 'stati
 /// Defines the default compositor of a renderer.
 pub trait Default {
     /// The compositor of the renderer.
+    #[cfg(not(windows))]
     type Compositor: Compositor<Renderer = Self>;
+    /// Windows can prepare the compositor on a background worker.
+    #[cfg(windows)]
+    type Compositor: Compositor<Renderer = Self> + Send + 'static;
 }
 
 /// Result of an unsuccessful call to [`Compositor::present`].

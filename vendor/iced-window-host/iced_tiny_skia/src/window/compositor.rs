@@ -19,6 +19,7 @@ pub struct Surface {
         Box<dyn compositor::Window>,
     >,
     clip_mask: tiny_skia::Mask,
+    first_draw: bool,
     layer_stack: VecDeque<Vec<Layer>>,
     background_color: Color,
     max_age: u8,
@@ -37,7 +38,7 @@ impl crate::graphics::Compositor for Compositor {
     ) -> Result<Self, Error> {
         match backend {
             None | Some("tiny-skia") | Some("tiny_skia") => {
-                Ok(new(settings.into(), display))
+                try_new(settings.into(), display)
             }
             Some(backend) => Err(Error::GraphicsAdapterNotFound {
                 backend: "tiny-skia",
@@ -79,6 +80,7 @@ impl crate::graphics::Compositor for Compositor {
         let mut surface = Surface {
             window,
             clip_mask: tiny_skia::Mask::new(1, 1).ok_or("Create clip mask")?,
+            first_draw: cfg!(windows),
             layer_stack: VecDeque::new(),
             background_color: Color::BLACK,
             max_age: 0,
@@ -153,11 +155,43 @@ pub fn new(
     settings: Settings,
     display: impl compositor::Display,
 ) -> Compositor {
-    #[allow(unsafe_code)]
-    let context = softbuffer::Context::new(Box::new(display) as _)
-        .expect("Create softbuffer context");
+    try_new(settings, display).expect("Create softbuffer context")
+}
 
-    Compositor { context, settings }
+// Backend selection must be able to try the next renderer on failure.
+fn try_new(
+    settings: Settings,
+    display: impl compositor::Display,
+) -> Result<Compositor, Error> {
+    let context =
+        softbuffer::Context::new(Box::new(display) as _).map_err(|error| {
+            Error::GraphicsAdapterNotFound {
+                backend: "tiny-skia",
+                reason: error::Reason::RequestFailed(error.to_string()),
+            }
+        })?;
+
+    Ok(Compositor { context, settings })
+}
+
+// Scrolling can leave overlapping groups. Each group triggers a complete
+// layer traversal. Coalesce costly redraws only if their bounding rectangle
+// costs no more pixels, leaving small or widely separated updates alone.
+fn merge_large_damage(damage: &mut Vec<Rectangle>, viewport: Rectangle) {
+    if damage.len() < 2 {
+        return;
+    }
+    let area: f32 = damage.iter().map(Rectangle::area).sum();
+    if area < viewport.area() * 0.5 {
+        return;
+    }
+    let combined = damage[1..]
+        .iter()
+        .fold(damage[0], |bounds, region| bounds.union(region));
+    if combined.area() <= area {
+        damage[0] = combined;
+        damage.truncate(1);
+    }
 }
 
 pub fn present(
@@ -208,10 +242,9 @@ pub fn present(
         surface.layer_stack.push_front(renderer.layers().to_vec());
         surface.background_color = background_color;
 
-        let damage = damage::group(
-            damage,
-            Rectangle::with_size(viewport.logical_size()),
-        );
+        let bounds = Rectangle::with_size(viewport.logical_size());
+        let mut damage = damage::group(damage, bounds);
+        merge_large_damage(&mut damage, bounds);
 
         let mut pixels = tiny_skia::PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),
@@ -220,9 +253,16 @@ pub fn present(
         )
         .expect("Create pixel map");
 
-        renderer.draw(
+        // Only the initial native frame owns a guaranteed zero-filled mask.
+        // Don't re-arm on resize, buffer age changes or a GPU handoff.
+        let clip = if std::mem::take(&mut surface.first_draw) {
+            crate::engine::ClipMask::first_frame(&mut surface.clip_mask)
+        } else {
+            crate::engine::ClipMask::new(&mut surface.clip_mask)
+        };
+        renderer.draw_with_mask(
             &mut pixels,
-            &mut surface.clip_mask,
+            clip,
             viewport,
             &damage,
             background_color,
@@ -279,4 +319,31 @@ pub fn screenshot(
             acc
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_large_overlapping_damage_is_coalesced() {
+        let viewport = Rectangle::with_size(Size::new(100.0, 100.0));
+        let strip = |x, width| Rectangle {
+            x,
+            width,
+            ..viewport
+        };
+        let mut large = vec![strip(5.0, 60.0), strip(30.0, 60.0)];
+        merge_large_damage(&mut large, viewport);
+        assert_eq!(large, [strip(5.0, 85.0)]);
+
+        for mut damage in [
+            vec![strip(0.0, 10.0), strip(5.0, 10.0)],
+            vec![strip(0.0, 30.0), strip(70.0, 30.0)],
+        ] {
+            let original = damage.clone();
+            merge_large_damage(&mut damage, viewport);
+            assert_eq!(damage, original);
+        }
+    }
 }

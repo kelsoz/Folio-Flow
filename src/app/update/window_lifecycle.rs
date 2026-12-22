@@ -93,16 +93,19 @@ impl App {
         }
         if viewer_scrolling {
             let page_before = self.current_page();
+            let sidebar_before = self.sidebar_follow_source();
             self.tab.viewer.advance_scroll(now);
             let page = self.current_page();
             if page != page_before {
                 self.refresh_page_input();
-                self.sidebar.reveal_source(
-                    self.viewer_source(page),
-                    &self.tab.order,
-                    &self.tab.viewer_order,
-                );
                 self.sync_active_tab_slot();
+            }
+            let sidebar_after = self.sidebar_follow_source();
+            if sidebar_after != sidebar_before
+                && let Some(source) = sidebar_after
+            {
+                self.sidebar
+                    .reveal_source(source, &self.tab.order, &self.tab.viewer_order);
             }
         }
         self.motion.advance(now);

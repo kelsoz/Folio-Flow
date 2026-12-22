@@ -18,6 +18,7 @@ impl super::super::App {
                 Task::none()
             }
             sidebar::Message::PageClicked { source } => {
+                self.sidebar.stop_scroll();
                 self.jump(navigation::Destination::Source(source));
                 Task::none()
             }

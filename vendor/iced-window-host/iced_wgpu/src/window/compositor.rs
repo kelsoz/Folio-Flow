@@ -80,10 +80,12 @@ impl Compositor {
             log::info!("Available adapters: {available_adapters:#?}");
         }
 
+        // A worker may compile the DX12 pipelines, but the event thread alone creates HWND surfaces.
+        let deferred_surface = cfg!(windows) && compatible_window.is_none() && settings.backends == wgpu::Backends::DX12;
         #[allow(unsafe_code)]
         let compatible_surface = compatible_window
             .and_then(|window| instance.create_surface(window).ok());
-        folio_startup_mark("wgpu probe surface");
+        if !deferred_surface { folio_startup_mark("wgpu probe surface"); }
 
         let adapter_options = wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::from_env()
@@ -160,6 +162,10 @@ impl Compositor {
 
                 format.zip(Some(preferred_alpha))
             })
+            .or_else(|| deferred_surface.then_some((
+                if color::GAMMA_CORRECTION { wgpu::TextureFormat::Bgra8UnormSrgb } else { wgpu::TextureFormat::Bgra8Unorm },
+                wgpu::CompositeAlphaMode::Auto,
+            )))
             .ok_or(Error::IncompatibleSurface)?;
 
         log::info!(
@@ -335,7 +341,7 @@ impl graphics::Compositor for Compositor {
         backend: Option<&str>,
     ) -> Result<Self, graphics::Error> {
         match backend {
-            None | Some("wgpu") => {
+            None | Some("wgpu") | Some("dx12-deferred") => {
                 let mut settings = Settings::from(settings);
 
                 if let Some(backends) = wgpu::Backends::from_env() {
@@ -346,7 +352,9 @@ impl graphics::Compositor for Compositor {
                     settings.present_mode = present_mode;
                 }
 
-                Ok(new(settings, compatible_window, shell).await?)
+                let deferred = cfg!(windows) && backend == Some("dx12-deferred");
+                if deferred { settings.backends = wgpu::Backends::DX12; }
+                Ok(Compositor::request(settings, (!deferred).then_some(compatible_window), shell).await?)
             }
             Some(backend) => Err(graphics::Error::GraphicsAdapterNotFound {
                 backend: "wgpu",

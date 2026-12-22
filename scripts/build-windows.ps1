@@ -26,6 +26,7 @@ try {
     Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $outputDir 'LICENSE.txt') -Force
     Copy-Item -LiteralPath 'assets\icons\LICENSE' -Destination (Join-Path $outputDir 'LICENSE.lucide') -Force
     Copy-Item -LiteralPath 'assets\LICENSE.lz4_flex' -Destination (Join-Path $outputDir 'LICENSE.lz4_flex') -Force
+    Copy-Item -LiteralPath 'assets\LICENSE.pollster' -Destination (Join-Path $outputDir 'LICENSE.pollster') -Force
     Copy-Item -LiteralPath 'vendor\pdfium\x86_64-pc-windows-msvc\LICENSE.pdfium' -Destination $outputDir -Force
     Copy-Item -LiteralPath 'docs\USAGE.zh-CN.md' -Destination (Join-Path $outputDir 'USAGE.zh-CN.md') -Force
 

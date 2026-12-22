@@ -1807,6 +1807,7 @@ dependencies = [
  "iced_debug",
  "iced_program",
  "log",
+ "pollster",
  "rustc-hash 2.1.3",
  "thiserror 2.0.21",
  "tracing",

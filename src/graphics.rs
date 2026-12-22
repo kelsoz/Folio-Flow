@@ -12,12 +12,15 @@
 
 /// Settles the backend. Call before anything else is running: it sets
 /// environment variables, which is how the renderer is told.
-pub fn select() {
+pub fn select(_allow_deferred: bool) {
     #[cfg(windows)]
     {
         use std::sync::atomic::Ordering;
 
         let backend = std::env::var("WGPU_BACKEND").ok();
+        if _allow_deferred && backend.is_none() && std::env::var_os("ICED_BACKEND").is_none() {
+            iced_winit::enable_on_demand_graphics();
+        }
 
         // SAFETY: nothing else is running yet, so no thread can be reading
         // the environment.

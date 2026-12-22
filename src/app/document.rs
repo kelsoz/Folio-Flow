@@ -1083,6 +1083,8 @@ impl App {
             && self.tab.viewer.is_complete()
         {
             trace::mark("view complete");
+            #[cfg(windows)]
+            iced_winit::request_acceleration(self.window_rt.id);
         }
 
         if self.tab.view_mode == ViewMode::Reader
@@ -1101,6 +1103,11 @@ impl App {
             && wanted.tiles.is_empty()
             && wanted.texts.is_empty()
             && wanted.thumbnails.is_empty();
+
+        #[cfg(windows)]
+        if settled && self.document().is_some() && self.tab.view_mode == ViewMode::Organizer {
+            iced_winit::request_acceleration(self.window_rt.id);
+        }
 
         if settled && self.probe.screenshot_countdown.is_none() && self.options.screenshot.is_some()
         {

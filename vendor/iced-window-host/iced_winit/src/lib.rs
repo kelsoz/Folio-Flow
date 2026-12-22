@@ -33,6 +33,10 @@ pub mod stylus;
 mod error;
 mod proxy;
 mod window;
+#[cfg(windows)]
+mod acceleration;
+#[cfg(windows)]
+pub use acceleration::{enable_on_demand_graphics, request_acceleration, block_acceleration};
 
 pub use clipboard::Clipboard;
 pub use error::Error;
@@ -616,6 +620,8 @@ async fn run_instance<P>(
     let mut compositor = None;
     #[cfg(windows)]
     let mut graphics_recovery_failed = false;
+    #[cfg(windows)]
+    let mut acceleration: acceleration::Startup<<P::Renderer as compositor::Default>::Compositor> = acceleration::Startup::new();
     let mut events = Vec::new();
     let mut messages = Vec::new();
     let mut actions = 0;
@@ -675,6 +681,54 @@ async fn run_instance<P>(
         let Some(event) = event else {
             break;
         };
+
+        #[cfg(windows)]
+        if !matches!(&event, Event::Exit) && !is_window_opening && !window_manager.is_empty() {
+            let can_attach = window_manager.iter_mut().all(|(id, window)| window.is_renderable() && !acceleration::blocked(id));
+            if let Some(mut replacement) = acceleration.take_ready(can_attach) {
+                let prepared = (|| -> Result<_, String> {
+                    if replacement.device_lost() { return Err("prepared GPU device already lost".into()); }
+                    let mut surfaces = FxHashMap::default();
+                    for (id, window) in window_manager.iter_mut() {
+                        let size = window.state.physical_size();
+                        let surface = replacement.try_create_surface(window.raw.clone(), size.width.max(1), size.height.max(1))?;
+                        let _ = surfaces.insert(id, (replacement.create_renderer(), surface));
+                    }
+                    if replacement.device_lost() { return Err("prepared GPU device lost while creating surfaces".into()); }
+                    Ok((replacement, surfaces))
+                })();
+                match prepared {
+                    Ok((replacement, mut surfaces)) => {
+                    // UI caches and paragraphs belong to the old renderer.
+                    drop(ManuallyDrop::into_inner(std::mem::replace(
+                        &mut user_interfaces,
+                        ManuallyDrop::new(FxHashMap::default()),
+                    )));
+                    ui_caches.clear();
+                    let mut fresh_caches = FxHashMap::default();
+                    for (id, window) in window_manager.iter_mut() {
+                        let (renderer, surface) =
+                            surfaces.remove(&id).expect("prepared window surface");
+                        window.replace_graphics(renderer, surface);
+                        let _ = fresh_caches.insert(id, user_interface::Cache::default());
+                    }
+                    user_interfaces = ManuallyDrop::new(build_user_interfaces(
+                        &program,
+                        &mut window_manager,
+                        fresh_caches,
+                    ));
+                    compositor = Some(replacement);
+                        acceleration.attached();
+                        folio_startup_mark("switched to wgpu");
+                    }
+                    Err(error) => {
+                        // Leave all existing CPU surfaces and caches intact on failed handoff.
+                        log::warn!("Keeping software surfaces: {error}");
+                        folio_startup_mark("GPU surface failed, retaining software");
+                    }
+                }
+            }
+        }
 
         #[cfg(windows)]
         if !matches!(&event, Event::Exit)
@@ -769,14 +823,19 @@ async fn run_instance<P>(
 
                         async move {
                             let shell = Shell::new(proxy.clone());
-                            folio_startup_mark("wgpu requesting");
+                            #[cfg(windows)]
+                            let backend = acceleration::initial_backend();
+                            #[cfg(not(windows))]
+                            let backend = None;
+                            folio_startup_mark(if backend.is_some() {"software compositor requesting"} else {"wgpu requesting"});
 
                             let mut compositor =
-                                <P::Renderer as compositor::Default>::Compositor::new(
+                                <P::Renderer as compositor::Default>::Compositor::with_backend(
                                     graphics_settings,
                                     display_handle,
                                     window,
                                     shell,
+                                    backend,
                                 ).await;
 
                             if let Ok(compositor) = &mut compositor {
@@ -997,6 +1056,19 @@ async fn run_instance<P>(
                             continue;
                         }
 
+                        // A startup window can receive minimize/restore before
+                        // its renderer is registered. Refresh only a transient
+                        // stored viewport from a confirmed non-iconic native size.
+                        #[cfg(windows)]
+                        if window.raw.is_minimized() != Some(true)
+                            && folio_transient_window_size(window.state.logical_size())
+                        {
+                            let physical = window.raw.inner_size();
+                            let logical = physical.to_logical::<f32>(f64::from(window.state.scale_factor()));
+                            if !folio_transient_window_size(core::Size::new(logical.width, logical.height)) {
+                                window.state.update(&program, &window.raw, &winit::event::WindowEvent::Resized(physical));
+                            }
+                        }
                         let physical_size = window.state.physical_size();
                         let mut logical_size = window.state.logical_size();
 
@@ -1221,6 +1293,8 @@ async fn run_instance<P>(
                                 if let Some(finish) = first_native_present.take() {
                                     finish();
                                 }
+                                #[cfg(windows)]
+                                acceleration.presented(id, window, current_compositor, graphics_settings, &display_handle, &proxy);
                             }
                             Err(error) => match error {
                                 #[cfg(windows)]
@@ -1331,6 +1405,10 @@ async fn run_instance<P>(
                                 #[cfg(not(windows))]
                                 let _ = size;
                                 window.raw.request_redraw();
+                            }
+                            #[cfg(windows)]
+                            winit::event::WindowEvent::Focused(true) | winit::event::WindowEvent::Occluded(false) => {
+                                if window.raw.is_minimized() != Some(true) { window.raw.request_redraw(); }
                             }
                             winit::event::WindowEvent::ThemeChanged(theme) => {
                                 let mode = conversion::theme_mode(theme);

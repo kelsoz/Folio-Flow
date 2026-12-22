@@ -185,7 +185,7 @@ fn main() -> iced::Result {
 
     options.scale_factor = display_scale_factor();
 
-    graphics::select();
+    graphics::select(options.screenshot.is_none());
     trace::mark("graphics ready");
     discover_fonts(repair_assoc);
 

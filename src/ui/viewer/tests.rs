@@ -2135,7 +2135,8 @@ fn widget_drags_the_scrollbar() {
         view(&viewer, Palette::DARK, None, |interaction| interaction),
     );
 
-    ui.point_at(Point::new(thumb.x + 2.0, thumb.y + 2.0));
+    // The expanded grip is outside the old thin track, but still drags.
+    ui.point_at(Point::new(thumb.x - 8.0, thumb.y + 2.0));
     ui.simulate([
         Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
         Event::Mouse(mouse::Event::CursorMoved {

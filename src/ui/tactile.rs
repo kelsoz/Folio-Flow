@@ -143,7 +143,7 @@ fn now_ms(now: Instant) -> u64 {
     now.saturating_duration_since(epoch).as_millis() as u64
 }
 
-fn kick_frames() {
+pub(crate) fn kick_frames() {
     if !animations_enabled() {
         return;
     }

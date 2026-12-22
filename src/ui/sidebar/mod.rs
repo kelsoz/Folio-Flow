@@ -107,6 +107,7 @@ pub(super) fn fit_page(size: PageSize, max_width: f32, max_height: f32) -> (f32,
 #[derive(Clone, Default)]
 pub(super) struct PageLayout {
     rows: Vec<f32>,
+    pictures: Vec<Size>,
     tops: Vec<f32>,
     height: f32,
 }
@@ -116,19 +117,26 @@ impl PageLayout {
         let max_width = (width - 36.0).clamp(88.0, PAGE_MAX_WIDTH);
         let mut rows = Vec::with_capacity(order.as_sources().len());
         let mut tops = Vec::with_capacity(order.as_sources().len());
+        let mut pictures = Vec::with_capacity(order.as_sources().len());
         let mut y = LIST_TOP_PAD;
 
         for (slot, source) in order.as_sources().iter().copied().enumerate() {
             let document_slot = document_order.slot_of(source).unwrap_or(slot as u32) as usize;
-            let row = pages.get(document_slot).map_or(0.0, |size| {
-                let (_, height) = fit_page(*size, max_width, PAGE_MAX_HEIGHT);
+            let picture = pages.get(document_slot).map_or(Size::ZERO, |size| {
+                let (width, height) = fit_page(*size, max_width, PAGE_MAX_HEIGHT);
+                Size::new(width, height)
+            });
+            let row = if picture.height > 0.0 {
                 CARD_PAD_TOP
-                    + height
+                    + picture.height
                     + PAGE_NUMBER_GAP
                     + PAGE_NUMBER_HEIGHT
                     + CARD_PAD_BOTTOM
                     + ROW_GAP
-            });
+            } else {
+                0.0
+            };
+            pictures.push(picture);
             tops.push(y);
             rows.push(row);
             y += row;
@@ -139,6 +147,7 @@ impl PageLayout {
 
         Self {
             rows,
+            pictures,
             tops,
             height: y,
         }
@@ -150,6 +159,16 @@ impl PageLayout {
 
     fn slot_top(&self, slot: u32) -> f32 {
         self.tops.get(slot as usize).copied().unwrap_or(self.height)
+    }
+
+    fn picture_rect(&self, slot: u32, width: f32, offset: f32, dy: f32) -> Option<Rectangle> {
+        let picture = *self.pictures.get(slot as usize)?;
+        (picture.width > 0.0 && picture.height > 0.0).then_some(Rectangle {
+            x: ((width - picture.width) / 2.0).round(),
+            y: (self.slot_top(slot) - offset + dy + CARD_PAD_TOP).round(),
+            width: picture.width,
+            height: picture.height,
+        })
     }
 
     fn slot_at(&self, y: f32) -> u32 {
@@ -1740,7 +1759,7 @@ mod tests {
 
         assert_eq!(
             hit_slot(
-                Point::new(20.0, 20.0),
+                Point::new(140.0, 20.0),
                 Size::new(280.0, 600.0),
                 layout.row_height(0),
                 &layout,

@@ -12,6 +12,7 @@ use crate::app::{App, EditAnimation, EditKind, Message as AppMessage, ViewMode};
 use crate::engine::PageSize;
 use crate::motion::Slide;
 use crate::ui::order::PageOrder;
+use crate::ui::scrollbar::{self, LiquidThumb};
 use crate::ui::theme::{self, Palette};
 use crate::ui::{file_drop, font, viewer::Viewer};
 
@@ -115,6 +116,7 @@ pub(super) struct CanvasState {
     pub(super) drag_target: Option<u32>,
     pub(super) hovered_source: Option<u32>,
     pub(super) hovered_scrollbar: bool,
+    liquid_thumb: LiquidThumb,
     pub(super) previous_doc: Option<u64>,
     pub(super) previous_view: Option<ViewMode>,
     pub(super) previous_order: Vec<u32>,
@@ -134,6 +136,7 @@ pub(super) struct Pressed {
 pub(super) struct ScrollDrag {
     position: Point,
     offset: f32,
+    touch: Option<iced::touch::Finger>,
 }
 
 impl CanvasState {
@@ -206,6 +209,8 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                 let doc = self.viewer.document().map(|doc| doc.id);
                 if state.previous_doc != doc {
                     state.previous_doc = doc;
+                    state.scroll_drag = None;
+                    state.liquid_thumb = LiquidThumb::default();
                     if self.animation.is_none() && !self.preserve_reorder {
                         state.previous_order.clear();
                         state.slides.clear();
@@ -216,9 +221,18 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                     state.previous_view = Some(self.view_mode);
                     state.animating = false;
                 }
+                if resized
+                    && let Some(drag) = state.scroll_drag.as_mut()
+                    && let Some(position) = state.last_cursor
+                {
+                    drag.position = position;
+                    drag.offset = self.state.offset;
+                }
                 let moving = state.advance_slides(*now, &self.layout, self.order, self.animation);
+                self.update_liquid(state, bounds, cursor.position_over(bounds), *now);
+                let liquid_moving = state.liquid_thumb.advance(*now);
 
-                if moving {
+                if moving || liquid_moving {
                     crate::ui::tactile::request_next_frame();
                 }
 
@@ -232,7 +246,7 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                         },
                     )));
                 }
-                if moving {
+                if moving || liquid_moving {
                     return Some(Action::request_redraw());
                 }
             }
@@ -243,19 +257,26 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                 let position = cursor.position_over(bounds)?;
                 let point = local(position, bounds);
 
-                if let Some(scrollbar) =
-                    scrollbar_rect(bounds.size(), self.state.offset, &self.layout)
-                    && scrollbar.contains(point)
-                {
-                    state.scroll_drag = Some(ScrollDrag {
-                        position,
-                        offset: self.state.offset,
-                    });
+                if state.scroll_drag.is_some() || state.pressed.is_some() {
                     return Some(Action::capture());
                 }
+                if let Some(bar) = scrollbar_rect(bounds.size(), self.state.offset, &self.layout) {
+                    if scrollbar::thumb_hit_rect(bar, bounds.size()).contains(point) {
+                        state.last_cursor = Some(position);
+                        state.scroll_drag = Some(ScrollDrag {
+                            position,
+                            offset: self.state.offset,
+                            touch: None,
+                        });
+                        self.update_liquid(state, bounds, Some(position), Instant::now());
+                        return Some(Action::request_redraw().and_capture());
+                    }
+                    if point.x >= scrollbar::gutter_left(bounds.size()) {
+                        return Some(Action::capture());
+                    }
+                }
 
-                if let Some(slot) = hit_slot(point, bounds.size(), self.state.offset, &self.layout)
-                {
+                if let Some(slot) = self.hit_thumbnail(state, point, bounds.size()) {
                     state.last_cursor = Some(position);
                     state.pressed = Some(Pressed {
                         slot,
@@ -264,13 +285,23 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                         button: *button,
                     });
                     state.drag_target = None;
-                    return Some(Action::capture());
+                    self.update_liquid(state, bounds, None, Instant::now());
+                    return Some(Action::request_redraw().and_capture());
                 }
             }
             iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if state
+                    .scroll_drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.touch.is_some())
+                {
+                    return Some(Action::capture());
+                }
                 state.last_cursor = Some(*position);
                 if let Some(drag) = state.scroll_drag.as_ref() {
                     let offset = scroll_offset(*position, bounds.height, &self.layout, drag);
+                    self.update_liquid(state, bounds, Some(*position), Instant::now());
+                    crate::ui::tactile::request_next_frame();
                     return Some(
                         Action::publish(AppMessage::Sidebar(super::Message::PagesScrolled(
                             offset - self.state.offset,
@@ -302,11 +333,14 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                     } else {
                         0.0
                     };
+                    let source = pressed.source;
                     state.drag_target = Some(slot);
+                    self.update_liquid(state, bounds, None, Instant::now());
+                    crate::ui::tactile::request_next_frame();
 
                     return Some(
                         Action::publish(AppMessage::Sidebar(super::Message::PageDrag {
-                            source: pressed.source,
+                            source,
                             slot,
                             scroll,
                             clone,
@@ -317,31 +351,57 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                 }
 
                 let hovered_point = cursor.position_over(bounds).map(|p| local(p, bounds));
-                let hovered_scrollbar = hovered_point.is_some_and(|p| {
-                    scrollbar_rect(bounds.size(), self.state.offset, &self.layout)
-                        .is_some_and(|bar| bar.contains(p))
-                });
+                let hovered_scrollbar = state.pressed.is_none()
+                    && hovered_point.is_some_and(|p| {
+                        scrollbar_rect(bounds.size(), self.state.offset, &self.layout).is_some_and(
+                            |bar| scrollbar::thumb_hit_rect(bar, bounds.size()).contains(p),
+                        )
+                    });
+                let liquid_changed =
+                    self.update_liquid(state, bounds, cursor.position_over(bounds), Instant::now());
                 let hovered_source = hovered_point
                     .filter(|_| !hovered_scrollbar)
-                    .and_then(|p| hit_slot(p, bounds.size(), self.state.offset, &self.layout))
+                    .and_then(|p| self.hit_thumbnail(state, p, bounds.size()))
                     .map(|slot| self.order.source_at(slot));
                 if hovered_source != state.hovered_source
                     || hovered_scrollbar != state.hovered_scrollbar
+                    || liquid_changed
                 {
                     state.hovered_source = hovered_source;
                     state.hovered_scrollbar = hovered_scrollbar;
                     return Some(Action::request_redraw());
                 }
             }
+            iced::Event::Window(iced::window::Event::Unfocused) if state.scroll_drag.is_some() => {
+                state.scroll_drag = None;
+                state.last_cursor = None;
+                self.update_liquid(state, bounds, None, Instant::now());
+                return Some(Action::request_redraw());
+            }
             iced::Event::Mouse(mouse::Event::CursorLeft) => {
-                if state.hovered_source.take().is_some() || state.hovered_scrollbar {
-                    state.hovered_scrollbar = false;
-                    return Some(Action::request_redraw());
+                if state.scroll_drag.is_none() {
+                    let changed = self.update_liquid(state, bounds, None, Instant::now());
+                    if state.hovered_source.take().is_some() || state.hovered_scrollbar || changed {
+                        state.hovered_scrollbar = false;
+                        return Some(Action::request_redraw());
+                    }
                 }
             }
             iced::Event::Mouse(mouse::Event::ButtonReleased(button)) => {
+                if state
+                    .scroll_drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.touch.is_some())
+                    || *button != mouse::Button::Left
+                {
+                    return None;
+                }
                 let Some(position) = cursor.position() else {
-                    state.scroll_drag = None;
+                    if state.scroll_drag.take().is_some() {
+                        state.last_cursor = None;
+                        self.update_liquid(state, bounds, None, Instant::now());
+                        return Some(Action::request_redraw().and_capture());
+                    }
                     state.last_cursor = None;
                     if let Some(pressed) = state.pressed.take()
                         && let Some(slot) = state.drag_target.take()
@@ -362,9 +422,14 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
 
                 if let Some(drag) = state.scroll_drag.take() {
                     let offset = scroll_offset(position, bounds.height, &self.layout, &drag);
-                    return Some(Action::publish(AppMessage::Sidebar(
-                        super::Message::PagesScrolled(offset - self.state.offset),
-                    )));
+                    self.update_liquid(state, bounds, cursor.position_over(bounds), Instant::now());
+                    crate::ui::tactile::request_next_frame();
+                    return Some(
+                        Action::publish(AppMessage::Sidebar(super::Message::PagesScrolled(
+                            offset - self.state.offset,
+                        )))
+                        .and_capture(),
+                    );
                 }
 
                 let pressed = state.pressed.take()?;
@@ -395,6 +460,74 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                             source: pressed.source,
                         },
                     )));
+                }
+            }
+            iced::Event::Touch(iced::touch::Event::FingerPressed { id, position }) => {
+                if state.pressed.is_none()
+                    && state.scroll_drag.is_none()
+                    && bounds.contains(*position)
+                    && scrollbar_rect(bounds.size(), self.state.offset, &self.layout).is_some_and(
+                        |bar| {
+                            scrollbar::thumb_hit_rect(bar, bounds.size())
+                                .contains(local(*position, bounds))
+                        },
+                    )
+                {
+                    state.last_cursor = Some(*position);
+                    state.scroll_drag = Some(ScrollDrag {
+                        position: *position,
+                        offset: self.state.offset,
+                        touch: Some(*id),
+                    });
+                    self.update_liquid(state, bounds, Some(*position), Instant::now());
+                    return Some(Action::request_redraw().and_capture());
+                }
+            }
+            iced::Event::Touch(iced::touch::Event::FingerMoved { id, position }) => {
+                if let Some(drag) = state.scroll_drag.as_ref()
+                    && drag.touch == Some(*id)
+                {
+                    state.last_cursor = Some(*position);
+                    let offset = scroll_offset(*position, bounds.height, &self.layout, drag);
+                    self.update_liquid(state, bounds, Some(*position), Instant::now());
+                    crate::ui::tactile::request_next_frame();
+                    return Some(
+                        Action::publish(AppMessage::Sidebar(super::Message::PagesScrolled(
+                            offset - self.state.offset,
+                        )))
+                        .and_capture(),
+                    );
+                }
+            }
+            iced::Event::Touch(iced::touch::Event::FingerLifted { id, position }) => {
+                if state
+                    .scroll_drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.touch == Some(*id))
+                {
+                    let drag = state.scroll_drag.take().unwrap();
+                    let offset = scroll_offset(*position, bounds.height, &self.layout, &drag);
+                    state.last_cursor = None;
+                    self.update_liquid(state, bounds, None, Instant::now());
+                    crate::ui::tactile::request_next_frame();
+                    return Some(
+                        Action::publish(AppMessage::Sidebar(super::Message::PagesScrolled(
+                            offset - self.state.offset,
+                        )))
+                        .and_capture(),
+                    );
+                }
+            }
+            iced::Event::Touch(iced::touch::Event::FingerLost { id, .. }) => {
+                if state
+                    .scroll_drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.touch == Some(*id))
+                {
+                    state.scroll_drag = None;
+                    state.last_cursor = None;
+                    self.update_liquid(state, bounds, None, Instant::now());
+                    return Some(Action::request_redraw().and_capture());
                 }
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
@@ -468,18 +601,13 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
         });
         if let Some(doc) = self.viewer.document() {
             let current = self.current;
-            let hovered = if state.hovered_scrollbar {
+            let hovered = if state.hovered_scrollbar || state.scroll_drag.is_some() {
                 None
             } else {
                 cursor
                     .position_over(bounds)
                     .and_then(|position| {
-                        hit_slot(
-                            local(position, bounds),
-                            bounds.size(),
-                            self.state.offset,
-                            &self.layout,
-                        )
+                        self.hit_thumbnail(state, local(position, bounds), bounds.size())
                     })
                     .map(|slot| self.order.source_at(slot))
             };
@@ -512,7 +640,6 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                     .get(&source)
                     .map(|slide| slide.offset().1)
                     .unwrap_or(0.0);
-                let y = layout.slot_top(slot) - self.state.offset + dy;
                 let selected = self
                     .selected
                     .is_some_and(|selected| selected.contains(&source));
@@ -520,12 +647,9 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
 
                 let document_slot = self.document_order.slot_of(source).unwrap_or(slot);
                 let size = doc.pages[document_slot as usize];
-                let (width, height) = fit_page(size, max_width, PAGE_MAX_HEIGHT);
-                let picture = Rectangle {
-                    x: (center_x - width / 2.0).round(),
-                    y: (y + CARD_PAD_TOP).round(),
-                    width,
-                    height,
+                let Some(picture) = layout.picture_rect(slot, bounds.width, self.state.offset, dy)
+                else {
+                    continue;
                 };
 
                 let card = Rectangle {
@@ -706,20 +830,17 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
             if let Some(scrollbar) = scrollbar_rect(bounds.size(), self.state.offset, &self.layout)
             {
                 let scrollbar_hovered = state.scroll_drag.is_some()
-                    || cursor
-                        .position_over(bounds)
-                        .is_some_and(|p| scrollbar.contains(local(p, bounds)));
+                    || (state.pressed.is_none()
+                        && cursor.position_over(bounds).is_some_and(|p| {
+                            scrollbar::thumb_hit_rect(scrollbar, bounds.size())
+                                .contains(local(p, bounds))
+                        }));
                 let color = if scrollbar_hovered {
                     iced::theme::palette::mix(self.palette.scrollbar, self.palette.text, 0.25)
                 } else {
                     self.palette.scrollbar
                 };
-                let path = canvas::Path::rounded_rectangle(
-                    scrollbar.position(),
-                    scrollbar.size(),
-                    border::radius(SCROLLBAR_WIDTH / 2.0),
-                );
-                frame.fill(&path, color);
+                state.liquid_thumb.paint(&mut frame, scrollbar, color);
             }
         }
 
@@ -747,20 +868,25 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
             return mouse::Interaction::Pointer;
         }
 
+        if state.scroll_drag.is_some() {
+            return mouse::Interaction::Idle;
+        }
         if cursor.position_over(bounds).is_none() {
             return mouse::Interaction::None;
+        }
+        if state.pressed.is_none()
+            && cursor.position_over(bounds).is_some_and(|p| {
+                scrollbar_rect(bounds.size(), self.state.offset, &self.layout).is_some_and(|bar| {
+                    scrollbar::thumb_hit_rect(bar, bounds.size()).contains(local(p, bounds))
+                })
+            })
+        {
+            return mouse::Interaction::Idle;
         }
 
         if cursor
             .position_over(bounds)
-            .and_then(|position| {
-                hit_slot(
-                    local(position, bounds),
-                    bounds.size(),
-                    self.state.offset,
-                    &self.layout,
-                )
-            })
+            .and_then(|position| self.hit_thumbnail(state, local(position, bounds), bounds.size()))
             .is_some()
         {
             mouse::Interaction::Pointer
@@ -771,6 +897,64 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
 }
 
 impl Canvas<'_> {
+    fn hit_thumbnail(&self, state: &CanvasState, point: Point, size: Size) -> Option<u32> {
+        if state.slides.is_empty() {
+            return hit_slot(point, size, self.state.offset, &self.layout);
+        }
+        if !thumbnail_hit_area(point, size, self.state.offset, &self.layout) {
+            return None;
+        }
+        // During reorder animation, use the same visible range and offsets as
+        // drawing, checking back-to-front so overlapping pictures select the topmost.
+        let first = (self.layout.slot_at(self.state.offset) as usize).saturating_sub(OVERSCAN + 1);
+        let last = (self.layout.slot_at(self.state.offset + size.height) as usize + OVERSCAN + 2)
+            .min(self.layout.tops.len());
+        (first..last).rev().map(|slot| slot as u32).find(|&slot| {
+            let source = self.order.source_at(slot);
+            let dy = state
+                .slides
+                .get(&source)
+                .map_or(0.0, |slide| slide.offset().1);
+            self.layout
+                .picture_rect(slot, size.width, self.state.offset, dy)
+                .is_some_and(|rect| rect.contains(point))
+        })
+    }
+
+    fn update_liquid(
+        &self,
+        state: &mut CanvasState,
+        bounds: Rectangle,
+        pointer: Option<Point>,
+        now: Instant,
+    ) -> bool {
+        let thumb = scrollbar_rect(bounds.size(), self.state.offset, &self.layout);
+        let dragging = state.scroll_drag.is_some();
+        let point = if dragging {
+            let position = if state
+                .scroll_drag
+                .as_ref()
+                .is_some_and(|drag| drag.touch.is_some())
+            {
+                state.last_cursor
+            } else {
+                pointer.or(state.last_cursor)
+            };
+            position.map(|p| local(p, bounds))
+        } else if state.pressed.is_none() {
+            pointer.map(|p| local(p, bounds)).filter(|p| {
+                thumb.is_some_and(|bar| scrollbar::thumb_hit_rect(bar, bounds.size()).contains(*p))
+            })
+        } else {
+            None
+        };
+        let changed = state.liquid_thumb.update(thumb, point, dragging, now);
+        if state.liquid_thumb.is_animating() {
+            crate::ui::tactile::request_next_frame();
+        }
+        changed
+    }
+
     fn paint_still_ink(
         &self,
         renderer: &iced::Renderer,
@@ -816,17 +1000,21 @@ fn local(point: Point, bounds: Rectangle) -> Point {
     Point::new(point.x - bounds.x, point.y - bounds.y)
 }
 
+fn thumbnail_hit_area(point: Point, size: Size, offset: f32, layout: &PageLayout) -> bool {
+    Rectangle::new(Point::ORIGIN, size).contains(point)
+        && !(scrollbar_rect(size, offset, layout).is_some()
+            && point.x >= scrollbar::gutter_left(size))
+}
+
 pub(super) fn hit_slot(point: Point, size: Size, offset: f32, layout: &PageLayout) -> Option<u32> {
-    if point.x < 0.0
-        || point.x > size.width - SCROLLBAR_WIDTH - 4.0
-        || point.y < 0.0
-        || point.y > size.height
-        || layout.tops.is_empty()
-    {
+    if !thumbnail_hit_area(point, size, offset, layout) || layout.tops.is_empty() {
         return None;
     }
-
-    Some(layout.slot_at(point.y + offset))
+    let slot = layout.slot_at(point.y + offset);
+    layout
+        .picture_rect(slot, size.width, offset, 0.0)
+        .filter(|rect| rect.contains(point))
+        .map(|_| slot)
 }
 
 fn drop_slot(y: f32, layout: &PageLayout) -> u32 {
@@ -836,7 +1024,10 @@ fn drop_slot(y: f32, layout: &PageLayout) -> u32 {
 fn scrollbar_rect(size: Size, offset: f32, layout: &PageLayout) -> Option<Rectangle> {
     let content = layout.height;
 
-    if content <= size.height || size.height <= 0.0 {
+    if content <= size.height
+        || size.height <= SCROLLBAR_INSET * 2.0
+        || size.width <= SCROLLBAR_WIDTH + 4.0
+    {
         return None;
     }
 
@@ -855,7 +1046,277 @@ fn scrollbar_rect(size: Size, offset: f32, layout: &PageLayout) -> Option<Rectan
 
 fn scroll_offset(point: Point, height: f32, layout: &PageLayout, drag: &ScrollDrag) -> f32 {
     let content = layout.height;
-    let travel = (height - SCROLLBAR_INSET * 2.0 - 36.0).max(1.0);
-    (drag.offset + (point.y - drag.position.y) * (content - height) / travel)
-        .clamp(0.0, (content - height).max(0.0))
+    let track = (height - SCROLLBAR_INSET * 2.0).max(0.0);
+    let max_offset = (content - height).max(0.0);
+    if max_offset <= 0.0 || track <= 0.0 {
+        return 0.0;
+    }
+    let thumb = (track * height / content).max(36.0).min(track);
+    let travel = track - thumb;
+    if travel <= 0.0 {
+        return drag.offset.clamp(0.0, max_offset);
+    }
+    (drag.offset + (point.y - drag.position.y) * max_offset / travel).clamp(0.0, max_offset)
+}
+
+#[cfg(test)]
+mod liquid_scrollbar_tests {
+    use super::*;
+    use iced::widget::canvas::Program as _;
+
+    fn with_canvas(pages: usize, test: impl FnOnce(Canvas<'_>, Rectangle)) {
+        let page_sizes = vec![
+            PageSize {
+                width: 612.0,
+                height: 792.0
+            };
+            pages
+        ];
+        let mut order = PageOrder::default();
+        order.reset(pages as u32);
+        let viewer = Viewer::default();
+        let sidebar = State::default();
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(280.0, 600.0));
+        test(
+            Canvas {
+                viewer: &viewer,
+                state: &sidebar,
+                order: &order,
+                document_order: &order,
+                layout: PageLayout::new(&page_sizes, bounds.width, &order, &order),
+                view_mode: ViewMode::Reader,
+                current: 0,
+                selected: None,
+                palette: Palette::DARK,
+                animation: None,
+                external_slot: None,
+                external_label: "",
+                clone_dragging: false,
+                preserve_reorder: false,
+                annotations: None,
+                edits: None,
+            },
+            bounds,
+        );
+    }
+
+    #[test]
+    fn scrollbar_near_hit_never_starts_thumbnail_drag() {
+        with_canvas(12, |canvas, bounds| {
+            let mut state = CanvasState::default();
+            let thumb = scrollbar_rect(bounds.size(), 0.0, &canvas.layout).unwrap();
+            let near = Point::new(bounds.width - 19.0, thumb.y + thumb.height * 0.5);
+            assert!(!thumb.contains(near));
+            canvas
+                .update(
+                    &mut state,
+                    &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    bounds,
+                    mouse::Cursor::Available(near),
+                )
+                .unwrap();
+            assert!(state.scroll_drag.is_some());
+            assert!(state.pressed.is_none());
+            let p = Point::new(bounds.width + 20.0, near.y + 80.0);
+            let (msg, _, capture) = canvas
+                .update(
+                    &mut state,
+                    &iced::Event::Mouse(mouse::Event::CursorMoved { position: p }),
+                    bounds,
+                    mouse::Cursor::Available(p),
+                )
+                .unwrap()
+                .into_inner();
+            assert!(
+                matches!(msg, Some(AppMessage::Sidebar(super::super::Message::PagesScrolled(v))) if v > 0.0)
+            );
+            assert!(matches!(capture, iced::event::Status::Captured));
+            canvas
+                .update(
+                    &mut state,
+                    &iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                    bounds,
+                    mouse::Cursor::Available(p),
+                )
+                .unwrap();
+            assert!(state.scroll_drag.is_none());
+            assert!(state.pressed.is_none());
+        });
+    }
+
+    #[test]
+    fn thumbnail_drag_does_not_transfer_to_scrollbar() {
+        with_canvas(12, |canvas, bounds| {
+            let mut state = CanvasState::default();
+            let from = Point::new(120.0, 30.0);
+            canvas
+                .update(
+                    &mut state,
+                    &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    bounds,
+                    mouse::Cursor::Available(from),
+                )
+                .unwrap();
+            let near = Point::new(bounds.width - 19.0, 45.0);
+            let (msg, _, _) = canvas
+                .update(
+                    &mut state,
+                    &iced::Event::Mouse(mouse::Event::CursorMoved { position: near }),
+                    bounds,
+                    mouse::Cursor::Available(near),
+                )
+                .unwrap()
+                .into_inner();
+            assert!(matches!(
+                msg,
+                Some(AppMessage::Sidebar(super::super::Message::PageDrag { .. }))
+            ));
+            assert!(state.pressed.is_some());
+            assert!(state.scroll_drag.is_none());
+        });
+    }
+
+    #[test]
+    fn scrollbar_track_is_reserved_but_only_thumb_captures_drag() {
+        with_canvas(12, |canvas, bounds| {
+            let mut state = CanvasState::default();
+            let point = Point::new(bounds.width - 18.0, bounds.height - 15.0);
+            assert!(hit_slot(point, bounds.size(), 0.0, &canvas.layout).is_none());
+            canvas
+                .update(
+                    &mut state,
+                    &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    bounds,
+                    mouse::Cursor::Available(point),
+                )
+                .unwrap();
+            assert!(state.pressed.is_none());
+            assert!(state.scroll_drag.is_none());
+        });
+        with_canvas(1, |canvas, bounds| {
+            assert!(scrollbar_rect(bounds.size(), 0.0, &canvas.layout).is_none());
+            assert_eq!(
+                hit_slot(
+                    Point::new(bounds.width / 2.0, 45.0),
+                    bounds.size(),
+                    0.0,
+                    &canvas.layout
+                ),
+                Some(0)
+            );
+        });
+    }
+
+    #[test]
+    fn only_thumbnail_picture_can_start_drag() {
+        with_canvas(12, |canvas, bounds| {
+            let picture = canvas
+                .layout
+                .picture_rect(0, bounds.width, 0.0, 0.0)
+                .unwrap();
+            let points = [
+                Point::new(picture.x - 1.0, picture.center_y()),
+                Point::new(picture.x + picture.width + 1.0, picture.center_y()),
+                Point::new(picture.center_x(), picture.y - 1.0),
+                Point::new(picture.center_x(), picture.y + picture.height + 1.0),
+                Point::new(
+                    picture.center_x(),
+                    picture.y + picture.height + PAGE_NUMBER_GAP + 2.0,
+                ),
+            ];
+            for point in points {
+                let mut state = CanvasState::default();
+                assert!(hit_slot(point, bounds.size(), 0.0, &canvas.layout).is_none());
+                let _ = canvas.update(
+                    &mut state,
+                    &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    bounds,
+                    mouse::Cursor::Available(point),
+                );
+                assert!(state.pressed.is_none());
+                let moved = Point::new(point.x + 30.0, point.y + 30.0);
+                let action = canvas.update(
+                    &mut state,
+                    &iced::Event::Mouse(mouse::Event::CursorMoved { position: moved }),
+                    bounds,
+                    mouse::Cursor::Available(moved),
+                );
+                assert!(!action.is_some_and(|action| matches!(
+                    action.into_inner().0,
+                    Some(AppMessage::Sidebar(super::super::Message::PageDrag { .. }))
+                )));
+            }
+            assert_eq!(
+                hit_slot(picture.center(), bounds.size(), 0.0, &canvas.layout),
+                Some(0)
+            );
+        });
+    }
+
+    #[test]
+    fn scrollbar_drag_uses_actual_thumb_travel() {
+        with_canvas(4, |canvas, bounds| {
+            let thumb = scrollbar_rect(bounds.size(), 0.0, &canvas.layout).unwrap();
+            assert!(thumb.height > 36.0);
+            let travel = bounds.height - SCROLLBAR_INSET * 2.0 - thumb.height;
+            let drag = ScrollDrag {
+                position: Point::new(270.0, 20.0),
+                offset: 0.0,
+                touch: None,
+            };
+            let offset = scroll_offset(
+                Point::new(270.0, 20.0 + travel),
+                bounds.height,
+                &canvas.layout,
+                &drag,
+            );
+            assert!((offset - (canvas.layout.height - bounds.height)).abs() < 0.01);
+        });
+    }
+
+    #[test]
+    fn touch_drag_uses_same_hit_region_and_ignores_other_fingers() {
+        with_canvas(12, |canvas, bounds| {
+            let mut state = CanvasState::default();
+            let thumb = scrollbar_rect(bounds.size(), 0.0, &canvas.layout).unwrap();
+            let near = Point::new(bounds.width - 18.0, thumb.y + thumb.height * 0.5);
+            let id = iced::touch::Finger(1);
+            canvas
+                .update(
+                    &mut state,
+                    &iced::Event::Touch(iced::touch::Event::FingerPressed { id, position: near }),
+                    bounds,
+                    mouse::Cursor::Unavailable,
+                )
+                .unwrap();
+            assert!(
+                state
+                    .scroll_drag
+                    .as_ref()
+                    .is_some_and(|d| d.touch == Some(id))
+            );
+            assert!(
+                canvas
+                    .update(
+                        &mut state,
+                        &iced::Event::Touch(iced::touch::Event::FingerLost {
+                            id: iced::touch::Finger(2),
+                            position: near
+                        }),
+                        bounds,
+                        mouse::Cursor::Unavailable
+                    )
+                    .is_none()
+            );
+            canvas
+                .update(
+                    &mut state,
+                    &iced::Event::Touch(iced::touch::Event::FingerLost { id, position: near }),
+                    bounds,
+                    mouse::Cursor::Unavailable,
+                )
+                .unwrap();
+            assert!(state.scroll_drag.is_none());
+        });
+    }
 }

@@ -18,6 +18,7 @@ use crate::app::{EditAnimation, EditKind};
 use crate::engine::{Granularity, TILE, TileKey, page_pixels};
 use crate::trace;
 use crate::ui::order::{EditState, PageOrder};
+use crate::ui::scrollbar::{self, LiquidThumb};
 use crate::ui::theme::Palette;
 
 use super::{CLICK_SLACK, SCROLLBAR_INSET, SCROLLBAR_WIDTH, Viewer, WHEEL_LINE};
@@ -173,6 +174,7 @@ struct State {
     /// contain moves after the press, and the shell cursor is only the end of
     /// that batch, so the press uses this position.
     event_cursor: Option<Point>,
+    liquid_thumb: LiquidThumb,
 }
 
 impl<Message> View<'_, Message> {
@@ -211,6 +213,37 @@ impl<Message> View<'_, Message> {
                 next.and_then(|_| at.and_then(|point| self.viewer.page_anchor_at(point)));
             true
         }
+    }
+
+    fn scrollbar_hit(&self, position: Point, size: Size) -> bool {
+        self.viewer.scrollbar().is_some_and(|thumb| {
+            // Keep track-jump behavior on the original narrow rail and expand
+            // only the thumb's hit area, not the adjacent text-selection area.
+            position.x >= size.width - SCROLLBAR_WIDTH - 2.0 * SCROLLBAR_INSET
+                || scrollbar::thumb_hit_rect(thumb, size).contains(position)
+        })
+    }
+
+    fn update_liquid(
+        &self,
+        state: &mut State,
+        bounds: Rectangle,
+        pointer: Option<Point>,
+        now: std::time::Instant,
+    ) -> bool {
+        let thumb = self.viewer.scrollbar();
+        let dragging = matches!(state.drag, Drag::Scrollbar { .. });
+        let pointer = pointer.map(|p| Point::new(p.x - bounds.x, p.y - bounds.y));
+        let pointer = if dragging {
+            pointer
+        } else if state.drag == Drag::None {
+            pointer.filter(|p| {
+                thumb.is_some_and(|bar| scrollbar::thumb_hit_rect(bar, bounds.size()).contains(*p))
+            })
+        } else {
+            None
+        };
+        state.liquid_thumb.update(thumb, pointer, dragging, now)
     }
 
     fn scroll_fraction(&self, thumb: Rectangle, y: f32, grab: f32) -> f32 {
@@ -433,8 +466,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 let pressure = iced_winit::stylus::pressure_near(window_pos);
 
                 let thumb = self.viewer.scrollbar();
-                let in_gutter =
-                    position.x >= bounds.width - SCROLLBAR_WIDTH - 2.0 * SCROLLBAR_INSET;
+                let in_gutter = self.scrollbar_hit(position, bounds.size());
 
                 match thumb {
                     Some(thumb) if in_gutter => {
@@ -565,6 +597,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                                     ),
                                 });
                             }
+                            shell.capture_event();
                         }
                         Drag::None => {}
                     }
@@ -614,6 +647,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                     publish(Interaction::Released);
                     publish(Interaction::Clicked { at: origin });
                     shell.request_redraw();
+                } else if matches!(drag, Drag::Scrollbar { .. }) {
+                    shell.capture_event();
                 } else {
                     publish(Interaction::Released);
 
@@ -624,7 +659,19 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
             }
             _ => {}
         }
-        if redraw_comment {
+        let now = match event {
+            Event::Window(window::Event::RedrawRequested(now)) => *now,
+            _ => std::time::Instant::now(),
+        };
+        let pointer = match event {
+            Event::Mouse(mouse::Event::CursorLeft) | Event::Window(window::Event::Unfocused) => {
+                None
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => Some(*position),
+            _ => cursor.position(),
+        };
+        let changed = self.update_liquid(state, bounds, pointer, now);
+        if redraw_comment || changed || state.liquid_thumb.is_animating() {
             shell.request_redraw();
         }
     }
@@ -671,8 +718,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
             return mouse::Interaction::None;
         };
 
-        let in_gutter = self.viewer.scrollbar().is_some()
-            && position.x >= bounds.width - SCROLLBAR_WIDTH - 2.0 * SCROLLBAR_INSET;
+        let in_gutter = self.scrollbar_hit(position, bounds.size());
 
         if in_gutter {
             return mouse::Interaction::Idle;
@@ -1111,21 +1157,31 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
 
             if let Some(thumb) = viewer.scrollbar() {
                 let engaged = matches!(state.drag, Drag::Scrollbar { .. })
-                    || cursor.position_in(bounds).is_some_and(|position| {
-                        position.x >= bounds.width - SCROLLBAR_WIDTH - 2.0 * SCROLLBAR_INSET
+                    || (state.drag == Drag::None
+                        && cursor.position_in(bounds).is_some_and(|position| {
+                            scrollbar::thumb_hit_rect(thumb, bounds.size()).contains(position)
+                        }));
+                let color = if engaged {
+                    iced::theme::palette::mix(self.palette.scrollbar, self.palette.text, 0.25)
+                } else {
+                    self.palette.scrollbar
+                };
+                if state.liquid_thumb.has_bulge(thumb) {
+                    renderer.with_translation(origin, |renderer| {
+                        let mut frame = canvas::Frame::new(renderer, bounds.size());
+                        state.liquid_thumb.paint(&mut frame, thumb, color);
+                        renderer.draw_geometry(frame.into_geometry());
                     });
-
-                renderer.fill_quad(
-                    Quad {
-                        bounds: thumb + origin,
-                        border: border::rounded(SCROLLBAR_WIDTH / 2.0),
-                        ..Quad::default()
-                    },
-                    Color {
-                        a: self.palette.scrollbar.a * if engaged { 1.7 } else { 1.0 },
-                        ..self.palette.scrollbar
-                    },
-                );
+                } else {
+                    renderer.fill_quad(
+                        Quad {
+                            bounds: thumb + origin,
+                            border: border::rounded(SCROLLBAR_WIDTH / 2.0),
+                            ..Quad::default()
+                        },
+                        color,
+                    );
+                }
             }
         });
     }

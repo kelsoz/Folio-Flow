@@ -8,6 +8,7 @@ pub mod frosted;
 pub mod icon;
 pub mod order;
 pub mod organizer;
+pub(crate) mod scrollbar;
 pub mod sidebar;
 pub mod surface;
 pub mod tabs;

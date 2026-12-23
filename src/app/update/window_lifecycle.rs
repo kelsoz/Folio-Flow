@@ -238,6 +238,7 @@ impl App {
     pub(super) fn handle_window_focus(&mut self, focused: bool) {
         self.window_rt.focused = focused;
         if !focused {
+            self.modifiers = keyboard::Modifiers::default();
             self.gesture.reader_space_held = false;
             self.gesture.annotation_space_held = false;
             crate::app::native_window::set_grabbing_cursor(false);

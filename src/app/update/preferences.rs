@@ -5,6 +5,131 @@ use std::path::{Path, PathBuf};
 use super::super::*;
 
 impl App {
+    /// Ordinary clicks retain their original commands. Alt only changes the
+    /// explicitly selected preference, not all of the current document's state.
+    pub(super) fn handle_toolbar_click(&mut self, control: ToolbarControl) -> Task<Message> {
+        let normal = match control {
+            ToolbarControl::Sidebar => Message::ToggleSidebar,
+            ToolbarControl::Reader => Message::SetReadingLayout(false),
+            ToolbarControl::DoublePage => Message::SetReadingLayout(true),
+            ToolbarControl::Organizer => Message::SetView(ViewMode::Organizer),
+            ToolbarControl::Zoom => Message::ZoomReset,
+            ToolbarControl::FitWidth => Message::Fit(Fit::Width),
+            ToolbarControl::FitPage => Message::Fit(Fit::Page),
+            ToolbarControl::Grid => {
+                Message::Organizer(organizer::Message::GridSize(organizer::DEFAULT_TRACK))
+            }
+            _ => return Task::none(),
+        };
+        if !self.modifiers.alt()
+            || self.presenting()
+            || self.document().is_none()
+            || self.tab.opening.is_some()
+        {
+            return self.handle(normal);
+        }
+
+        use crate::preferences::{DefaultLayout as Layout, DefaultZoom as Zoom};
+        let mut defaults = self.latest_reading_defaults();
+        match control {
+            ToolbarControl::Sidebar => {
+                // Organizer hides the reader sidebar; edit its latent setting
+                // rather than accidentally saving the forced hidden state.
+                if self.tab.view_mode == ViewMode::Organizer {
+                    self.tab.reader_sidebar_open = !self.tab.reader_sidebar_open;
+                    defaults.sidebar_open = Some(self.tab.reader_sidebar_open);
+                } else {
+                    self.handle_toggle_sidebar();
+                    self.tab.reader_sidebar_open = self.sidebar.open;
+                    defaults.sidebar_open = Some(self.sidebar.open);
+                }
+            }
+            ToolbarControl::Reader | ToolbarControl::DoublePage | ToolbarControl::Organizer => {
+                defaults.layout = Some(match control {
+                    ToolbarControl::Reader => Layout::Single,
+                    ToolbarControl::DoublePage => Layout::Double,
+                    _ => Layout::Organizer,
+                });
+                let _ = self.handle(normal);
+            }
+            ToolbarControl::FitWidth | ToolbarControl::FitPage => {
+                // Clicking an already-active fit normally toggles it off; Alt
+                // must deliberately select the requested fit instead.
+                let (fit, zoom) = if control == ToolbarControl::FitWidth {
+                    (Fit::Width, Zoom::FitWidth)
+                } else {
+                    (Fit::Page, Zoom::FitPage)
+                };
+                self.animate_viewer_transition(|viewer| viewer.set_fit(fit));
+                defaults.zoom = Some(zoom);
+            }
+            ToolbarControl::Zoom => {
+                let zoom = self.tab.viewer.zoom();
+                self.tab.viewer.zoom_to(zoom, None);
+                defaults.zoom = Some(Zoom::Manual(zoom));
+            }
+            ToolbarControl::Grid => defaults.organizer_track = Some(self.tab.organizer.track),
+            _ => return Task::none(),
+        }
+        self.persist_reading_defaults(defaults);
+        Task::none()
+    }
+
+    pub(super) fn handle_toolbar_slider_released(&mut self, control: ToolbarControl) {
+        if !self.modifiers.alt()
+            || self.presenting()
+            || self.document().is_none()
+            || self.tab.opening.is_some()
+        {
+            return;
+        }
+        let mut defaults = self.latest_reading_defaults();
+        match control {
+            ToolbarControl::Zoom if self.tab.view_mode == ViewMode::Reader => {
+                let zoom = self.tab.viewer.zoom();
+                self.tab.viewer.zoom_to(zoom, None);
+                defaults.zoom = Some(DefaultZoom::Manual(zoom));
+            }
+            ToolbarControl::Grid if self.tab.view_mode == ViewMode::Organizer => {
+                defaults.organizer_track = Some(self.tab.organizer.track);
+            }
+            _ => return,
+        }
+        self.persist_reading_defaults(defaults);
+    }
+
+    fn latest_reading_defaults(&self) -> ReadingDefaults {
+        if cfg!(test) {
+            self.reading_defaults
+        } else {
+            crate::preferences::load_reading_defaults()
+        }
+    }
+
+    fn persist_reading_defaults(&mut self, defaults: ReadingDefaults) {
+        // Merge above against the current on-disk preferences so another window
+        // changing a different item is never overwritten by stale window state.
+        if !cfg!(test)
+            && let Err(error) = crate::preferences::save_reading_defaults(defaults)
+        {
+            self.notify(
+                format!(
+                    "{}: {error}",
+                    self.language
+                        .pick("保存默认设置失败", "Could not save default")
+                ),
+                Tone::Error,
+            );
+            return;
+        }
+        self.reading_defaults = defaults;
+        self.notify(
+            self.language
+                .pick("已设为新文档默认设置", "Saved as default for new documents"),
+            Tone::Info,
+        );
+    }
+
     pub(super) fn handle_toggle_more(&mut self) {
         self.more_open = !self.more_open;
         self.recent_menu_open = false;

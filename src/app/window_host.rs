@@ -88,6 +88,7 @@ struct PendingHit {
     /// the source window, so this comes from the screen cursor.
     target: Option<window::Id>,
     on_source: bool,
+    merge_only: bool,
     waiting: usize,
 }
 
@@ -271,7 +272,14 @@ impl WindowHost {
                 self.open_next()
             }
             HostMessage::Window(id, Message::DetachTab { tab, at }) => {
-                self.begin_or_drop(id, tab, at)
+                self.begin_or_drop(id, tab, at, false)
+            }
+            HostMessage::Window(id, Message::DropSingleTab { tab, to }) => {
+                if let Some(to) = to {
+                    self.move_single_tab_now(id, tab, to)
+                } else {
+                    self.begin_or_drop(id, tab, None, true)
+                }
             }
             HostMessage::Window(id, Message::MoveTab { tab, to }) => self.move_tab_now(id, tab, to),
             HostMessage::Window(id, Message::MergeAllWindows) => self.merge_all_windows(id),
@@ -537,8 +545,16 @@ impl WindowHost {
         origin: window::Id,
         tab: tabs::TabId,
         at: Option<Point>,
+        merge_only: bool,
     ) -> Task<HostMessage> {
-        if at.is_none() || self.windows.len() < 2 || !self.windows.contains_key(&origin) {
+        if (!merge_only && at.is_none())
+            || self.windows.len() < 2
+            || !self.windows.contains_key(&origin)
+        {
+            if merge_only {
+                self.restore_move(origin, tab, false);
+                return Task::none();
+            }
             return self.begin_transfer(origin, tab);
         }
         let ids: Vec<_> = self.windows.keys().copied().collect();
@@ -547,6 +563,7 @@ impl WindowHost {
             tab,
             target: None,
             on_source: false,
+            merge_only,
             waiting: ids.len(),
         });
         Task::batch(ids.into_iter().map(|window| {
@@ -587,13 +604,41 @@ impl WindowHost {
         }
         let hit = self.pending_hit.take().expect("pending hit");
         // Still over the source: the pointer left the tab bar but not the window.
-        if hit.on_source {
-            return self.begin_transfer(hit.origin, hit.tab);
+        if !hit.on_source
+            && let Some(target) = hit.target
+        {
+            return if hit.merge_only {
+                self.move_single_tab_now(hit.origin, hit.tab, target)
+            } else {
+                self.move_tab_now(hit.origin, hit.tab, target)
+            };
         }
-        if let Some(target) = hit.target {
-            return self.move_tab_now(hit.origin, hit.tab, target);
+        if hit.merge_only {
+            self.restore_move(hit.origin, hit.tab, false);
+            return Task::none();
         }
         self.begin_transfer(hit.origin, hit.tab)
+    }
+
+    fn move_single_tab_now(
+        &mut self,
+        origin: window::Id,
+        tab: tabs::TabId,
+        to: window::Id,
+    ) -> Task<HostMessage> {
+        // A last-tab gesture can outlive a closed or changed window. Do not
+        // move a session that has since been transferred by another action.
+        if self.locate(tab) != Some(origin) || !self.windows.contains_key(&to) || origin == to {
+            self.restore_move(origin, tab, false);
+            return Task::none();
+        }
+        if self.windows[&origin].tab_transition_blocked()
+            || self.windows[&to].tab_transition_blocked()
+        {
+            self.restore_move(origin, tab, true);
+            return Task::none();
+        }
+        self.move_tab_now(origin, tab, to)
     }
 
     fn move_tab_now(
@@ -1650,10 +1695,14 @@ mod tests {
         let engine = host.windows[&origin].tab.active_flag.clone();
         let doc = host.windows[&origin].document().expect("pdf").clone();
         let loads = crate::engine::document_load_count();
+        assert_eq!(host.windows[&origin].live_tab_count(), 1);
 
         let _ = host.update(HostMessage::Window(
             origin,
-            Message::MoveTab { tab, to: dest },
+            Message::DropSingleTab {
+                tab,
+                to: Some(dest),
+            },
         ));
 
         let arrived = &host.windows[&dest];
@@ -2124,6 +2173,135 @@ mod tests {
         assert_eq!(host.windows[&dest].tab.load_generation, 3);
         assert!(Arc::ptr_eq(&engine, &host.windows[&dest].tab.active_flag));
         assert_eq!(host.sessions.locations[&moving].window, dest);
+    }
+
+    #[test]
+    fn last_tab_hit_test_only_merges_and_never_opens_a_new_window() {
+        let (mut host, origin, dest) = two_windows();
+        let moving = host
+            .windows
+            .get_mut(&origin)
+            .unwrap()
+            .bind_welcome_tab_for_test("moved.pdf");
+        let kept = host
+            .windows
+            .get_mut(&dest)
+            .unwrap()
+            .bind_welcome_tab_for_test("kept.pdf");
+        let app = host.windows.get_mut(&origin).unwrap();
+        app.tab.reading_suppressed = true;
+        app.tab.load_generation = 9;
+        let engine = app.tab.active_flag.clone();
+        host.sync_directory(origin);
+        host.sync_directory(dest);
+
+        for (source_over, dest_over) in [(true, false), (false, false)] {
+            let _ = host.update(HostMessage::Window(
+                origin,
+                Message::DropSingleTab {
+                    tab: moving,
+                    to: None,
+                },
+            ));
+            assert!(host.pending_hit.is_some());
+            report_hits(&mut host, origin, dest, moving, source_over, dest_over);
+            assert!(host.pending_hit.is_none());
+            assert!(host.opening.is_none());
+            assert!(host.queued.is_empty());
+            assert_eq!(host.locate(moving), Some(origin));
+        }
+
+        let _ = host.update(HostMessage::Window(
+            origin,
+            Message::DropSingleTab {
+                tab: moving,
+                to: None,
+            },
+        ));
+        report_hits(&mut host, origin, dest, moving, false, true);
+        assert_eq!(host.locate(moving), Some(dest));
+        assert_eq!(host.locate(kept), Some(dest));
+        assert_eq!(host.windows[&dest].tab.load_generation, 9);
+        assert!(host.windows[&dest].tab.reading_suppressed);
+        assert!(Arc::ptr_eq(&engine, &host.windows[&dest].tab.active_flag));
+        assert!(host.windows[&origin].tab_slots.is_empty());
+        assert!(host.opening.is_none());
+        assert!(host.queued.is_empty());
+        // A stale release from the emptied origin cannot move the tab again.
+        let _ = host.update(HostMessage::Window(
+            origin,
+            Message::DropSingleTab {
+                tab: moving,
+                to: Some(dest),
+            },
+        ));
+        assert_eq!(host.locate(moving), Some(dest));
+    }
+
+    #[test]
+    fn last_tab_press_move_release_and_cancel_use_only_the_merge_path() {
+        use iced::futures::StreamExt;
+        use iced_winit::runtime::{Action, task::into_stream};
+        let (mut host, origin, dest) = two_windows();
+        let moving = host
+            .windows
+            .get_mut(&origin)
+            .unwrap()
+            .bind_welcome_tab_for_test("moved.pdf");
+        let _ = host
+            .windows
+            .get_mut(&dest)
+            .unwrap()
+            .bind_welcome_tab_for_test("kept.pdf");
+        host.sync_directory(origin);
+        host.sync_directory(dest);
+        let app = host.windows.get_mut(&origin).unwrap();
+        app.window_size = Size::new(1280.0, 800.0);
+        let _ = app.tab_press(0);
+        assert!(app.tab_drag.is_some_and(|d| d.merge_only));
+        let start = Point::new(100.0, 30.0);
+        let _ = app.tab_drag_move(start);
+        let _ = app.tab_drag_move(Point::new(100.0, 300.0));
+        assert!(app.tab_drag.is_some_and(|d| d.moved && d.detached));
+        assert_eq!(app.tab_slots[0].width.to, 1.0);
+        assert!(
+            ui::tabs::view(
+                app,
+                app.window_size.width,
+                app.top_chrome_layout_at(app.window_size.width)
+            )
+            .is_some(),
+            "single title drag should show a card before leaving the source"
+        );
+        let _ = app.update(Message::Escape);
+        assert!(app.tab_drag.is_none());
+
+        let _ = app.tab_press(0);
+        app.note_foreign_drag(dest, Point::new(10.0, 10.0));
+        assert!(app.tab_drag.is_some_and(|d| d.merge_only && d.detached));
+        let task = app.tab_drag_release();
+        assert!(app.tab_drag.is_none());
+        let mut stream = into_stream(task).expect("release output");
+        let outputs = iced::futures::executor::block_on(async {
+            let mut outputs = vec![];
+            while let Some(action) = stream.next().await {
+                if let Action::Output(m) = action {
+                    outputs.push(m);
+                }
+            }
+            outputs
+        });
+        assert!(outputs.iter().any(|m| matches!(m, Message::DropSingleTab { tab, to: Some(to) } if *tab == moving && *to == dest)));
+        assert!(
+            !outputs
+                .iter()
+                .any(|m| matches!(m, Message::DetachTab { .. }))
+        );
+        for m in outputs {
+            let _ = host.update(HostMessage::Window(origin, m));
+        }
+        assert_eq!(host.locate(moving), Some(dest));
+        assert!(host.opening.is_none());
     }
 
     #[test]

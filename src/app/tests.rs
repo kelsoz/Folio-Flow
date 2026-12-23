@@ -131,10 +131,8 @@ fn assert_thumbnail_source(app: &App, slot: u32, source: u32) {
 
 #[test]
 fn reading_record_restores_through_the_app_open_lifecycle() {
-    let record_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../TEMP/reading-app-roundtrip-{}.json",
-        std::process::id()
-    ));
+    let record_path =
+        std::env::temp_dir().join(format!("reading-app-roundtrip-{}.json", std::process::id()));
     let (mut first, _) = App::boot(Options::default());
     first.remember_reading = true;
     first.reading_path = Some(record_path.clone());
@@ -5282,6 +5280,153 @@ fn sidebar_thumbnail_click_keeps_manually_scrolled_position_during_reader_jump()
             }
             assert_eq!(app.current_page(), 25);
             assert!(app.sidebar.offset > before);
+        }
+    }
+}
+
+#[test]
+fn alt_toolbar_defaults_apply_only_to_subsequent_documents() {
+    let (mut app, _) = App::boot(Options::default());
+    app.open(fixture_path());
+    settle(&mut app, |app| app.document().is_some());
+    let original = app.reading_defaults;
+    let _ = app.update(Message::ToolbarClick(ToolbarControl::DoublePage));
+    assert!(app.tab.viewer.is_double_page());
+    assert_eq!(app.reading_defaults, original);
+
+    let _ = app.update(Message::Key(keyboard::Event::ModifiersChanged(
+        keyboard::Modifiers::ALT,
+    )));
+    let open = app.sidebar.open;
+    let _ = app.update(Message::ToolbarClick(ToolbarControl::Sidebar));
+    assert_eq!(app.reading_defaults.sidebar_open, Some(!open));
+    let _ = app.update(Message::ToolbarClick(ToolbarControl::DoublePage));
+    assert_eq!(app.reading_defaults.layout, Some(DefaultLayout::Double));
+    let _ = app.update(Message::ToolbarClick(ToolbarControl::FitPage));
+    let _ = app.update(Message::ToolbarClick(ToolbarControl::FitPage));
+    assert_eq!(app.tab.viewer.fit(), Fit::Page);
+    assert_eq!(app.reading_defaults.zoom, Some(DefaultZoom::FitPage));
+
+    let _ = app.update(Message::Key(keyboard::Event::ModifiersChanged(
+        keyboard::Modifiers::default(),
+    )));
+    let _ = app.update(Message::ToolbarClick(ToolbarControl::Reader));
+    let _ = app.update(Message::ToolbarClick(ToolbarControl::Sidebar));
+    let _ = app.update(Message::ToolbarClick(ToolbarControl::FitWidth));
+    assert!(!app.tab.viewer.is_double_page());
+    assert_eq!(app.reading_defaults.layout, Some(DefaultLayout::Double));
+    assert_eq!(app.reading_defaults.zoom, Some(DefaultZoom::FitPage));
+    assert_eq!(app.reading_defaults.sidebar_open, Some(!open));
+    let _ = app.close_current_document();
+    app.open(fixture_path());
+    settle(&mut app, |app| app.document().is_some());
+    assert!(app.tab.viewer.is_double_page());
+    assert_eq!(app.tab.viewer.fit(), Fit::Page);
+    assert_eq!(app.sidebar.open, !open);
+
+    // An Alt slider release commits the resulting percentage, not every drag step.
+    let _ = app.update(Message::Key(keyboard::Event::ModifiersChanged(
+        keyboard::Modifiers::ALT,
+    )));
+    let _ = app.update(Message::ZoomTo(1.37));
+    let _ = app.update(Message::ToolbarSliderReleased(ToolbarControl::Zoom));
+    assert_eq!(app.reading_defaults.zoom, Some(DefaultZoom::Manual(1.37)));
+    let _ = app.update(Message::ToolbarClick(ToolbarControl::Organizer));
+    assert_eq!(app.reading_defaults.layout, Some(DefaultLayout::Organizer));
+    let _ = app.update(Message::Organizer(organizer::Message::GridSize(250.0)));
+    let _ = app.update(Message::ToolbarSliderReleased(ToolbarControl::Grid));
+    assert_eq!(app.reading_defaults.organizer_track, Some(250.0));
+    let _ = app.update(Message::WindowFocus(false));
+    let _ = app.update(Message::ToolbarClick(ToolbarControl::Reader));
+    assert_eq!(app.reading_defaults.layout, Some(DefaultLayout::Organizer));
+
+    let _ = app.close_current_document();
+    app.open(fixture_path());
+    settle(&mut app, |app| app.document().is_some());
+    assert_eq!(app.tab.view_mode, ViewMode::Organizer);
+    assert_eq!(app.tab.organizer.track, 250.0);
+    assert!(!app.sidebar.open);
+    assert_eq!(app.tab.reader_sidebar_open, !open);
+    assert!((app.tab.viewer.zoom() - 1.37).abs() < 0.001);
+}
+
+#[test]
+fn explicitly_saved_defaults_override_presentation_but_keep_reading_page() {
+    let (mut app, _) = App::boot(Options::default());
+    app.remember_reading = true;
+    let expected = crate::reading::Position {
+        page: 1,
+        top: 0.0,
+        zoom: 1.5,
+        fit: 2,
+        double: false,
+    };
+    assert!(app.reading_store.set(&fixture_path(), expected));
+    app.reading_defaults = ReadingDefaults {
+        sidebar_open: Some(false),
+        layout: Some(DefaultLayout::Organizer),
+        zoom: Some(DefaultZoom::FitPage),
+        ..ReadingDefaults::default()
+    };
+    app.open(fixture_path());
+    settle(&mut app, |app| app.document().is_some());
+    assert_eq!(app.tab.view_mode, ViewMode::Organizer);
+    assert!(!app.tab.viewer.is_double_page());
+    assert_eq!(app.tab.viewer.fit(), Fit::Page);
+    assert_eq!(app.tab.organizer.focused(), Some(1));
+    assert_eq!(app.tab.viewer.reading_position().page, 1);
+    assert!(!app.sidebar.open);
+}
+
+#[test]
+fn explicit_reader_defaults_merge_only_selected_fields_with_history() {
+    for (layout, zoom, expected_double, expected_fit, expected_zoom) in [
+        (
+            Some(DefaultLayout::Double),
+            None,
+            true,
+            Fit::Manual,
+            Some(1.5),
+        ),
+        (
+            Some(DefaultLayout::Single),
+            Some(DefaultZoom::FitWidth),
+            false,
+            Fit::Width,
+            None,
+        ),
+        (
+            None,
+            Some(DefaultZoom::Manual(1.23)),
+            false,
+            Fit::Manual,
+            Some(1.23),
+        ),
+    ] {
+        let (mut app, _) = App::boot(Options::default());
+        app.remember_reading = true;
+        assert!(app.reading_store.set(
+            &fixture_path(),
+            crate::reading::Position {
+                page: 1,
+                top: 0.0,
+                zoom: 1.5,
+                fit: 2,
+                double: false
+            }
+        ));
+        app.reading_defaults = ReadingDefaults {
+            layout,
+            zoom,
+            ..ReadingDefaults::default()
+        };
+        app.open(fixture_path());
+        settle(&mut app, |app| app.document().is_some());
+        assert_eq!(app.tab.view_mode, ViewMode::Reader);
+        assert_eq!(app.tab.viewer.is_double_page(), expected_double);
+        assert_eq!(app.tab.viewer.fit(), expected_fit);
+        if let Some(zoom) = expected_zoom {
+            assert!((app.tab.viewer.zoom() - zoom).abs() < 0.001);
         }
     }
 }

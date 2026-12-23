@@ -177,8 +177,11 @@ pub(super) fn read_tools_at(
                 app,
                 ToolbarControl::Sidebar,
                 Icon::Sidebar,
-                lang.pick("侧栏  Ctrl+B", "Sidebar  Ctrl+B"),
-                when_open(Message::ToggleSidebar),
+                lang.pick(
+                    "侧栏  Ctrl+B · Alt+点击设为默认",
+                    "Sidebar  Ctrl+B · Alt-click to set default",
+                ),
+                when_open(Message::ToolbarClick(ToolbarControl::Sidebar)),
                 app.sidebar.open && doc.is_some(),
             ))
             .push(divider(palette));
@@ -217,24 +220,33 @@ pub(super) fn read_tools_at(
                 app,
                 ToolbarControl::Reader,
                 Icon::Document,
-                lang.pick("单页", "Single page"),
-                Some(Message::SetReadingLayout(false)),
+                lang.pick(
+                    "单页 · Alt+点击设为默认",
+                    "Single page · Alt-click to set default",
+                ),
+                Some(Message::ToolbarClick(ToolbarControl::Reader)),
                 mode == ViewMode::Reader && !app.tab.viewer.is_double_page(),
             ),
             segment_tool(
                 app,
                 ToolbarControl::DoublePage,
                 Icon::DoublePage,
-                lang.pick("双页", "Two-page"),
-                Some(Message::SetReadingLayout(true)),
+                lang.pick(
+                    "双页 · Alt+点击设为默认",
+                    "Two-page · Alt-click to set default",
+                ),
+                Some(Message::ToolbarClick(ToolbarControl::DoublePage)),
                 mode == ViewMode::Reader && app.tab.viewer.is_double_page(),
             ),
             segment_tool(
                 app,
                 ToolbarControl::Organizer,
                 Icon::Organizer,
-                lang.pick("页面编排", "Page organizer"),
-                Some(Message::SetView(ViewMode::Organizer)),
+                lang.pick(
+                    "页面编排 · Alt+点击设为默认",
+                    "Page organizer · Alt-click to set default",
+                ),
+                Some(Message::ToolbarClick(ToolbarControl::Organizer)),
                 mode == ViewMode::Organizer,
             ),
         ],
@@ -252,6 +264,7 @@ pub(super) fn read_tools_at(
                         .step(0.01_f32)
                         // Ctrl+click jumps here. On macOS the same gesture is Command+click.
                         .default(1.0_f32)
+                        .on_release(Message::ToolbarSliderReleased(ToolbarControl::Zoom))
                         .width(SLIDER_WIDTH)
                         .height(24)
                         .style(move |_, status| slider_style(palette, status));
@@ -260,8 +273,11 @@ pub(super) fn read_tools_at(
                         app,
                         ToolbarControl::Zoom,
                         readout,
-                        Message::ZoomReset,
-                        lang.pick("原始大小  Ctrl+0", "Actual size  Ctrl+0"),
+                        Message::ToolbarClick(ToolbarControl::Zoom),
+                        lang.pick(
+                            "原始大小  Ctrl+0 · Alt+点击保存当前缩放",
+                            "Actual size  Ctrl+0 · Alt-click to save current zoom",
+                        ),
                         zoom_slider.into(),
                         Some(zoom_from_wheel),
                     ));
@@ -270,8 +286,11 @@ pub(super) fn read_tools_at(
                         app,
                         ToolbarControl::Zoom,
                         readout,
-                        Message::ZoomReset,
-                        lang.pick("原始大小  Ctrl+0", "Actual size  Ctrl+0"),
+                        Message::ToolbarClick(ToolbarControl::Zoom),
+                        lang.pick(
+                            "原始大小  Ctrl+0 · Alt+点击保存当前缩放",
+                            "Actual size  Ctrl+0 · Alt-click to save current zoom",
+                        ),
                         Some(zoom_from_wheel),
                     ));
                 }
@@ -288,6 +307,7 @@ pub(super) fn read_tools_at(
                         |track| Message::Organizer(crate::ui::organizer::Message::GridSize(track)),
                     )
                     .step(10.0_f32)
+                    .on_release(Message::ToolbarSliderReleased(ToolbarControl::Grid))
                     .width(SLIDER_WIDTH)
                     .height(24)
                     .style(move |_, status| slider_style(palette, status));
@@ -296,9 +316,7 @@ pub(super) fn read_tools_at(
                         app,
                         ToolbarControl::Grid,
                         readout,
-                        Message::Organizer(crate::ui::organizer::Message::GridSize(
-                            organizer::DEFAULT_TRACK,
-                        )),
+                        Message::ToolbarClick(ToolbarControl::Grid),
                         lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
                         grid_slider.into(),
                         None,
@@ -308,9 +326,7 @@ pub(super) fn read_tools_at(
                         app,
                         ToolbarControl::Grid,
                         readout,
-                        Message::Organizer(crate::ui::organizer::Message::GridSize(
-                            organizer::DEFAULT_TRACK,
-                        )),
+                        Message::ToolbarClick(ToolbarControl::Grid),
                         lang.pick("重置网格大小  Ctrl+0", "Reset grid size  Ctrl+0"),
                         None,
                     ));
@@ -326,16 +342,22 @@ pub(super) fn read_tools_at(
                         app,
                         ToolbarControl::FitWidth,
                         Icon::FitWidth,
-                        lang.pick("适合宽度", "Fit width"),
-                        when_open(Message::Fit(Fit::Width)),
+                        lang.pick(
+                            "适合宽度 · Alt+点击设为默认",
+                            "Fit width · Alt-click to set default",
+                        ),
+                        when_open(Message::ToolbarClick(ToolbarControl::FitWidth)),
                         doc.is_some() && app.tab.viewer.is_fitted_to_current(Fit::Width),
                     ))
                     .push(tool(
                         app,
                         ToolbarControl::FitPage,
                         Icon::FitPage,
-                        lang.pick("适合页面", "Fit page"),
-                        when_open(Message::Fit(Fit::Page)),
+                        lang.pick(
+                            "适合页面 · Alt+点击设为默认",
+                            "Fit page · Alt-click to set default",
+                        ),
+                        when_open(Message::ToolbarClick(ToolbarControl::FitPage)),
                         doc.is_some() && app.tab.viewer.is_fitted_to_current(Fit::Page),
                     ));
             }

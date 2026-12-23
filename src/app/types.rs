@@ -216,6 +216,11 @@ pub enum Message {
         tab: TabId,
         at: Option<Point>,
     },
+    /// A last-tab drag may only merge into another existing window.
+    DropSingleTab {
+        tab: TabId,
+        to: Option<window::Id>,
+    },
     /// Move this tab into a window that is already open.
     MoveTab {
         tab: TabId,
@@ -252,6 +257,9 @@ pub enum Message {
     /// Pointer position over the tab strip, or `None` once it leaves that strip.
     TabPointer(Option<Point>),
     Find(FindMessage),
+    /// Only top toolbar clicks participate in Alt-click preference capture.
+    ToolbarClick(ToolbarControl),
+    ToolbarSliderReleased(ToolbarControl),
     SetView(ViewMode),
     SetReadingLayout(bool),
     ToggleImmersive,

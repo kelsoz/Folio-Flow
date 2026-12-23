@@ -416,6 +416,9 @@ impl App {
     }
 
     pub(super) fn handle_escape(&mut self) -> Task<Message> {
+        if let Some(task) = self.cancel_single_tab_drag() {
+            return task;
+        }
         if self.presenting() {
             return self.stop_presentation();
         }

@@ -67,7 +67,7 @@ pub(super) fn view(app: &App, width: f32) -> Element<'_, Message> {
             .viewer
             .document()
             .is_some()
-            .then_some(Message::ToggleSidebar),
+            .then_some(Message::ToolbarClick(crate::app::ToolbarControl::Sidebar)),
         false,
     );
 
@@ -303,6 +303,17 @@ fn document_header(app: &App, available_width: f32) -> Element<'_, Message> {
 
     #[cfg(target_os = "macos")]
     {
+        if app.sibling_windows
+            && doc.is_some()
+            && let Some(slot) = app.tab_slots.iter().find(|slot| !slot.closing)
+            && app.tab_slots.len() == 1
+        {
+            return super::block_window_drag(
+                iced::widget::mouse_area(labels)
+                    .on_press(Message::Tabs(crate::ui::tabs::Message::Press(slot.id)))
+                    .interaction(iced::mouse::Interaction::Pointer),
+            );
+        }
         labels.into()
     }
 

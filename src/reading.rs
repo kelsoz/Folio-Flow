@@ -95,7 +95,7 @@ mod tests {
     use super::*;
     #[test]
     fn positions_roundtrip_and_replaced_files_do_not_restore() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../TEMP/reading-test");
+        let root = std::env::temp_dir().join(format!("folio-reading-test-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let pdf = root.join("中文 sample.pdf");
         std::fs::write(&pdf, b"sample").unwrap();

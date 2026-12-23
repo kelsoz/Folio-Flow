@@ -119,6 +119,9 @@ impl App {
     }
 
     pub(super) fn open_with_password(&mut self, path: PathBuf, password: Option<String>) {
+        if !cfg!(test) {
+            self.reading_defaults = crate::preferences::load_reading_defaults();
+        }
         let from_welcome = self.document().is_none() && self.tab.opening.is_none();
         if from_welcome
             && self.tab.view_mode == ViewMode::Reader
@@ -170,7 +173,12 @@ impl App {
         let viewport = self.tab.viewer.viewport();
         let scale_factor = self.tab.viewer.scale_factor();
         let (open, height, width) = (self.sidebar.open, self.sidebar.height, self.sidebar.width);
-        let organizer = self.tab.view_mode == ViewMode::Organizer;
+        let defaults = self.opening_reading_defaults();
+        let current_organizer = self.tab.view_mode == ViewMode::Organizer;
+        let window_size = self.window_size;
+        let chrome_style = self.chrome_style;
+        let top_layout = self.top_chrome_layout_at(window_size.width);
+        let reader_sidebar_open = self.tab.reader_sidebar_open;
         let double_page = self.tab.viewer.is_double_page();
         let remember = self.remember_reading;
         let reading_path = self.reading_path.clone();
@@ -198,9 +206,41 @@ impl App {
             } else {
                 None
             };
-            present(&mut viewer, &mut sidebar, &mut options, doc.clone());
+            let image = crate::formats::is_image(&doc.path);
+            let organizer = !image
+                && (options.organizer
+                    || if let Some(layout) = defaults.layout {
+                        layout == DefaultLayout::Organizer
+                    } else {
+                        position.is_none() && current_organizer
+                    });
+            if !image && let Some(open) = defaults.sidebar_open {
+                sidebar.open = open && !organizer;
+                let insets = theme::reader_insets_with_top(
+                    chrome_style,
+                    window_size.width,
+                    if sidebar.open { 1.0 } else { 0.0 },
+                    width,
+                    top_layout,
+                );
+                viewer.set_viewport(Size::new(
+                    (window_size.width - insets.left - insets.right).max(1.0),
+                    (window_size.height - insets.top - insets.bottom).max(1.0),
+                ));
+            } else if !image && !organizer && current_organizer && defaults.layout.is_some() {
+                sidebar.open = reader_sidebar_open;
+            }
+            present(
+                &mut viewer,
+                &mut sidebar,
+                &mut options,
+                doc.clone(),
+                defaults,
+                position.is_some(),
+            );
+            let remembered_page = position.as_ref().map(|position| position.page);
             if let Some(position) = position {
-                viewer.restore_reading_position(&position);
+                viewer.restore_reading_position(&defaults.merge_position(position));
             }
 
             let mut order = PageOrder::default();
@@ -208,7 +248,11 @@ impl App {
             let thumbnails = sidebar_thumbnails(&sidebar, &order, &order);
 
             if organizer && !crate::formats::is_image(&doc.path) {
-                let mut pages: Vec<u32> = (0..viewer.page_count().min(12)).collect();
+                let focus = remembered_page
+                    .unwrap_or(0)
+                    .min(viewer.page_count().saturating_sub(1));
+                let start = focus.saturating_sub(6);
+                let mut pages: Vec<u32> = (start..viewer.page_count().min(start + 12)).collect();
                 pages.extend(thumbnails);
                 pages.sort_unstable();
                 pages.dedup();
@@ -217,6 +261,25 @@ impl App {
                 reader_wanted(&mut viewer, &thumbnails)
             }
         })
+    }
+
+    pub(super) fn opening_reading_defaults(&self) -> ReadingDefaults {
+        // Keep the CLI render/benchmark fixtures deterministic; explicit CLI
+        // startup controls also override their corresponding preferences.
+        if self.options.screenshot.is_some() || self.options.scroll_test.is_some() {
+            return ReadingDefaults::default();
+        }
+        let mut defaults = self.reading_defaults;
+        if self.options.sidebar.is_some() {
+            defaults.sidebar_open = None;
+        }
+        if self.options.organizer {
+            defaults.layout = None;
+        }
+        if self.options.zoom.is_some() {
+            defaults.zoom = None;
+        }
+        defaults
     }
 
     /// Takes in everything the engine has produced since last asked.

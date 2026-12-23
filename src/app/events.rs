@@ -55,15 +55,21 @@ impl App {
                 if crate::formats::is_word(&opened_path) {
                     self.toast = None;
                 }
+                let defaults = self.opening_reading_defaults();
+                let restoring = restore.is_some();
+                let remembered_page = restore.as_ref().map(|position| position.page);
                 present(
                     &mut self.tab.viewer,
                     &mut self.sidebar,
                     &mut self.options,
                     doc,
+                    defaults,
+                    restoring,
                 );
                 self.record_recent(opened_path);
                 self.sync_instance_documents();
                 if let Some(position) = restore {
+                    let position = defaults.merge_position(position);
                     self.tab.viewer.restore_reading_position(&position);
                     trace::note(|| {
                         format!(
@@ -83,11 +89,28 @@ impl App {
                 self.tab.pending_job = None;
                 self.edit_animation = None;
                 self.close_more_menu();
-                self.set_view(if self.options.organizer && !image {
-                    ViewMode::Organizer
-                } else {
-                    ViewMode::Reader
-                });
+                if !image && let Some(track) = defaults.organizer_track {
+                    self.tab.organizer.track = track;
+                }
+                self.set_view(
+                    if !image
+                        && (self.options.organizer
+                            || defaults.layout == Some(DefaultLayout::Organizer))
+                    {
+                        ViewMode::Organizer
+                    } else {
+                        ViewMode::Reader
+                    },
+                );
+                if !image && let Some(open) = defaults.sidebar_open {
+                    self.tab.reader_sidebar_open = open;
+                    self.sidebar.open = open && self.tab.view_mode == ViewMode::Reader;
+                    // Open at the final geometry; do not prefetch a differently
+                    // sized first page while a hidden sidebar animates in/out.
+                    self.motion.sidebar =
+                        crate::motion::Spring::new(if self.sidebar.open { 1.0 } else { 0.0 });
+                    self.sync_reader_viewport();
+                }
                 if image {
                     self.sidebar.open = false;
                     self.tab.reader_sidebar_open = false;
@@ -115,6 +138,17 @@ impl App {
                 }
                 let tab = &mut *self.tab;
                 tab.organizer.set_document(tab.viewer.page_count());
+                if tab.view_mode == ViewMode::Organizer
+                    && let Some(page) = remembered_page
+                    && tab.viewer.page_count() > 0
+                {
+                    let slot = page.min(tab.viewer.page_count() - 1);
+                    let source = tab.order.source_at(slot);
+                    tab.organizer
+                        .select(source, keyboard::Modifiers::default(), &tab.order);
+                    tab.organizer
+                        .reveal_source(source, tab.viewer.page_count(), &tab.order);
+                }
 
                 self.refresh_page_input();
                 self.sync_active_tab_slot();

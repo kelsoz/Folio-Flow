@@ -75,6 +75,8 @@ pub(crate) struct TabDrag {
     pub grab_offset_x: Option<f32>,
     pub moved: bool,
     pub detached: bool,
+    /// The last tab can merge into a sibling, but cannot tear off into a new window.
+    pub merge_only: bool,
     /// Another window in this process that the pointer is over.
     pub over: Option<iced::window::Id>,
     /// Bidirectional morph progress (`0.0` = tab capsule, `1.0` = mini app window).
@@ -1323,6 +1325,10 @@ impl App {
         if index >= self.tab_slots.len() || self.tab_slots[index].closing {
             return Task::none();
         }
+        let merge_only = self.live_tab_count() == 1;
+        if merge_only && (!self.sibling_windows || self.tab_transition_blocked()) {
+            return Task::none();
+        }
         let select_task = if index != self.active_tab_index() {
             let task = self.select_tab(index);
             if self.active_tab_index() != index {
@@ -1342,6 +1348,7 @@ impl App {
             grab_offset_x: None,
             moved: false,
             detached: false,
+            merge_only,
             over: None,
             detach_morph: Tween::new(0.0),
         });
@@ -1372,6 +1379,24 @@ impl App {
         if !drag.moved && start.distance(position) >= TAB_DRAG_START_THRESHOLD {
             drag.moved = true;
             self.hovered_tab = None;
+        }
+
+        if drag.merge_only {
+            if drag.moved {
+                let rect = ui::tabs::bar_rect(self, self.window_size.width);
+                let outside = distance_outside_rect(position, rect);
+                if !drag.detached && outside > TAB_DETACH_DISTANCE {
+                    drag.detached = true;
+                    drag.detach_morph
+                        .retarget(1.0, motion::duration::TAB_DETACH);
+                } else if drag.detached && outside < TAB_REATTACH_DISTANCE {
+                    drag.detached = false;
+                    drag.detach_morph
+                        .retarget(0.0, motion::duration::TAB_DETACH);
+                }
+            }
+            self.tab_drag = Some(drag);
+            return self.drag_ghost_task(drag.detached);
         }
 
         if drag.moved && self.live_tab_count() >= 2 {
@@ -1465,6 +1490,21 @@ impl App {
         let Some(drag_index) = self.live_tab_index(drag.id) else {
             return Task::batch([restore_movable, hide_ghost]);
         };
+        if drag.merge_only {
+            // A captured release may arrive from the source even when the
+            // native cursor is over another window. Use the host hit-test in
+            // that case, but never create an additional window for a last tab.
+            let drop = if drag.moved {
+                Task::done(Message::DropSingleTab {
+                    tab: drag.id,
+                    to: drag.over.filter(|id| *id != self.window_rt.id),
+                })
+            } else {
+                Task::none()
+            };
+            self.restore_detached_tab(drag.id);
+            return Task::batch([restore_movable, hide_ghost, drop]);
+        }
         if drag.detached {
             if let Some(over) = drag.over.filter(|id| *id != self.window_rt.id) {
                 if let Some(slot) = self.tab_slots.get_mut(drag_index) {
@@ -1514,6 +1554,17 @@ impl App {
         Task::batch([restore_movable, hide_ghost])
     }
 
+    pub(super) fn cancel_single_tab_drag(&mut self) -> Option<Task<Message>> {
+        let drag = self.tab_drag.filter(|drag| drag.merge_only)?;
+        let hide_ghost = self.drag_ghost_task(false);
+        self.tab_drag = None;
+        self.restore_detached_tab(drag.id);
+        Some(Task::batch([
+            super::native_window::set_window_movable_task(self.window_rt.id, true),
+            hide_ghost,
+        ]))
+    }
+
     /// The pointer entered another window in this process during a tab drag.
     pub(super) fn note_foreign_drag(&mut self, window: iced::window::Id, _at: Point) {
         let Some(mut drag) = self.tab_drag else {
@@ -1525,7 +1576,11 @@ impl App {
         drag.over = Some(window);
         drag.moved = true;
         let id = drag.id;
-        if !drag.detached && self.live_tab_count() >= 2 {
+        if !drag.detached && drag.merge_only {
+            drag.detached = true;
+            drag.detach_morph
+                .retarget(1.0, motion::duration::TAB_DETACH);
+        } else if !drag.detached && self.live_tab_count() >= 2 {
             drag.detached = true;
             drag.detach_morph
                 .retarget(1.0, motion::duration::TAB_DETACH);

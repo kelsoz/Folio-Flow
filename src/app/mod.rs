@@ -44,7 +44,10 @@ use crate::annotation::{AnnotationMessage, AnnotationState, tool::ToolId};
 use crate::engine::{self, DocInfo, JobKind, Target, print};
 use crate::i18n::Language;
 use crate::motion::{Motion, Tween};
-use crate::preferences::{AccentStyle, FontRendering, HiddenPreferences, ThemeMode, WheelBehavior};
+use crate::preferences::{
+    AccentStyle, DefaultLayout, DefaultZoom, FontRendering, HiddenPreferences, ReadingDefaults,
+    ThemeMode, WheelBehavior,
+};
 use crate::trace;
 use crate::ui::order::{EditHistory, EditState, PageOrder};
 use crate::ui::theme::{self, Palette};
@@ -85,7 +88,7 @@ pub struct App {
     packing_tab: Option<tabs::TabId>,
     pub can_merge_windows: bool,
     /// True when this process already has another window. The host updates it.
-    sibling_windows: bool,
+    pub(crate) sibling_windows: bool,
     pub recent_files: Vec<PathBuf>,
     /// Welcome documents kept in front of the recent list. They are not evicted
     /// by new history and cannot be removed until they are unpinned.
@@ -100,6 +103,7 @@ pub struct App {
     /// Documents that were open when the app last quit. The welcome button reopens these.
     pub(crate) last_session_tabs: Vec<PathBuf>,
     pub remember_reading: bool,
+    reading_defaults: ReadingDefaults,
     pub open_in_tabs: bool,
     pub single_page_wheel: crate::preferences::WheelBehavior,
     pub left_button: crate::preferences::LeftButtonHabit,
@@ -322,6 +326,11 @@ impl App {
                 crate::preferences::load_quit_tabs()
             },
             remember_reading: !cfg!(test) && crate::preferences::load_remember(),
+            reading_defaults: if cfg!(test) {
+                ReadingDefaults::default()
+            } else {
+                crate::preferences::load_reading_defaults()
+            },
             open_in_tabs: cfg!(test) || crate::preferences::load_open_in_tabs(),
             single_page_wheel: if cfg!(test) {
                 crate::preferences::WheelBehavior::Scroll
@@ -948,7 +957,10 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             iced::event::listen_with(|event, status, source| match event {
-                iced::Event::Keyboard(event) if status == iced::event::Status::Ignored => {
+                iced::Event::Keyboard(event)
+                    if status == iced::event::Status::Ignored
+                        || matches!(event, keyboard::Event::ModifiersChanged(_)) =>
+                {
                     window_input(source, Message::Key(event))
                 }
                 iced::Event::Keyboard(event)
@@ -1134,10 +1146,19 @@ fn present(
     sidebar: &mut sidebar::State,
     options: &mut Options,
     doc: Arc<DocInfo>,
+    defaults: ReadingDefaults,
+    restoring: bool,
 ) {
     sidebar.set_document(&doc);
     sidebar.show(sidebar::Tab::Pages);
     let image = crate::formats::is_image(&doc.path);
+    if !image && !restoring {
+        match defaults.layout {
+            Some(DefaultLayout::Single) => viewer.set_double_page(false),
+            Some(DefaultLayout::Double) => viewer.set_double_page(true),
+            _ => {}
+        }
+    }
     viewer.set_document(doc);
     if image {
         viewer.set_double_page(false);
@@ -1153,6 +1174,18 @@ fn present(
 
     if options.select_all {
         viewer.select_all();
+    }
+
+    if !image && !restoring && options.zoom.is_none() {
+        match defaults.zoom {
+            Some(DefaultZoom::FitWidth) => viewer.set_fit(Fit::Width),
+            Some(DefaultZoom::FitPage) => viewer.set_fit(Fit::Page),
+            Some(DefaultZoom::Manual(zoom)) => {
+                viewer.zoom_to(zoom, None);
+                viewer.go_to_page(0);
+            }
+            None => {}
+        }
     }
 
     if let Some(zoom) = options.zoom.take() {

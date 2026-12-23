@@ -258,6 +258,11 @@ pub fn view<'a>(
     window_width: f32,
     top_layout: theme::TopChromeLayout,
 ) -> Option<Element<'a, AppMessage>> {
+    if app.tab_drag.is_some_and(|drag| drag.merge_only) {
+        // A single document has no floating tab bar, but its drag card
+        // should still morph smoothly before crossing the window edge.
+        return detach_ghost_layer(app, &app.tab_entries(), window_width);
+    }
     if !app.should_show_tab_bar() {
         return None;
     }
@@ -1072,6 +1077,16 @@ pub fn windows_single_document<'a>(
     } else {
         label
     };
+    // The close button remains on its own overlay, before the pressable title.
+    // A sole document is only draggable when a destination window exists.
+    let body: Element<'a, AppMessage> = if app.sibling_windows {
+        mouse_area(body)
+            .on_press(AppMessage::Tabs(Message::Press(id)))
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into()
+    } else {
+        body
+    };
     let content: Element<'a, AppMessage> = if hovered && zone_width >= 48.0 {
         stack![body, tab_close_overlay(palette, palette.text, id)]
             .width(Fill)
@@ -1365,6 +1380,13 @@ mod tests {
             "hovering a single document should expose the same close button, got {before_close:?}"
         );
 
+        assert!(
+            !before_close
+                .iter()
+                .any(|m| matches!(m, AppMessage::Tabs(Message::Press(_)))),
+            "close must not trigger a tab press"
+        );
+
         app.hovered_tab = None;
         let resting =
             windows_single_document(&app, id, title.clone(), app.palette.text, 160.0, 30.0, true);
@@ -1388,6 +1410,77 @@ mod tests {
             ),
             "the single document tab should track hover like the multi-tab strip, got {entered:?}"
         );
+    }
+
+    #[test]
+    fn sole_windows_title_drags_only_with_a_sibling_and_close_stays_separate() {
+        let (mut app, _) = App::boot(Options {
+            chrome: Some(ChromeStyle::Windows),
+            ..Options::default()
+        });
+        let id = crate::app::tabs::TabSlot::demo("report.pdf", false).id;
+        for sibling in [false, true] {
+            app.sibling_windows = sibling;
+            app.hovered_tab = Some(id);
+            let element = windows_single_document(
+                &app,
+                id,
+                "report.pdf".into(),
+                app.palette.text,
+                160.0,
+                30.0,
+                true,
+            );
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                Size::new(160.0, 30.0),
+                element,
+            );
+            ui.point_at(iced::Point::new(80.0, 15.0));
+            ui.simulate([iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Left,
+            ))]);
+            let msgs: Vec<_> = ui.into_messages().collect();
+            assert_eq!(
+                msgs.iter().any(
+                    |m| matches!(m, AppMessage::Tabs(Message::Press(pressed)) if *pressed == id)
+                ),
+                sibling
+            );
+
+            let element = windows_single_document(
+                &app,
+                id,
+                "report.pdf".into(),
+                app.palette.text,
+                160.0,
+                30.0,
+                true,
+            );
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                Size::new(160.0, 30.0),
+                element,
+            );
+            ui.point_at(iced::Point::new(14.0, 15.0));
+            ui.simulate([
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+            ]);
+            let msgs: Vec<_> = ui.into_messages().collect();
+            assert!(
+                msgs.iter().any(
+                    |m| matches!(m, AppMessage::Tabs(Message::Close(closed)) if *closed == id)
+                )
+            );
+            assert!(
+                !msgs
+                    .iter()
+                    .any(|m| matches!(m, AppMessage::Tabs(Message::Press(_))))
+            );
+        }
     }
 
     #[test]

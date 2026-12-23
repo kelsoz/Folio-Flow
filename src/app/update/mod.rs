@@ -263,6 +263,7 @@ impl App {
             | Message::WindowInput { .. }
             | Message::OpenHostedWindow(_)
             | Message::DetachTab { .. }
+            | Message::DropSingleTab { .. }
             | Message::MoveTab { .. }
             | Message::CloseHostedWindow
             | Message::PageDragCommit { .. } => Task::none(),
@@ -291,6 +292,11 @@ impl App {
             }
             Message::PresentationMouseMoved => {
                 self.presentation_mouse_moved();
+                Task::none()
+            }
+            Message::ToolbarClick(control) => self.handle_toolbar_click(control),
+            Message::ToolbarSliderReleased(control) => {
+                self.handle_toolbar_slider_released(control);
                 Task::none()
             }
             Message::SetReadingLayout(double_page) => {

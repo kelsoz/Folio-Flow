@@ -379,6 +379,90 @@ pub fn system_is_light() -> Option<bool> {
     }
 }
 
+/// Defaults explicitly chosen via Alt-click. Missing fields preserve the
+/// existing opening behaviour, and old configurations remain compatible.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReadingDefaults {
+    pub sidebar_open: Option<bool>,
+    pub layout: Option<DefaultLayout>,
+    pub zoom: Option<DefaultZoom>,
+    pub organizer_track: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultLayout {
+    Single,
+    Double,
+    Organizer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultZoom {
+    FitWidth,
+    FitPage,
+    Manual(f32),
+}
+
+impl ReadingDefaults {
+    /// History remembers where the user was reading. Explicitly capturing a
+    /// toolbar default overrides only its corresponding presentation field.
+    pub(crate) fn merge_position(
+        self,
+        mut position: crate::reading::Position,
+    ) -> crate::reading::Position {
+        match self.layout {
+            Some(DefaultLayout::Single) => position.double = false,
+            Some(DefaultLayout::Double) => position.double = true,
+            _ => {}
+        }
+        match self.zoom {
+            Some(DefaultZoom::FitWidth) => position.fit = 0,
+            Some(DefaultZoom::FitPage) => position.fit = 1,
+            Some(DefaultZoom::Manual(zoom)) => {
+                position.fit = 2;
+                position.zoom = zoom;
+            }
+            None => {}
+        }
+        position
+    }
+
+    fn sanitized(mut self) -> Self {
+        if let Some(DefaultZoom::Manual(value)) = self.zoom {
+            self.zoom = value.is_finite().then(|| {
+                DefaultZoom::Manual(
+                    value.clamp(crate::ui::viewer::MIN_ZOOM, crate::ui::viewer::MAX_ZOOM),
+                )
+            });
+        }
+        self.organizer_track = self.organizer_track.filter(|v| v.is_finite()).map(|v| {
+            v.clamp(
+                crate::ui::organizer::MIN_TRACK,
+                crate::ui::organizer::MAX_TRACK,
+            )
+        });
+        self
+    }
+}
+
+pub fn load_reading_defaults() -> ReadingDefaults {
+    config_path("reading-defaults.json")
+        .ok()
+        .and_then(|path| read_json_file::<ReadingDefaults>(&path))
+        .unwrap_or_default()
+        .sanitized()
+}
+
+pub fn save_reading_defaults(defaults: ReadingDefaults) -> io::Result<()> {
+    write_json_file(
+        &config_path("reading-defaults.json")?,
+        &defaults.sanitized(),
+    )
+}
+
 pub fn load_remember() -> bool {
     read_bool_flag("remember.txt", true)
 }
@@ -1179,4 +1263,34 @@ mod tests {
             WheelBehavior::Scroll
         ));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reading_defaults_serialization_and_sanitization() {
+    let defaults = ReadingDefaults {
+        sidebar_open: Some(false),
+        layout: Some(DefaultLayout::Double),
+        zoom: Some(DefaultZoom::Manual(1.42)),
+        organizer_track: Some(240.0),
+    };
+    assert_eq!(
+        serde_json::from_str::<ReadingDefaults>("{}").unwrap(),
+        ReadingDefaults::default()
+    );
+    assert_eq!(
+        serde_json::from_slice::<ReadingDefaults>(&serde_json::to_vec(&defaults).unwrap()).unwrap(),
+        defaults
+    );
+    let invalid = ReadingDefaults {
+        zoom: Some(DefaultZoom::Manual(f32::NAN)),
+        organizer_track: Some(1e9),
+        ..ReadingDefaults::default()
+    }
+    .sanitized();
+    assert_eq!(invalid.zoom, None);
+    assert_eq!(
+        invalid.organizer_track,
+        Some(crate::ui::organizer::MAX_TRACK)
+    );
 }

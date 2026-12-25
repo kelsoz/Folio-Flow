@@ -72,6 +72,8 @@ pub struct App {
     pub palette: Palette,
     pub(crate) chrome_style: theme::ChromeStyle,
     pub hidden: HiddenPreferences,
+    /// DirectComposition / VRR compatibility that this process started with.
+    pub vrr_compat_active: bool,
     pub theme_mode: ThemeMode,
     system_theme_light: Option<bool>,
     pub language: Language,
@@ -238,6 +240,7 @@ impl App {
         let palette = resolve_palette(theme_mode, system_theme_light, chrome_style, hidden.accent);
         let mut viewer = Viewer::default();
         viewer.set_wheel_zoom_default(hidden.wheel_behavior == WheelBehavior::Zoom);
+        let vrr_compat_active = hidden.vrr_compat;
         let demo_tabs = if options.demo_tabs {
             vec![
                 tabs::TabSlot::demo("未命名.pdf", false),
@@ -280,6 +283,7 @@ impl App {
             palette,
             chrome_style,
             hidden,
+            vrr_compat_active,
             theme_mode,
             system_theme_light,
             language,

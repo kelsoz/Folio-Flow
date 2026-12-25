@@ -356,6 +356,7 @@ pub enum Message {
     SetSinglePageWheel(WheelBehavior),
     SetLeftButton(LeftButtonHabit),
     SetAccentStyle(AccentStyle),
+    ToggleVrrCompat,
     ToggleRemember,
     ToggleOpenInTabs,
     WindowFocus(bool),

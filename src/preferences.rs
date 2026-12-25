@@ -155,7 +155,7 @@ impl WindowPreferences {
 }
 
 /// Persisted hidden / advanced options toggled from About -> Hidden Options.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HiddenPreferences {
     /// Optional UI chrome override (`None` = platform default).
@@ -163,6 +163,37 @@ pub struct HiddenPreferences {
     pub font_rendering: FontRendering,
     pub wheel_behavior: WheelBehavior,
     pub accent: AccentStyle,
+    /// Windows DX12 DirectComposition path that avoids VRR flicker.
+    /// Applied at process start; changing it requires a restart.
+    pub vrr_compat: bool,
+}
+
+impl Default for HiddenPreferences {
+    fn default() -> Self {
+        Self {
+            chrome: None,
+            font_rendering: FontRendering::default(),
+            wheel_behavior: WheelBehavior::default(),
+            accent: AccentStyle::default(),
+            vrr_compat: true,
+        }
+    }
+}
+
+/// Whether this process should present through a transparent DirectComposition
+/// swapchain. `WGPU_DX12_PRESENTATION_SYSTEM` wins when it names Visual or Hwnd.
+pub fn windows_direct_composition() -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    match std::env::var("WGPU_DX12_PRESENTATION_SYSTEM") {
+        Ok(value) => match value.to_ascii_lowercase().as_str() {
+            "dxgifromvisual" | "visual" => true,
+            "dxgifromhwnd" | "hwnd" => false,
+            _ => load_hidden_preferences().vrr_compat,
+        },
+        Err(_) => load_hidden_preferences().vrr_compat,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -963,6 +994,39 @@ fn write_recent_files(path: &Path, paths: &[PathBuf]) -> io::Result<()> {
 mod tests {
     use crate::i18n::Language;
     use crate::ui::dialog::ExportFormat;
+
+    #[test]
+    fn hidden_preferences_enable_vrr_compat_when_the_field_is_missing() {
+        let root = std::env::temp_dir().join(format!(
+            "folio-hidden-vrr-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("hidden.json");
+        std::fs::write(&path, r#"{"font_rendering":"sharp"}"#).unwrap();
+        let loaded = super::read_hidden_preferences(&path).unwrap();
+        assert_eq!(loaded.font_rendering, super::FontRendering::Sharp);
+        assert!(loaded.vrr_compat);
+        assert!(super::HiddenPreferences::default().vrr_compat);
+
+        let mut prefs = loaded;
+        prefs.vrr_compat = false;
+        super::write_hidden_preferences(&path, prefs).unwrap();
+        assert!(!super::read_hidden_preferences(&path).unwrap().vrr_compat);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn windows_direct_composition_is_windows_only() {
+        if cfg!(windows) {
+            return;
+        }
+        assert!(!super::windows_direct_composition());
+    }
 
     #[test]
     fn theme_survives_reopening_and_can_be_replaced() {

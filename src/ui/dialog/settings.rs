@@ -337,7 +337,7 @@ pub(super) fn view_about<'a>(
 
 pub(super) fn view_hidden_options<'a>(
     app: &'a App,
-    content: Column<'a, AppMessage>,
+    mut content: Column<'a, AppMessage>,
 ) -> Column<'a, AppMessage> {
     use crate::preferences::{AccentStyle, FontRendering};
     let p = app.palette;
@@ -409,7 +409,7 @@ pub(super) fn view_hidden_options<'a>(
         p,
     );
 
-    content
+    content = content
         .push(
             secondary_button(
                 p,
@@ -465,17 +465,38 @@ pub(super) fn view_hidden_options<'a>(
             ]
             .spacing(12)
             .align_y(Center),
-        )
-        .push(rule(p))
-        .push(
+        );
+    if cfg!(windows) {
+        content = content.push(rule(p)).push(
             row![
-                space().width(Fill),
-                primary_button(
-                    p,
-                    lang.pick("完成", "Done"),
-                    AppMessage::Dialog(super::Message::Close)
-                )
+                column![
+                    text(lang.pick("可变刷新率兼容", "VRR compatibility")).size(theme::TEXT_UI),
+                    text(lang.pick(
+                        "使用 DirectComposition 呈现，避免可变刷新率黑屏。更改后需重新启动。",
+                        "Present with DirectComposition to avoid VRR black screens. Restart required.",
+                    ))
+                    .size(theme::TEXT_CHROME)
+                    .color(p.muted)
+                ]
+                .spacing(4)
+                .width(Fill),
+                super::super::tactile::spring_toggle(app.hidden.vrr_compat, 21.0, p, |_| {
+                    AppMessage::ToggleVrrCompat
+                },)
             ]
+            .spacing(12)
             .align_y(Center),
-        )
+        );
+    }
+    content.push(rule(p)).push(
+        row![
+            space().width(Fill),
+            primary_button(
+                p,
+                lang.pick("完成", "Done"),
+                AppMessage::Dialog(super::Message::Close)
+            )
+        ]
+        .align_y(Center),
+    )
 }

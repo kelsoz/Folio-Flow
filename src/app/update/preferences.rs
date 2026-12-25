@@ -303,6 +303,30 @@ impl App {
         iced::clipboard::write(path.display().to_string())
     }
 
+    pub(super) fn handle_toggle_vrr_compat(&mut self) {
+        self.hidden.vrr_compat = !self.hidden.vrr_compat;
+        if !cfg!(test) {
+            let _ = crate::preferences::save_hidden_preferences(self.hidden);
+        }
+        if self.hidden.vrr_compat != self.vrr_compat_active {
+            self.notify(
+                self.language.pick(
+                    "已保存，重新启动 Folio Flow 后生效",
+                    "Saved. Restart Folio Flow to apply",
+                ),
+                Tone::Info,
+            );
+        } else {
+            self.notify(
+                self.language.pick(
+                    "已恢复当前运行设置",
+                    "Restored the setting currently in use",
+                ),
+                Tone::Info,
+            );
+        }
+    }
+
     pub(super) fn handle_set_accent_style(&mut self, accent: AccentStyle) {
         if self.hidden.accent == accent {
             return;

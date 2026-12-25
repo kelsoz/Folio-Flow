@@ -1293,7 +1293,9 @@ pub(super) fn run(options: Options) -> iced::Result {
         min_size: Some(Size::new(560.0, 380.0)),
         visible: !cfg!(windows),
         decorations: cfg!(target_os = "macos"),
-        transparent: false,
+        // DirectComposition needs a transparent HWND. The UI still paints an
+        // opaque canvas, so the window does not look see-through.
+        transparent: crate::preferences::windows_direct_composition(),
         exit_on_close_request: false,
         icon: window_icon(),
         #[cfg(windows)]

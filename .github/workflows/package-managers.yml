@@ -175,14 +175,17 @@ jobs:
               strategy :github_latest
             end
 
-            depends_on macos: ">= :ventura"
+            depends_on macos: :ventura
 
             app "Folio Flow.app"
 
-            postflight do
-              system_command "/usr/bin/xattr",
-                             args:         ["-cr", "#{{appdir}}/Folio Flow.app"],
-                             must_succeed: false
+            postflight_steps do
+              on_macos do
+                run "/usr/bin/xattr",
+                    args:           ["-cr", "{{{{appdir}}}}/Folio Flow.app"],
+                    writable_paths: ["{{{{appdir}}}}/Folio Flow.app"],
+                    must_succeed:   false
+              end
             end
 
             zap trash: [

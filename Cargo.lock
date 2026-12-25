@@ -980,8 +980,6 @@ checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 [[package]]
 name = "dxpdf"
 version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd17a1cf3464381e23ef31deea2dafc94a6aba55691d22ca6a13ab03b6cedff4"
 dependencies = [
  "bitflags 2.13.2",
  "clap",

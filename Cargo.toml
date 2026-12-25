@@ -91,6 +91,9 @@ iced_test = "0.14"
 [patch.crates-io]
 # Iced 0.14 window creation with recoverable native and surface errors.
 iced_graphics = { path = "vendor/iced-window-host/iced_graphics" }
+# dxpdf 0.8.1 plus serde(other) so unknown run / AlternateContent tags
+# (for example <w:object>) do not fail the whole .docx.
+dxpdf = { path = "vendor/dxpdf" }
 # pdfium-render 0.9.4 plus PdfPages::move_pages (FPDF_MovePages is not wrapped upstream).
 pdfium-render = { path = "vendor/pdfium-render" }
 iced_runtime = { path = "vendor/iced-window-host/iced_runtime" }

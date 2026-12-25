@@ -509,6 +509,74 @@ mod tests {
     }
 
     #[test]
+    fn converts_a_docx_with_object_and_unknown_run_tags_into_a_pdf() {
+        // Issue #58: dxpdf 0.8.1 rejected the whole package on unknown run
+        // children such as `<w:object>` (embedded equations / OLE / charts).
+        let bytes = include_bytes!("../../fixtures/hello-object.docx");
+        let pdf = super::pdf_bytes(bytes).expect("docx with w:object converts");
+        assert!(pdf.starts_with(b"%PDF"), "output is not a PDF");
+        let document = dxpdf::docx::parse(bytes).expect("docx with w:object parses");
+        let text = document_plain_text(&document);
+        for needle in [
+            "BeforeObject",
+            "AfterObject",
+            "BeforeUnknown",
+            "AfterUnknown",
+        ] {
+            assert!(
+                text.contains(needle),
+                "converted document lost surrounding text {needle:?}: {text:?}"
+            );
+        }
+    }
+
+    fn document_plain_text(document: &dxpdf::docx::model::Document) -> String {
+        let mut out = String::new();
+        for block in &document.body {
+            collect_block_text(block, &mut out);
+        }
+        out
+    }
+
+    fn collect_block_text(block: &dxpdf::docx::model::Block, out: &mut String) {
+        match block {
+            dxpdf::docx::model::Block::Paragraph(p) => {
+                for inline in &p.content {
+                    collect_inline_text(inline, out);
+                }
+            }
+            dxpdf::docx::model::Block::Table(table) => {
+                for row in &table.rows {
+                    for cell in &row.cells {
+                        for nested in &cell.content {
+                            collect_block_text(nested, out);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_inline_text(inline: &dxpdf::docx::model::Inline, out: &mut String) {
+        match inline {
+            dxpdf::docx::model::Inline::TextRun(run) => {
+                for element in &run.content {
+                    if let dxpdf::docx::model::RunElement::Text(text) = element {
+                        out.push_str(text);
+                    }
+                }
+            }
+            dxpdf::docx::model::Inline::Hyperlink(link) => {
+                for nested in &link.content {
+                    collect_inline_text(nested, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
     fn converts_a_legacy_doc_into_a_pdf() {
         let bytes = include_bytes!("../../fixtures/hello.doc");
         assert!(

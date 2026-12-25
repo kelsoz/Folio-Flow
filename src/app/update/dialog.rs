@@ -55,8 +55,21 @@ impl super::super::App {
                 self.dialog_scale(scale);
                 Task::none()
             }
-            dialog::Message::ImagePdf(value) => {
-                self.dialog_image_pdf(value);
+            dialog::Message::CompressionMethod(value) => {
+                self.dialog_compression_method(value);
+                Task::none()
+            }
+            dialog::Message::SmartPreset(preset) => {
+                if let Some(dialog) = &mut self.dialog
+                    && dialog.smart_preset != preset
+                {
+                    dialog.smart_stage = None;
+                    dialog.smart_preset = preset;
+                }
+                Task::none()
+            }
+            dialog::Message::SmartPrepare => {
+                self.dialog_smart_prepare();
                 Task::none()
             }
             dialog::Message::Dpi(dpi) => {

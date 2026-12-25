@@ -25,6 +25,8 @@ iced = { version = "0.14", default-features = false, features = [
     "tokio",
 ] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+lopdf = { version = "0.44", default-features = false }
+flate2 = "1"
 pdfium-render = { version = "0.9.4", default-features = false, features = ["pdfium_latest", "thread_safe"] }
 rfd = "0.17"
 kamadak-exif = "0.6"

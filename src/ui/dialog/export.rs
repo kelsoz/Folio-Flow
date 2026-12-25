@@ -191,23 +191,36 @@ pub(super) fn view_export_or_compress<'a>(
                 vec![
                     choice(
                         lang.pick("无损整理", "Lossless"),
-                        !state.image_pdf,
+                        state.compression_method == CompressionMethod::Lossless,
                         enabled,
-                        AppMessage::Dialog(super::Message::ImagePdf(false)),
+                        AppMessage::Dialog(super::Message::CompressionMethod(
+                            CompressionMethod::Lossless,
+                        )),
+                        p,
+                    ),
+                    choice(
+                        lang.pick("智能压缩", "Smart"),
+                        state.compression_method == CompressionMethod::Smart,
+                        enabled,
+                        AppMessage::Dialog(super::Message::CompressionMethod(
+                            CompressionMethod::Smart,
+                        )),
                         p,
                     ),
                     choice(
                         lang.pick("纯图压缩", "Image-only"),
-                        state.image_pdf,
+                        state.compression_method == CompressionMethod::ImageOnly,
                         enabled,
-                        AppMessage::Dialog(super::Message::ImagePdf(true)),
+                        AppMessage::Dialog(super::Message::CompressionMethod(
+                            CompressionMethod::ImageOnly,
+                        )),
                         p,
                     ),
                 ],
                 p,
             ),
         ));
-        if state.image_pdf {
+        if state.compression_method == CompressionMethod::ImageOnly {
             if let Operation::Raster(settings) = state.operation() {
                 content = content.push(field(
                     dimension_label(
@@ -243,6 +256,60 @@ pub(super) fn view_export_or_compress<'a>(
                     ),
                 ));
             }
+        } else if state.compression_method == CompressionMethod::Smart {
+            use crate::engine::smart_compression::Preset;
+            content = content.push(field(
+                note(lang.pick("图片质量", "Image quality"), p),
+                segment(
+                    vec![
+                        choice(
+                            lang.pick("较小", "Smaller"),
+                            state.smart_preset == Preset::Small,
+                            enabled,
+                            AppMessage::Dialog(super::Message::SmartPreset(Preset::Small)),
+                            p,
+                        ),
+                        choice(
+                            lang.pick("均衡", "Balanced"),
+                            state.smart_preset == Preset::Balanced,
+                            enabled,
+                            AppMessage::Dialog(super::Message::SmartPreset(Preset::Balanced)),
+                            p,
+                        ),
+                        choice(
+                            lang.pick("高清", "High"),
+                            state.smart_preset == Preset::High,
+                            enabled,
+                            AppMessage::Dialog(super::Message::SmartPreset(Preset::High)),
+                            p,
+                        ),
+                    ],
+                    p,
+                ),
+            ));
+            content = content.push(note(
+                match state.smart_preset {
+                    Preset::Small => lang.pick(
+                        "180 dpi，照片尝试 JPEG 优化。",
+                        "180 dpi, with JPEG optimization for photos.",
+                    ),
+                    Preset::Balanced => lang.pick(
+                        "180 dpi，优先保留无损图片格式。",
+                        "180 dpi, retaining lossless image formats.",
+                    ),
+                    Preset::High => lang.pick(
+                        "240 dpi，优先保证图片清晰度。",
+                        "240 dpi, prioritizing image detail.",
+                    ),
+                },
+                p,
+            ));
+            content = content.push(note(
+                lang.pick(
+                    "只压缩文档内的位图，保留文字、矢量、链接、书签和文档结构。",
+                    "Compress embedded images only; preserve text, vectors, links, bookmarks, and document structure.",
+                ), p,
+            ));
         } else {
             content = content.push(note(
                 lang.pick(
@@ -338,14 +405,26 @@ pub(super) fn view_export_or_compress<'a>(
         }
     }
     if state.kind == Kind::Compress {
-        let estimate = if state.image_pdf {
+        let estimate = if state.compression_method == CompressionMethod::Smart {
+            match state.smart_stage.as_ref().and_then(|s| s.result.as_ref()) {
+                Some(Ok(prepared)) => crate::app::format_bytes(prepared.bytes.len() as u64),
+                Some(Err(_)) => lang.pick("未完成", "Not prepared").into(),
+                None if state.smart_stage.is_some() => {
+                    match state.smart_stage.as_ref().and_then(|s| s.progress) {
+                        Some(progress) => format!("{}%", (progress * 100.0).round() as u32),
+                        None => lang.pick("正在分析…", "Analyzing…").into(),
+                    }
+                }
+                None => lang.pick("未预导出", "Not prepared").into(),
+            }
+        } else if state.compression_method == CompressionMethod::ImageOnly {
             match &state.estimate {
                 None => lang.pick("估算中…", "Estimating…").into(),
                 Some(Ok(bytes)) => format!("≈ {}", crate::app::format_bytes(*bytes)),
                 Some(Err(_)) => lang.pick("暂无法估算", "Unavailable").into(),
             }
         } else {
-            lang.pick("待估算", "Not estimated").into()
+            lang.pick("完成后显示", "Shown after saving").into()
         };
         let original = state
             .original_bytes
@@ -361,8 +440,28 @@ pub(super) fn view_export_or_compress<'a>(
                     .spacing(4),
                     space().width(Fill),
                     column![
-                        note(lang.pick("预计大小", "Estimated"), p),
-                        text(estimate).size(theme::TEXT_READOUT)
+                        note(
+                            if state.compression_method == CompressionMethod::Smart {
+                                lang.pick("预导出大小", "Prepared size")
+                            } else {
+                                lang.pick("预计大小", "Estimated")
+                            },
+                            p
+                        ),
+                        if state.compression_method == CompressionMethod::Smart
+                            && state
+                                .smart_stage
+                                .as_ref()
+                                .is_none_or(|s| s.result.as_ref().is_some_and(|r| r.is_err()))
+                        {
+                            Element::from(secondary_button(
+                                p,
+                                lang.pick("预导出", "Prepare"),
+                                AppMessage::Dialog(super::Message::SmartPrepare),
+                            ))
+                        } else {
+                            Element::from(text(estimate).size(theme::TEXT_READOUT))
+                        }
                     ]
                     .spacing(4)
                 ]
@@ -378,7 +477,23 @@ pub(super) fn view_export_or_compress<'a>(
                 ..Default::default()
             }),
         );
-        if state.image_pdf {
+        if state.compression_method == CompressionMethod::Smart {
+            content = content.push(note(
+                match state.smart_stage.as_ref().and_then(|s| s.result.as_ref()) {
+                    Some(Err(error)) => error.as_str(),
+                    Some(Ok(_)) => lang.pick(
+                        "已完成预导出，保存时直接使用此结果。",
+                        "Prepared successfully; saving reuses this result.",
+                    ),
+                    None => lang.pick(
+                        "预导出生成实际文件数据，可直接保存，不必再次压缩。",
+                        "Prepare the actual PDF data; save directly without recompressing.",
+                    ),
+                },
+                p,
+            ));
+        }
+        if state.compression_method == CompressionMethod::ImageOnly {
             content = content.push(note(
                 lang.pick(
                     "抽样估算，实际大小可能有差异。",
@@ -389,6 +504,10 @@ pub(super) fn view_export_or_compress<'a>(
         }
     }
     let can_export = enabled
+        && state
+            .smart_stage
+            .as_ref()
+            .is_none_or(|s| s.result.is_some())
         && app.tab.viewer.document().is_some_and(|doc| {
             let target_valid = if state.kind == Kind::Export && state.scope == ExportScope::Selected
             {

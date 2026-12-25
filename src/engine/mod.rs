@@ -11,6 +11,7 @@ pub mod docx;
 pub mod markdown;
 pub mod print;
 pub mod raster;
+pub mod smart_compression;
 pub mod table;
 pub mod text;
 mod worker;
@@ -247,6 +248,11 @@ pub enum Event {
         doc: u64,
         request: u64,
         bytes: Result<u64, String>,
+    },
+    SmartPrepared {
+        doc: u64,
+        request: u64,
+        prepared: Arc<smart_compression::Prepared>,
     },
     Saved {
         request: u64,
@@ -488,9 +494,22 @@ pub(crate) enum Job {
         pages: Vec<u32>,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
     },
+    SmartPrepare {
+        request: u64,
+        preset: smart_compression::Preset,
+        use_source: bool,
+        annotations: crate::annotation::rasterize::AnnotationExportSnapshot,
+        cancel: Arc<AtomicBool>,
+    },
+    PublishSmart {
+        request: u64,
+        dest: PathBuf,
+        prepared: Arc<smart_compression::Prepared>,
+    },
     Compact {
         request: u64,
         dest: PathBuf,
+        smart: Option<(smart_compression::Preset, bool)>,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
     },
 }
@@ -880,6 +899,57 @@ impl Engine {
         self.compact_with_annotations(dest, None)
     }
 
+    pub fn smart_prepare(
+        &self,
+        preset: smart_compression::Preset,
+        use_source: bool,
+        annotations: crate::annotation::rasterize::AnnotationExportSnapshot,
+        cancel: Arc<AtomicBool>,
+    ) -> u64 {
+        let request = next_request_id();
+        self.with_queue(|queue| {
+            queue.jobs.push_back(Job::SmartPrepare {
+                request,
+                preset,
+                use_source,
+                annotations,
+                cancel,
+            })
+        });
+        request
+    }
+
+    pub fn publish_smart(&self, dest: PathBuf, prepared: Arc<smart_compression::Prepared>) -> u64 {
+        let request = next_request_id();
+        self.with_queue(|queue| {
+            queue.jobs.push_back(Job::PublishSmart {
+                request,
+                dest,
+                prepared,
+            })
+        });
+        request
+    }
+
+    pub fn smart_compress(
+        &self,
+        dest: PathBuf,
+        preset: smart_compression::Preset,
+        use_source: bool,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+    ) -> u64 {
+        let request = next_request_id();
+        self.with_queue(|queue| {
+            queue.jobs.push_back(Job::Compact {
+                request,
+                dest,
+                smart: Some((preset, use_source)),
+                annotations,
+            })
+        });
+        request
+    }
+
     pub fn compact_with_annotations(
         &self,
         dest: PathBuf,
@@ -890,6 +960,7 @@ impl Engine {
             queue.jobs.push_back(Job::Compact {
                 request,
                 dest,
+                smart: None,
                 annotations,
             })
         });
@@ -1783,6 +1854,182 @@ pub(crate) mod tests {
 
         let compacted = open_path(path);
         assert_eq!(compacted.doc.pages.len(), 3);
+    }
+
+    #[test]
+    fn smart_prepare_publishes_same_bytes_and_protects_source() {
+        let source =
+            std::env::temp_dir().join(format!("folio-smart-input-{}.pdf", std::process::id()));
+        // The shared sample fixture has a deliberately damaged startxref.
+        // Build a strictly valid one here; malformed files are rejected.
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let content = doc.add_object(lopdf::Stream::new(
+            lopdf::Dictionary::new(),
+            b"q Q".to_vec(),
+        ));
+        let page = doc.add_object(lopdf::dictionary! {
+            "Type"=>"Page","Parent"=>pages,"Contents"=>content,
+            "MediaBox"=>vec![0.into(),0.into(),400.into(),300.into()],
+            "Resources"=>lopdf::Dictionary::new()
+        });
+        doc.objects.insert(pages,lopdf::Object::Dictionary(lopdf::dictionary!{"Type"=>"Pages","Kids"=>vec![lopdf::Object::Reference(page)],"Count"=>1}));
+        let catalog = doc.add_object(lopdf::dictionary! {"Type"=>"Catalog","Pages"=>pages});
+        doc.trailer.set("Root", catalog);
+        doc.save(&source).unwrap();
+        let fixture = open_path(source.clone());
+        let original = std::fs::read(&source).unwrap();
+        let cancel_request = fixture.engine.smart_prepare(
+            smart_compression::Preset::Balanced,
+            true,
+            Default::default(),
+            Arc::new(AtomicBool::new(true)),
+        );
+        loop {
+            match fixture
+                .events
+                .recv_timeout(Duration::from_secs(20))
+                .unwrap()
+            {
+                Event::JobFailed { request, .. } if request == cancel_request => break,
+                Event::SmartPrepared { request, .. } if request == cancel_request => {
+                    panic!("cancelled preview published")
+                }
+                _ => {}
+            }
+        }
+        let request = fixture.engine.smart_prepare(
+            smart_compression::Preset::Balanced,
+            true,
+            Default::default(),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let prepared = fixture.wait(|event| match event {
+            Event::SmartPrepared {
+                doc,
+                request: actual,
+                prepared,
+            } if actual == request => {
+                assert_eq!(doc, fixture.doc.id);
+                Some(prepared)
+            }
+            _ => None,
+        });
+        let out =
+            std::env::temp_dir().join(format!("folio-smart-prepared-{}.pdf", std::process::id()));
+        fixture.engine.publish_smart(out.clone(), prepared.clone());
+        fixture.wait(|event| match event {
+            Event::Compacted { path, .. } if path == out => Some(()),
+            _ => None,
+        });
+        assert_eq!(std::fs::read(&out).unwrap(), prepared.bytes);
+        let request = fixture.engine.publish_smart(source.clone(), prepared);
+        loop {
+            match fixture
+                .events
+                .recv_timeout(Duration::from_secs(20))
+                .unwrap()
+            {
+                Event::JobFailed {
+                    request: actual, ..
+                } if actual == request => break,
+                Event::Compacted {
+                    request: actual, ..
+                } if actual == request => panic!("source overwritten"),
+                _ => {}
+            }
+        }
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        drop(fixture);
+        let _ = std::fs::remove_file(source);
+        let _ = std::fs::remove_file(out);
+    }
+
+    /// Optional real-file acceptance run, using the same worker job as the dialog.
+    /// Source and destination are supplied externally and never committed.
+    #[test]
+    #[ignore = "requires a caller-supplied source PDF and a temporary output path"]
+    fn smart_compression_real_document() {
+        let source = PathBuf::from(std::env::var_os("FOLIO_SMART_INPUT").expect("source PDF"));
+        let dest = PathBuf::from(std::env::var_os("FOLIO_SMART_OUTPUT").expect("output PDF"));
+        let preset = match std::env::var("FOLIO_SMART_PRESET").as_deref() {
+            Ok("high") => smart_compression::Preset::High,
+            Ok("small") => smart_compression::Preset::Small,
+            _ => smart_compression::Preset::Balanced,
+        };
+        let fixture = open_path(source);
+        let pages = fixture.doc.pages.clone();
+        let outline = fixture.doc.outline.clone();
+        let start = std::time::Instant::now();
+        let request = fixture.engine.smart_prepare(
+            preset,
+            true,
+            Default::default(),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let prepared = loop {
+            match fixture
+                .events
+                .recv_timeout(Duration::from_secs(180))
+                .expect("pre-export completes")
+            {
+                Event::SmartPrepared {
+                    request: actual,
+                    prepared,
+                    ..
+                } if actual == request => break prepared,
+                Event::Progress {
+                    request: actual,
+                    done,
+                    total,
+                    ..
+                } if actual == request && (done % 20 == 0 || done == total) => {
+                    eprintln!("{done}/{total} in {:.2}s", start.elapsed().as_secs_f32())
+                }
+                Event::JobFailed {
+                    request: actual,
+                    error,
+                    ..
+                } if actual == request => panic!("{error}"),
+                _ => {}
+            }
+        };
+        eprintln!(
+            "Prepared: {} -> {} bytes in {:.2}s",
+            prepared.before,
+            prepared.bytes.len(),
+            start.elapsed().as_secs_f32()
+        );
+        let publish = std::time::Instant::now();
+        let request = fixture.engine.publish_smart(dest.clone(), prepared.clone());
+        fixture.wait(|event| match event {
+            Event::Compacted {
+                request: actual,
+                path,
+                after,
+                ..
+            } if actual == request => {
+                assert_eq!(path, dest);
+                assert_eq!(after, prepared.bytes.len() as u64);
+                Some(())
+            }
+            _ => None,
+        });
+        assert_eq!(std::fs::read(&dest).unwrap(), prepared.bytes);
+        eprintln!(
+            "Publish verified byte-identical in {:.3}s",
+            publish.elapsed().as_secs_f32()
+        );
+        drop(fixture);
+        let reopened = open_path(dest);
+        assert_eq!(reopened.doc.pages, pages);
+        assert_eq!(reopened.doc.outline.len(), outline.len());
+        for (item, original) in reopened.doc.outline.iter().zip(outline) {
+            assert_eq!(
+                (&item.title, item.depth, item.page),
+                (&original.title, original.depth, original.page)
+            );
+        }
     }
 
     #[test]

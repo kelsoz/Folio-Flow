@@ -350,6 +350,14 @@ impl App {
                 done,
                 total,
             } => {
+                if let Some(stage) = self.dialog.as_mut().and_then(|d| d.smart_stage.as_mut())
+                    && stage.request == request
+                    && Some(stage.doc) == current
+                    && stage.result.is_none()
+                {
+                    stage.progress = Some(done as f32 / total.max(1) as f32);
+                    return Task::none();
+                }
                 if !self.pending_job_matches(request, kind, None) {
                     return Task::none();
                 }
@@ -394,6 +402,20 @@ impl App {
                 request,
                 bytes,
             } => self.apply_raster_estimate(doc, request, bytes),
+            engine::Event::SmartPrepared {
+                doc,
+                request,
+                prepared,
+            } => {
+                if let Some(stage) = self.dialog.as_mut().and_then(|d| d.smart_stage.as_mut())
+                    && stage.request == request
+                    && stage.doc == doc
+                    && Some(doc) == current
+                {
+                    stage.progress = Some(1.0);
+                    stage.result = Some(Ok(prepared));
+                }
+            }
             engine::Event::Exported { request, path } => {
                 let Some(job) = self
                     .take_pending_job(request, JobKind::Export, Some(&path))
@@ -498,6 +520,14 @@ impl App {
                 kind,
                 error,
             } => {
+                if let Some(stage) = self.dialog.as_mut().and_then(|d| d.smart_stage.as_mut())
+                    && stage.request == request
+                    && Some(stage.doc) == current
+                    && stage.result.is_none()
+                {
+                    stage.result = Some(Err(error));
+                    return Task::none();
+                }
                 if let Some(job) = self.take_pending_job(request, kind, None) {
                     if Some(job.doc) != current {
                         return Task::none();

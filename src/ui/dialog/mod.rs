@@ -14,7 +14,9 @@ pub enum Message {
     Format(ExportFormat),
     Scope(ExportScope),
     Scale(f32),
-    ImagePdf(bool),
+    CompressionMethod(CompressionMethod),
+    SmartPreset(crate::engine::smart_compression::Preset),
+    SmartPrepare,
     Dpi(f32),
     Quality(u8),
     Destination {
@@ -64,11 +66,19 @@ pub enum ExportScope {
     Selected,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompressionMethod {
+    Lossless,
+    Smart,
+    ImageOnly,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Operation {
     Markdown,
     Pdf,
     Compact,
+    SmartCompress(crate::engine::smart_compression::Preset),
     Raster(Settings),
 }
 
@@ -78,7 +88,9 @@ pub struct State {
     pub scope: ExportScope,
     pub selected_pages: Vec<u32>,
     pub scale: f32,
-    pub image_pdf: bool,
+    pub compression_method: CompressionMethod,
+    pub smart_preset: crate::engine::smart_compression::Preset,
+    pub smart_stage: Option<SmartStage>,
     pub dpi: f32,
     pub quality: u8,
     pub estimate: Option<Result<u64, String>>,
@@ -89,6 +101,23 @@ pub struct State {
     /// Present only for [`Kind::Print`].
     #[cfg(windows)]
     pub print: Option<print::State>,
+}
+
+pub struct SmartStage {
+    pub request: u64,
+    pub doc: u64,
+    pub preset: crate::engine::smart_compression::Preset,
+    pub annotations: crate::annotation::rasterize::AnnotationExportSnapshot,
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub progress: Option<f32>,
+    pub result: Option<Result<std::sync::Arc<crate::engine::smart_compression::Prepared>, String>>,
+}
+
+impl Drop for SmartStage {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// Sensitive input is intentionally redacted from Debug/logging.
@@ -120,7 +149,9 @@ impl State {
             scope: ExportScope::All,
             selected_pages: Vec::new(),
             scale: 1.0,
-            image_pdf: false,
+            compression_method: CompressionMethod::Smart,
+            smart_preset: crate::engine::smart_compression::Preset::Balanced,
+            smart_stage: None,
             dpi: 144.0,
             quality: 75,
             estimate: None,
@@ -142,7 +173,12 @@ impl State {
             }
             #[cfg(windows)]
             Kind::Print => Operation::Compact,
-            Kind::Compress if !self.image_pdf => Operation::Compact,
+            Kind::Compress if self.compression_method == CompressionMethod::Lossless => {
+                Operation::Compact
+            }
+            Kind::Compress if self.compression_method == CompressionMethod::Smart => {
+                Operation::SmartCompress(self.smart_preset)
+            }
             Kind::Compress => Operation::Raster(Settings {
                 format: Format::Pdf,
                 dpi: self.dpi,
@@ -609,6 +645,39 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn smart_stage_discard_cancels_and_preset_defaults_balanced() {
+        use crate::engine::smart_compression::Preset;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let (mut app, _) = App::boot(Options::default());
+        let mut dialog = State::new(Kind::Compress);
+        assert!(matches!(
+            dialog.operation(),
+            Operation::SmartCompress(Preset::Balanced)
+        ));
+        let cancel = Arc::new(AtomicBool::new(false));
+        dialog.smart_stage = Some(SmartStage {
+            request: 1,
+            doc: 1,
+            preset: Preset::Balanced,
+            annotations: Default::default(),
+            cancel: cancel.clone(),
+            progress: None,
+            result: None,
+        });
+        app.dialog = Some(dialog);
+        let _ = app.update(AppMessage::Dialog(Message::SmartPreset(Preset::High)));
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(app.dialog.as_ref().unwrap().smart_stage.is_none());
+        assert!(matches!(
+            app.dialog.as_ref().unwrap().operation(),
+            Operation::SmartCompress(Preset::High)
+        ));
+    }
+
+    #[test]
     fn shared_dialog_layouts_keep_cancel_reachable() {
         let (mut app, _) = App::boot(Options {
             file: Some(crate::engine::tests::fixture_path()),
@@ -627,7 +696,7 @@ mod tests {
         for palette in [theme::Palette::DARK, theme::Palette::LIGHT] {
             app.palette = palette;
             for (width, height) in [(560.0, 380.0), (1360.0, 870.0)] {
-                for variant in 0..8 {
+                for variant in 0..9 {
                     let mut state = State::new(match variant {
                         0..=2 => Kind::Export,
                         5 => Kind::Leave,
@@ -640,7 +709,13 @@ mod tests {
                         2 => ExportFormat::Png,
                         _ => ExportFormat::Markdown,
                     };
-                    state.image_pdf = variant == 4;
+                    state.compression_method = if variant == 4 {
+                        CompressionMethod::ImageOnly
+                    } else if variant == 8 {
+                        CompressionMethod::Lossless
+                    } else {
+                        CompressionMethod::Smart
+                    };
                     app.dialog = Some(state);
                     app.dialog_motion = Tween::new(1.0);
                     let mut ui = iced_test::Simulator::with_size(
@@ -705,7 +780,7 @@ mod tests {
             let _ = app.update(AppMessage::Engine);
         }
         for (width, height) in [(560.0, 380.0), (1360.0, 870.0)] {
-            for variant in 0..8 {
+            for variant in 0..9 {
                 let mut state = State::new(match variant {
                     0..=2 => Kind::Export,
                     5 => Kind::Leave,
@@ -718,7 +793,13 @@ mod tests {
                     2 => ExportFormat::Png,
                     _ => ExportFormat::Markdown,
                 };
-                state.image_pdf = variant == 4;
+                state.compression_method = if variant == 4 {
+                    CompressionMethod::ImageOnly
+                } else if variant == 8 {
+                    CompressionMethod::Lossless
+                } else {
+                    CompressionMethod::Smart
+                };
                 app.dialog = Some(state);
                 app.dialog_motion = Tween::new(1.0);
                 let mut ui = iced_test::Simulator::with_size(
@@ -1064,7 +1145,9 @@ mod tests {
         // Compress dialog quality changes must not overwrite Export's JPG quality.
         app.dialog = None;
         let _ = app.update(AppMessage::Compact);
-        let _ = app.update(AppMessage::Dialog(Message::ImagePdf(true)));
+        let _ = app.update(AppMessage::Dialog(Message::CompressionMethod(
+            CompressionMethod::ImageOnly,
+        )));
         let _ = app.update(AppMessage::Dialog(Message::Quality(60)));
         app.dialog = None;
         let _ = app.update(AppMessage::Export);

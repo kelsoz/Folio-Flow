@@ -31,6 +31,7 @@ cp "$ROOT/vendor/pdfium/x86_64-unknown-linux-gnu/libpdfium.so" "$STAGE/libpdfium
 cp "$ROOT/LICENSE" "$STAGE/LICENSE.txt"
 cp "$ROOT/assets/icons/LICENSE" "$STAGE/LICENSE.lucide"
 cp "$ROOT/assets/LICENSE.lz4_flex" "$STAGE/LICENSE.lz4_flex"
+cp "$ROOT/assets/LICENSE.lopdf" "$STAGE/LICENSE.lopdf"
 cp "$ROOT/vendor/pdfium/x86_64-unknown-linux-gnu/LICENSE.pdfium" "$STAGE/LICENSE.pdfium"
 cp "$ROOT/docs/USAGE.zh-CN.md" "$STAGE/USAGE.zh-CN.md"
 

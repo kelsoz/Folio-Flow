@@ -140,6 +140,9 @@ impl App {
             self.jobs.leave_action = None;
             self.jobs.leave_after_save = false;
         }
+        if let Some(dialog) = &mut self.dialog {
+            dialog.smart_stage = None;
+        }
         self.jobs.next_dialog_serial();
         self.dialog_motion
             .retarget(0.0, crate::motion::duration::DIALOG_CLOSE);
@@ -243,11 +246,58 @@ impl App {
         }
     }
 
-    pub(super) fn dialog_image_pdf(&mut self, value: bool) {
-        if let Some(dialog) = &mut self.dialog {
-            dialog.image_pdf = value;
+    pub(super) fn dialog_compression_method(&mut self, value: dialog::CompressionMethod) {
+        if let Some(dialog) = &mut self.dialog
+            && dialog.compression_method != value
+        {
+            dialog.smart_stage = None;
+            dialog.compression_method = value;
         }
         self.estimate_dialog();
+    }
+
+    pub(super) fn dialog_smart_prepare(&mut self) {
+        let Some(doc) = self.document().cloned() else {
+            return;
+        };
+        if self.document_busy() || self.tab.opening.is_some() {
+            return;
+        }
+        let Some(dialog) = self.dialog.as_ref() else {
+            return;
+        };
+        if dialog.kind != dialog::Kind::Compress
+            || dialog.compression_method != dialog::CompressionMethod::Smart
+            || dialog.choosing
+        {
+            return;
+        }
+        if dialog
+            .smart_stage
+            .as_ref()
+            .is_some_and(|s| s.result.is_none())
+        {
+            return;
+        }
+        let preset = dialog.smart_preset;
+        let annotations = self.annotation_export_snapshot();
+        let use_source = !self.is_dirty();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let request =
+            self.tab
+                .engine
+                .smart_prepare(preset, use_source, annotations.clone(), cancel.clone());
+        if let Some(dialog) = &mut self.dialog {
+            dialog.smart_stage = Some(dialog::SmartStage {
+                request,
+                doc: doc.id,
+                preset,
+                annotations,
+                cancel,
+                progress: None,
+                result: None,
+            });
+        }
     }
 
     pub(super) fn dialog_dpi(&mut self, dpi: f32) {
@@ -307,7 +357,13 @@ impl App {
         let Some(dialog) = &mut self.dialog else {
             return Task::none();
         };
-        if dialog.choosing || self.dialog_motion.to == 0.0 {
+        if dialog.choosing
+            || self.dialog_motion.to == 0.0
+            || dialog
+                .smart_stage
+                .as_ref()
+                .is_some_and(|s| s.result.is_none())
+        {
             return Task::none();
         }
         let operation = dialog.operation();
@@ -405,7 +461,7 @@ impl App {
                                     "pdf",
                                 ),
                             },
-                            dialog::Operation::Compact => (
+                            dialog::Operation::Compact | dialog::Operation::SmartCompress(_) => (
                                 lang.pick("保存压缩副本", "Save Compressed Copy"),
                                 lang.compact_filename(&stem),
                                 lang.pick("PDF 文档", "PDF Document"),
@@ -477,6 +533,34 @@ impl App {
             );
             return;
         }
+        let annotations = self.annotation_export_snapshot();
+        let use_source = !self.is_dirty();
+        let mut prepared = None;
+        if let dialog::Operation::SmartCompress(preset) = operation
+            && let Some(stage) = self.dialog.as_ref().and_then(|d| d.smart_stage.as_ref())
+            && let Some(Ok(result)) = stage.result.as_ref()
+        {
+            if stage.doc != doc
+                || stage.preset != preset
+                || stage.annotations != annotations
+                || self.document().is_none_or(|doc| {
+                    result.stamp != engine::smart_compression::source_stamp(&doc.path)
+                })
+            {
+                if let Some(dialog) = &mut self.dialog {
+                    dialog.smart_stage = None;
+                }
+                self.notify(
+                    self.language.pick(
+                        "文档已经变化，请重新预导出。",
+                        "The document changed; prepare the PDF again.",
+                    ),
+                    Tone::Error,
+                );
+                return;
+            }
+            prepared = Some(result.clone());
+        }
         self.dialog_motion
             .retarget(0.0, crate::motion::duration::DIALOG_CLOSE);
         self.toast = Some(Toast {
@@ -493,7 +577,6 @@ impl App {
             .document()
             .map_or(0, |current| current.pages.len() as u32);
         let job_path = path.clone();
-        let annotations = self.annotation_export_snapshot();
         let request =
             match operation {
                 dialog::Operation::Markdown => self.tab.engine.export_markdown_pages(path, pages),
@@ -507,6 +590,15 @@ impl App {
                     .tab
                     .engine
                     .compact_with_annotations(path, Some(annotations)),
+                dialog::Operation::SmartCompress(preset) => {
+                    if let Some(prepared) = prepared {
+                        self.tab.engine.publish_smart(path, prepared)
+                    } else {
+                        self.tab
+                            .engine
+                            .smart_compress(path, preset, use_source, Some(annotations))
+                    }
+                }
                 dialog::Operation::Raster(settings) => self
                     .tab
                     .engine
@@ -515,7 +607,7 @@ impl App {
         let kind = match operation {
             dialog::Operation::Markdown => JobKind::Export,
             dialog::Operation::Pdf => JobKind::Extract,
-            dialog::Operation::Compact => JobKind::Compact,
+            dialog::Operation::Compact | dialog::Operation::SmartCompress(_) => JobKind::Compact,
             dialog::Operation::Raster(_) => JobKind::Raster,
         };
         self.tab.pending_job = Some(PendingJob {

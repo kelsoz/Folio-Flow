@@ -608,7 +608,18 @@ enum Active<'p> {
     Compact {
         request: u64,
         dest: PathBuf,
+        smart: Option<(super::smart_compression::Preset, bool)>,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+    },
+    SmartCompact {
+        request: u64,
+        dest: Option<PathBuf>,
+        before: u64,
+        stamp: super::smart_compression::SourceStamp,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+        handle: std::thread::JoinHandle<Result<Vec<u8>, String>>,
+        progress: Arc<AtomicU64>,
+        last_progress: u64,
     },
 }
 
@@ -619,7 +630,7 @@ impl Active<'_> {
             Active::Export { .. } => JobKind::Export,
             Active::Save { .. } => JobKind::Save,
             Active::Extract { .. } => JobKind::Extract,
-            Active::Compact { .. } => JobKind::Compact,
+            Active::Compact { .. } | Active::SmartCompact { .. } => JobKind::Compact,
         }
     }
 }
@@ -756,6 +767,33 @@ impl<'p> Session<'_, 'p> {
                         break Task::SearchStep;
                     }
 
+                    if let Some(Active::SmartCompact {
+                        handle,
+                        progress,
+                        last_progress,
+                        ..
+                    }) = &self.job
+                    {
+                        if handle.is_finished()
+                            || progress.load(Ordering::Relaxed) != *last_progress
+                        {
+                            break Task::Step;
+                        }
+                        // The independent Rust compression thread does not need
+                        // PDFium. Keep other tabs and visible page rendering live.
+                        if !queue.wanted.thumbnails.is_empty() {
+                            break Task::Thumbnail(queue.wanted.thumbnails.remove(0));
+                        }
+                        let Ok((guard, _)) = self
+                            .shared
+                            .wake
+                            .wait_timeout(queue, std::time::Duration::from_millis(50))
+                        else {
+                            return Exit::Shutdown;
+                        };
+                        queue = guard;
+                        continue;
+                    }
                     if self.job.is_some() {
                         break Task::Step;
                     }

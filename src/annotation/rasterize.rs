@@ -36,7 +36,7 @@ const MAX_PLATE_SIDE_PX: f32 = 1600.0;
 
 /// Slot-indexed snapshot of annotations prepared on the UI thread (with user rotations
 /// baked in) for engine-thread export, printing, and PDF saving.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AnnotationExportSnapshot {
     /// Mirrors the toolbar Eye visibility toggle (`AnnotationState::visible`).
     pub visible: bool,

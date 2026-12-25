@@ -55,6 +55,7 @@ cp "$ROOT/vendor/pdfium/$TARGET/LICENSE.pdfium" "$OUT/"
 cp "$ROOT/assets/icons/LICENSE" "$OUT/LICENSE.lucide"
 cp "$ROOT/assets/LICENSE.lz4_flex" "$OUT/LICENSE.lz4_flex"
 cp "$ROOT/assets/LICENSE.pollster" "$OUT/LICENSE.pollster"
+cp "$ROOT/assets/LICENSE.lopdf" "$OUT/LICENSE.lopdf"
 
 echo "Packaged $OUT"
 

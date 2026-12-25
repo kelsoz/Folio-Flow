@@ -165,6 +165,142 @@ impl<'p> Session<'_, 'p> {
         Ok(Some(copy))
     }
 
+    /// The smart compressor only edits image objects in the original file or an
+    /// explicit snapshot of current changes. Never replace a document in place.
+    pub(super) fn smart_compress_input(
+        &self,
+        dest: Option<&Path>,
+        use_source: bool,
+        annotations: Option<&crate::annotation::rasterize::AnnotationExportSnapshot>,
+    ) -> Result<(crate::engine::smart_compression::Input, u64), String> {
+        use crate::engine::smart_compression::Input;
+        if dest.is_some_and(|dest| same_file(dest, &self.info.path)) {
+            return Err(crate::i18n::pick(
+                "请选择其他路径，智能压缩只保存副本。",
+                "Choose a different path; smart compression saves a copy.",
+            )
+            .into());
+        }
+        if let Some(error) = dest.and_then(|dest| refuse_derived_overwrite(&self.info.path, dest)) {
+            return Err(error);
+        }
+        if !self.document.signatures().is_empty() {
+            return Err(crate::i18n::pick(
+                "智能压缩不处理带签名的 PDF。",
+                "Smart compression does not process signed PDFs.",
+            )
+            .into());
+        }
+        let before = fs::metadata(&self.info.path).map(|m| m.len()).unwrap_or(0);
+        let source = (crate::formats::is_pdf(&self.info.path)
+            && !self.info.path.as_os_str().is_empty())
+        .then(|| self.info.path.clone());
+        if use_source
+            && !self.modified
+            && let Some(path) = source.as_ref()
+        {
+            return Ok((Input::Original(path.clone()), before));
+        }
+        let stamped = self.document_with_annotations(annotations)?;
+        let doc = stamped.as_ref().unwrap_or(&self.document);
+        let bytes = doc.save_to_bytes().map_err(|e| e.to_string())?;
+        Ok((Input::Snapshot { source, bytes }, before))
+    }
+
+    pub(super) fn finish_smart_compress(
+        &self,
+        request: u64,
+        dest: Option<PathBuf>,
+        before: u64,
+        stamp: crate::engine::smart_compression::SourceStamp,
+        output: Vec<u8>,
+    ) -> Result<(), String> {
+        use crate::engine::smart_compression::{Prepared, source_stamp};
+        if stamp != source_stamp(&self.info.path) {
+            return Err(crate::i18n::pick(
+                "原文件已经变化，请重新预导出。",
+                "The source changed; prepare the PDF again.",
+            )
+            .into());
+        }
+        // An independently opened result must still match the active document.
+        // In particular PDFium snapshots of a structural edit may omit an
+        // outline; refuse to silently export such a result.
+        let reopened = self
+            .pdfium
+            .load_pdf_from_byte_slice(&output, None)
+            .map_err(|e| e.to_string())?;
+        let info = describe(&reopened, self.info.id, &self.info.path);
+        if info.pages != self.info.pages
+            || info.outline.len() != self.info.outline.len()
+            || info
+                .outline
+                .iter()
+                .zip(&self.info.outline)
+                .any(|(a, b)| a.title != b.title || a.depth != b.depth || a.page != b.page)
+        {
+            return Err(crate::i18n::pick(
+                "压缩结果的页码或书签与当前文档不一致，未保存；请先保存编辑并重新打开再试。",
+                "The compressed copy's pages or bookmarks differ from the active document; nothing was saved. Save and reopen before retrying.",
+            ).into());
+        }
+        drop(reopened);
+        let prepared = Prepared {
+            doc: self.info.id,
+            before,
+            stamp,
+            bytes: output,
+        };
+        if let Some(dest) = dest {
+            self.publish_smart_compress(request, dest, &prepared)
+        } else {
+            (self.emit)(Event::SmartPrepared {
+                doc: self.info.id,
+                request,
+                prepared: Arc::new(prepared),
+            });
+            Ok(())
+        }
+    }
+
+    pub(super) fn publish_smart_compress(
+        &self,
+        request: u64,
+        dest: PathBuf,
+        prepared: &crate::engine::smart_compression::Prepared,
+    ) -> Result<(), String> {
+        if prepared.doc != self.info.id
+            || prepared.stamp != crate::engine::smart_compression::source_stamp(&self.info.path)
+        {
+            return Err(crate::i18n::pick(
+                "文档已经变化，请重新预导出。",
+                "The document changed; prepare the PDF again.",
+            )
+            .into());
+        }
+        if same_file(&dest, &self.info.path) {
+            return Err(crate::i18n::pick(
+                "请选择其他路径，智能压缩只保存副本。",
+                "Choose a different path; smart compression saves a copy.",
+            )
+            .into());
+        }
+        if let Some(error) = refuse_derived_overwrite(&self.info.path, &dest) {
+            return Err(error);
+        }
+        atomic_write(&dest, &prepared.bytes).map_err(|e| e.to_string())?;
+        let before = prepared.before;
+        let after = prepared.bytes.len() as u64;
+        (self.emit)(Event::Compacted {
+            request,
+            path: dest,
+            before,
+            after,
+            replaced: true,
+        });
+        Ok(())
+    }
+
     pub(super) fn save_current(
         &mut self,
         dest: PathBuf,

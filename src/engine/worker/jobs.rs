@@ -234,13 +234,55 @@ impl<'p> Session<'_, 'p> {
                 dest,
                 annotations,
             },
+            Job::SmartPrepare {
+                request,
+                preset,
+                use_source,
+                annotations,
+                cancel,
+            } => {
+                match self.start_smart_compact(
+                    request,
+                    None,
+                    preset,
+                    use_source,
+                    Some(&annotations),
+                    cancel,
+                ) {
+                    Ok(active) => active,
+                    Err(error) => {
+                        (self.emit)(Event::JobFailed {
+                            request,
+                            kind: JobKind::Compact,
+                            error,
+                        });
+                        return;
+                    }
+                }
+            }
+            Job::PublishSmart {
+                request,
+                dest,
+                prepared,
+            } => {
+                if let Err(error) = self.publish_smart_compress(request, dest, &prepared) {
+                    (self.emit)(Event::JobFailed {
+                        request,
+                        kind: JobKind::Compact,
+                        error,
+                    });
+                }
+                return;
+            }
             Job::Compact {
                 request,
                 dest,
+                smart,
                 annotations,
             } => Active::Compact {
                 request,
                 dest,
+                smart,
                 annotations,
             },
             Job::Extract {
@@ -477,6 +519,48 @@ impl<'p> Session<'_, 'p> {
         self.search = Some(search);
     }
 
+    fn start_smart_compact(
+        &self,
+        request: u64,
+        dest: Option<std::path::PathBuf>,
+        preset: crate::engine::smart_compression::Preset,
+        use_source: bool,
+        annotations: Option<&crate::annotation::rasterize::AnnotationExportSnapshot>,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Active<'p>, String> {
+        let stamp = crate::engine::smart_compression::source_stamp(&self.info.path);
+        let (input, before) =
+            self.smart_compress_input(dest.as_deref(), use_source, annotations)?;
+        let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let progress_worker = progress.clone();
+        let cancel_worker = cancel.clone();
+        let handle = std::thread::Builder::new()
+            .name("pdf-smart-compress".into())
+            .spawn(move || {
+                input.compress(
+                    preset,
+                    |done, total| {
+                        progress_worker.fetch_max(
+                            (u64::from(total) << 32) | u64::from(done),
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
+                    },
+                    &cancel_worker,
+                )
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Active::SmartCompact {
+            request,
+            dest,
+            before,
+            stamp,
+            cancel,
+            handle,
+            progress,
+            last_progress: 0,
+        })
+    }
+
     /// Advances the active job by one page.
     pub(super) fn step(&mut self) {
         let Some(job) = self.job.take() else {
@@ -490,7 +574,8 @@ impl<'p> Session<'_, 'p> {
             | Active::Export { request, .. }
             | Active::Save { request, .. }
             | Active::Extract { request, .. }
-            | Active::Compact { request, .. } => *request,
+            | Active::Compact { request, .. }
+            | Active::SmartCompact { request, .. } => *request,
         };
         let page_count = self.info.pages.len() as u32;
 
@@ -678,8 +763,21 @@ impl<'p> Session<'_, 'p> {
             Active::Compact {
                 request,
                 dest,
+                smart,
                 annotations,
             } => (|| {
+                if let Some((preset, use_source)) = smart {
+                    return self
+                        .start_smart_compact(
+                            request,
+                            Some(dest),
+                            preset,
+                            use_source,
+                            annotations.as_ref(),
+                            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        )
+                        .map(Some);
+                }
                 if let Some(error) =
                     super::document::refuse_derived_overwrite(&self.info.path, &dest)
                 {
@@ -726,6 +824,52 @@ impl<'p> Session<'_, 'p> {
                 });
                 Ok(None)
             })(),
+            Active::SmartCompact {
+                request,
+                dest,
+                before,
+                stamp,
+                cancel,
+                handle,
+                progress,
+                mut last_progress,
+            } => {
+                if handle.is_finished() {
+                    match handle.join() {
+                        Ok(Ok(_)) if cancel.load(std::sync::atomic::Ordering::Relaxed) => Ok(None),
+                        Ok(Ok(output)) => self
+                            .finish_smart_compress(request, dest, before, stamp, output)
+                            .map(|()| None),
+                        Ok(Err(error)) => Err(error),
+                        Err(_) => Err(crate::i18n::pick(
+                            "压缩任务异常退出。",
+                            "Compression worker failed.",
+                        )
+                        .into()),
+                    }
+                } else {
+                    let current = progress.load(std::sync::atomic::Ordering::Relaxed);
+                    if current != last_progress {
+                        last_progress = current;
+                        (self.emit)(Event::Progress {
+                            request,
+                            kind,
+                            done: current as u32,
+                            total: (current >> 32) as u32,
+                        });
+                    }
+                    Ok(Some(Active::SmartCompact {
+                        request,
+                        dest,
+                        before,
+                        stamp,
+                        cancel,
+                        handle,
+                        progress,
+                        last_progress,
+                    }))
+                }
+            }
             Active::Extract {
                 request,
                 dest,

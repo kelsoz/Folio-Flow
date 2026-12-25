@@ -55,6 +55,7 @@ cp "$ROOT/assets/icon/ImageWebpIcon.icns" "$APP/Contents/Resources/ImageWebpIcon
 cp "$ROOT/assets/icon/ImageGifIcon.icns" "$APP/Contents/Resources/ImageGifIcon.icns"
 cp "$ROOT/assets/icon/ImageBmpIcon.icns" "$APP/Contents/Resources/ImageBmpIcon.icns"
 cp "$ROOT/assets/LICENSE.lz4_flex" "$APP/Contents/Resources/LICENSE.lz4_flex"
+cp "$ROOT/assets/LICENSE.lopdf" "$APP/Contents/Resources/LICENSE.lopdf"
 mkdir -p "$APP/Contents/Resources/zh-Hans.lproj" "$APP/Contents/Resources/en.lproj"
 
 cat > "$APP/Contents/Info.plist" <<EOF

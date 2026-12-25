@@ -1193,7 +1193,7 @@ mod tests {
     }
 
     #[test]
-    fn about_opens_hidden_options_subpage_and_applies_all_four_switches() {
+    fn about_opens_hidden_options_subpage_and_applies_all_switches() {
         use crate::preferences::{AccentStyle, FontRendering, WheelBehavior};
 
         let size = iced::Size::new(1360.0, 870.0);
@@ -1237,6 +1237,12 @@ mod tests {
             ui.click("锐利").unwrap();
             ui.click("缩放").unwrap();
             ui.click("透蓝").unwrap();
+            if cfg!(windows) {
+                assert!(ui.find("可变刷新率兼容").is_ok());
+                assert!(ui.find("更改后需重新启动").is_ok());
+            } else {
+                assert!(ui.find("可变刷新率兼容").is_err());
+            }
             let messages: Vec<_> = ui.into_messages().collect();
             assert!(
                 messages
@@ -1264,12 +1270,21 @@ mod tests {
         let _ = app.update(AppMessage::SetFontRendering(FontRendering::Sharp));
         let _ = app.update(AppMessage::SetWheelBehavior(WheelBehavior::Zoom));
         let _ = app.update(AppMessage::SetAccentStyle(AccentStyle::Blue));
+        assert!(app.hidden.vrr_compat);
+        let _ = app.update(AppMessage::ToggleVrrCompat);
 
         assert_eq!(app.chrome_style, theme::ChromeStyle::MacOs);
         assert_eq!(app.hidden.font_rendering, FontRendering::Sharp);
         assert_eq!(app.hidden.wheel_behavior, WheelBehavior::Zoom);
         assert!(app.tab.viewer.wheel_zoom_default());
         assert_eq!(app.hidden.accent, AccentStyle::Blue);
+        assert!(!app.hidden.vrr_compat);
+        assert!(app.vrr_compat_active);
+        assert!(
+            app.toast.as_ref().is_some_and(
+                |toast| toast.text.contains("重新启动") || toast.text.contains("Restart")
+            )
+        );
         assert_eq!(app.palette.chrome, theme::ChromeStyle::MacOs);
         // Dark macOS system blue `#0A84FF` with pure white on_accent.
         assert!(app.palette.accent.b > 0.95 && app.palette.accent.r < 0.1);

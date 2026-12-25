@@ -133,6 +133,8 @@ Engine 为打开、编辑、导入和非估算作业生成单调递增 request I
 
 Windows 默认首屏使用 tiny-skia 软件渲染；首个实际文档帧成功呈现后，后台初始化 DX12 设备和管线，窗口线程准备全部 surface 后再交接。读者状态、编辑历史、现有 GPU 丢失恢复路径保持不变；最小化、其他窗口正在打开、点击对话框/查找/文本编辑/标签拖动时延迟交接。初始化失败继续使用 CPU；显式 WGPU_BACKEND / ICED_BACKEND 和截图模式不启用此机制，macOS/Linux 不变。软件渲染路径使用不透明像素直接拷贝、裁剪和遮罩复用、有限区域预览放大及合并损坏区域，避免 CPU 首屏增加不必要的等待。
 
+Windows DX12 默认走透明 HWND 上的 DirectComposition 交换链（`DxgiFromVisual`），界面仍绘制不透明背景，用来避开 DWM independent flip 触发可变刷新率后的黑屏和闪烁。关于 → 隐藏选项里的「可变刷新率兼容」写入 `hidden.json`，默认开启，更改后需重新启动。`WGPU_DX12_PRESENTATION_SYSTEM` 若指定 Visual/Hwnd 则覆盖该开关；DirectComposition 初始化失败时回退到 `DxgiFromHwnd`。
+
 ## 7. 公共 UI 与动画所有权
 
 `ui/theme.rs` 拥有 Palette、共享尺寸和样式；`chrome::icon_tool` 合并了文档工具和窗口控制的图标按钮外观、hover 消息、动效样式与 tooltip。`tool` 与 `window_tool` 只保留各自的禁用/激活颜色和消息语义，宽版 `operation` 与 `ui::tool` 因几何或 hover 行为不同暂不合并。

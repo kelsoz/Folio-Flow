@@ -499,6 +499,10 @@ impl App {
                 self.handle_set_accent_style(accent);
                 Task::none()
             }
+            Message::ToggleVrrCompat => {
+                self.handle_toggle_vrr_compat();
+                Task::none()
+            }
             Message::ToggleRemember => {
                 self.handle_toggle_remember();
                 Task::none()

@@ -37,6 +37,15 @@ pub fn select(_allow_deferred: bool) {
                 }
                 Some(_) => {}
             }
+            // DirectComposition (`DxgiFromVisual`) keeps DWM from treating the
+            // window as an independent-flip candidate, which is what trips
+            // variable refresh rate into a black screen. An explicit
+            // `WGPU_DX12_PRESENTATION_SYSTEM` is left alone.
+            if crate::preferences::windows_direct_composition()
+                && std::env::var_os("WGPU_DX12_PRESENTATION_SYSTEM").is_none()
+            {
+                std::env::set_var("WGPU_DX12_PRESENTATION_SYSTEM", "Visual");
+            }
         }
     }
 }

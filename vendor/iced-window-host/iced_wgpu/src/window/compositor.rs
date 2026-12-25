@@ -54,6 +54,47 @@ impl Compositor {
         compatible_window: Option<W>,
         shell: Shell,
     ) -> Result<Self, Error> {
+        let backend_options = wgpu::BackendOptions::from_env_or_default();
+        #[cfg(windows)]
+        let retry_hwnd = backend_options.dx12.presentation_system
+            == wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual;
+        match Self::request_with_options(
+            settings,
+            compatible_window.as_ref(),
+            shell.clone(),
+            backend_options.clone(),
+        )
+        .await
+        {
+            Ok(compositor) => Ok(compositor),
+            Err(error) => {
+                #[cfg(windows)]
+                if retry_hwnd {
+                    log::warn!(
+                        "DirectComposition swapchain failed ({error}); falling back to DxgiFromHwnd"
+                    );
+                    let mut fallback = backend_options;
+                    fallback.dx12.presentation_system =
+                        wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd;
+                    return Self::request_with_options(
+                        settings,
+                        compatible_window.as_ref(),
+                        shell,
+                        fallback,
+                    )
+                    .await;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn request_with_options<W: compositor::Window>(
+        settings: Settings,
+        compatible_window: Option<&W>,
+        shell: Shell,
+        backend_options: wgpu::BackendOptions,
+    ) -> Result<Self, Error> {
         let instance = wgpu::util::new_instance_with_webgpu_detection(
             &wgpu::InstanceDescriptor {
                 backends: settings.backends,
@@ -62,6 +103,7 @@ impl Compositor {
                 } else {
                     wgpu::InstanceFlags::empty()
                 },
+                backend_options,
                 ..Default::default()
             },
         )

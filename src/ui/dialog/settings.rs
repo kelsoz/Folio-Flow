@@ -169,7 +169,6 @@ pub(super) fn view_settings<'a>(
             .align_y(Center),
         )
         .push(rule(p))
-        .push(rule(p))
         .push(
             row![
                 text(lang.pick("左键习惯", "Left button"))

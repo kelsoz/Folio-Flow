@@ -392,6 +392,14 @@ where
     }
 
     #[cfg(windows)]
+    fn uses_direct_composition(&self) -> bool {
+        match self {
+            Self::Primary(compositor) => compositor.uses_direct_composition(),
+            Self::Secondary(compositor) => compositor.uses_direct_composition(),
+        }
+    }
+
+    #[cfg(windows)]
     fn device_lost(&self) -> bool {
         match self {
             Self::Primary(compositor) => compositor.device_lost(),

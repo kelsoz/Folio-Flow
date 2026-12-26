@@ -19,6 +19,7 @@ impl App {
                 trace::mark("opened received");
                 self.tab.opening = None;
                 self.tab.annotation.clear_document();
+                self.tab.bookmarks = super::bookmarks::BookmarkSession::default();
                 self.gesture.annotation_consumed_press = false;
                 self.gesture.annotation_space_held = false;
                 self.motion.set_annotation(false);
@@ -56,7 +57,6 @@ impl App {
                     self.toast = None;
                 }
                 let defaults = self.opening_reading_defaults();
-                let restoring = restore.is_some();
                 let remembered_page = restore.as_ref().map(|position| position.page);
                 present(
                     &mut self.tab.viewer,
@@ -64,13 +64,11 @@ impl App {
                     &mut self.options,
                     doc,
                     defaults,
-                    restoring,
                 );
                 self.record_recent(opened_path);
                 self.sync_instance_documents();
                 if let Some(position) = restore {
-                    let position = defaults.merge_position(position);
-                    self.tab.viewer.restore_reading_position(&position);
+                    self.tab.viewer.restore_reading_progress(&position);
                     trace::note(|| {
                         format!(
                             "reading restored: page={}, top={}",
@@ -312,9 +310,22 @@ impl App {
                 self.notify(self.language.cannot_open(&name, &error), Tone::Error);
                 return fallback_task;
             }
-            engine::Event::Tile { doc, key, bitmap } if Some(doc) == current => {
-                trace::mark("first tile received");
-                self.tab.viewer.insert_tile(key, bitmap);
+            engine::Event::Tile {
+                doc,
+                key,
+                bitmap,
+                lcd_text,
+            } if Some(doc) == current => {
+                if lcd_text
+                    == (self.hidden.font_rendering == crate::preferences::FontRendering::Sharp)
+                {
+                    trace::mark("first tile received");
+                    self.tab.viewer.insert_tile(key, bitmap);
+                } else {
+                    // A tile already rendering when the preference changed
+                    // must not repopulate the newly invalidated cache.
+                    self.tab.viewer.acknowledge_tile();
+                }
             }
             engine::Event::Thumbnail { doc, page, bitmap } if Some(doc) == current => {
                 self.tab.viewer.insert_thumbnail(page, bitmap);
@@ -673,9 +684,10 @@ impl App {
             &invalidated,
         );
         self.sync_wheel_zoom();
-        self.sidebar.update_document(&info);
+        self.sidebar.update_page_document(&info);
         self.tab.order = self.tab.edits.current().order.clone();
         self.tab.viewer_order = self.tab.edits.current().order.clone();
+        self.refresh_bookmarks();
         self.sidebar
             .clamp_pages(&self.tab.order, &self.tab.viewer_order);
         let tab = &mut *self.tab;
@@ -741,6 +753,7 @@ impl App {
             .focused()
             .and_then(|source| self.edit_slot(source));
         self.tab.viewer.update_document_info(info.clone());
+        self.tab.bookmarks = super::bookmarks::BookmarkSession::default();
         self.record_recent(info.path.clone());
         self.sync_active_tab_slot();
         self.sync_instance_documents();
@@ -859,6 +872,26 @@ impl App {
         modifiers: keyboard::Modifiers,
     ) -> Task<Message> {
         use shortcuts::ShortcutAction;
+
+        if self.tab.bookmarks.renaming.is_some() {
+            return if matches!(key, Key::Named(Named::Escape)) {
+                self.handle_escape()
+            } else {
+                Task::none()
+            };
+        }
+        if modifiers.is_empty()
+            && matches!(key, Key::Named(Named::F2))
+            && self.dialog.is_none()
+            && !self.tab.find.open
+            && !self.tab.annotation.is_text_editing()
+            && !self.tab.annotation.mode_open
+            && self.tab.crop.is_none()
+            && self.bookmarks_editable()
+            && let Some(id) = self.tab.bookmarks.selected
+        {
+            return self.begin_bookmark_rename(id);
+        }
 
         if self.tab.crop.is_some()
             && self.dialog.is_none()

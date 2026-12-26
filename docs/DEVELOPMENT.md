@@ -49,7 +49,7 @@ $env:FOLIO_TRACE = '.\scroll.trace'
 
 ## 本地打包、云端构建与发布
 
-普通推送不编译、不发版。发布前在 Cargo.toml 修改 folio 的三段版本号（如 0.5.2），用 cargo check 更新 Cargo.lock，一起提交并推送。版本必须高于历史标签，不重新上传已公开的同名版本。设置、Windows EXE、macOS 版本及压缩包都以此为准，不用流水号。可写 docs/releases/0.5.2.md 作为更新说明。
+普通推送不编译、不发版。发布前在 Cargo.toml 修改 folio 的三段版本号（如 0.5.2），用 cargo check 更新 Cargo.lock，一起提交并推送。版本必须高于历史标签，不重新上传已公开的同名版本。设置、Windows EXE、macOS 版本及压缩包都以此为准，不用流水号。所有版本更新说明只维护仓库根目录 CHANGELOG.md。平时直接维护下一版的 `## X.Y.Z` 段落；发布时 Cargo.toml 使用相同版本号，无需重命名更新说明。程序编译内嵌此文件，GitHub Release 自动提取该版本段落；缺少该版本的说明会阻止发版。
 
 - 本地：干净的 master 上先检查格式、测试和 Clippy。PowerShell 7 运行 `./scripts/package-windows.ps1`。会在独立目录打包、检查导出和 EXE 版本，输出 dist/Folio-Flow-v0.5.2-Windows-x64.zip 和对应 .sha256，不替换日用程序、不上传。macOS / Linux 在对应平台运行 `bash scripts/package-macos.sh --archive` 或 `bash scripts/package-linux.sh --archive`。
 - 云端：[Release → Run workflow](https://github.com/kelsoz/Folio-Flow/actions/workflows/release.yml)，选 master。留空只构建三平台附件；**填写准确标签如 v0.5.2 才会公开发布**。三平台通过后上传至草稿，再发布。若有同名草稿，检查并处理后再试。

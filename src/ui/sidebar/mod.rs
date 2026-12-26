@@ -14,7 +14,9 @@ use iced::advanced::renderer;
 use iced::advanced::widget::{self, Tree, Widget};
 use iced::advanced::{Clipboard, Shell};
 use iced::widget::canvas::Geometry;
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input, tooltip};
+use iced::widget::{
+    button, column, container, mouse_area, row, scrollable, space, text, text_input, tooltip,
+};
 use iced::{
     Center, Color, Element, Event, Fill, Length, Padding, Point, Rectangle, Size, Task, border,
     keyboard, mouse, window,
@@ -23,7 +25,7 @@ use iced::{
 #[cfg(test)]
 use crate::app::ViewMode;
 use crate::app::{App, Message as AppMessage};
-use crate::engine::{DocInfo, PageSize};
+use crate::engine::{DocInfo, OutlineItem, PageSize};
 use crate::ui::icon::Icon;
 use crate::ui::order::PageOrder;
 use crate::ui::theme::{self, Palette};
@@ -56,6 +58,12 @@ pub enum Message {
     ShowTab(Tab),
     ToggleOutline(usize),
     OpenOutline(usize),
+    ToggleAllOutline,
+    AddBookmark,
+    DeleteBookmark,
+    RenameBookmark(u64),
+    RenameInput(String),
+    RenameSubmit,
 }
 
 pub const HEADER: f32 = 56.0;
@@ -220,7 +228,7 @@ pub struct State {
     pages_size: Size,
     page_sizes: Vec<PageSize>,
     page_count: usize,
-    expanded: HashSet<usize>,
+    expanded: HashSet<u64>,
     rows: Vec<usize>,
     active: Option<usize>,
     /// Bookmark the user clicked. Kept while the view is still on its page, or
@@ -263,10 +271,10 @@ pub fn reset_scroll() -> Task<AppMessage> {
     }))
 }
 
-fn has_children(doc: &DocInfo, index: usize) -> bool {
-    doc.outline
+fn has_children(items: &[OutlineItem], index: usize) -> bool {
+    items
         .get(index + 1)
-        .is_some_and(|next| next.depth > doc.outline[index].depth)
+        .is_some_and(|next| next.depth > items[index].depth)
 }
 
 impl State {
@@ -288,9 +296,14 @@ impl State {
         self.followed_page = None;
     }
 
+    pub fn update_page_document(&mut self, doc: &DocInfo) {
+        self.page_count = doc.pages.len();
+        self.page_sizes = doc.pages.clone();
+    }
+
     pub fn update_document(&mut self, doc: &DocInfo) {
         self.expanded = if doc.outline.len() <= 60 {
-            (0..doc.outline.len()).collect()
+            doc.outline.iter().map(|item| item.id).collect()
         } else {
             HashSet::new()
         };
@@ -299,7 +312,7 @@ impl State {
         self.active = None;
         self.clicked = None;
         self.followed_page = None;
-        self.rebuild(doc);
+        self.rebuild(&doc.outline);
     }
 
     fn page_layout(&self, order: &PageOrder, document_order: &PageOrder) -> PageLayout {
@@ -359,34 +372,92 @@ impl State {
         }
     }
 
-    pub fn toggle(&mut self, doc: Option<&DocInfo>, index: usize) {
-        if !self.expanded.remove(&index) {
-            self.expanded.insert(index);
-        }
+    pub fn refresh_outline(&mut self, items: &[OutlineItem], selected: Option<usize>) {
+        self.clicked = selected;
+        self.active = selected;
+        self.followed_page = None;
+        self.rebuild(items);
+    }
 
-        if let Some(doc) = doc {
-            self.rebuild(doc);
+    pub fn toggle(&mut self, items: &[OutlineItem], index: usize) {
+        if let Some(item) = items.get(index) {
+            if !self.expanded.remove(&item.id) {
+                self.expanded.insert(item.id);
+            }
+            self.rebuild(items);
         }
     }
 
-    fn rebuild(&mut self, doc: &DocInfo) {
+    pub fn toggle_all_outline(&mut self, items: &[OutlineItem]) -> Task<AppMessage> {
+        let parents: Vec<_> = items
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| has_children(items, *i))
+            .map(|(_, item)| item.id)
+            .collect();
+        if parents.is_empty() {
+            return Task::none();
+        }
+        if parents.iter().any(|id| !self.expanded.contains(id)) {
+            self.expanded.extend(parents);
+        } else {
+            self.expanded.clear();
+        }
+        self.rebuild(items);
+        self.scroll_to_outline(self.active_row())
+    }
+
+    pub fn reveal_outline(&mut self, items: &[OutlineItem], index: usize) -> Task<AppMessage> {
+        let Some(item) = items.get(index) else {
+            return Task::none();
+        };
+        let mut depth = item.depth;
+        for parent in items[..index].iter().rev() {
+            if parent.depth < depth {
+                self.expanded.insert(parent.id);
+                depth = parent.depth;
+            }
+            if depth == 0 {
+                break;
+            }
+        }
+        self.select_outline(index);
+        self.rebuild(items);
+        self.scroll_to_outline(Some(index))
+    }
+
+    fn scroll_to_outline(&mut self, index: Option<usize>) -> Task<AppMessage> {
+        if let Some(pos) = index.and_then(|i| self.rows.iter().position(|r| *r == i)) {
+            let top = pos as f32 * OUTLINE_ROW;
+            if top < self.offset {
+                self.offset = top;
+            }
+            if top + OUTLINE_ROW > self.offset + self.height {
+                self.offset = top + OUTLINE_ROW - self.height;
+            }
+        }
+        self.outline_scroll_task()
+    }
+
+    fn rebuild(&mut self, items: &[OutlineItem]) {
         self.rows.clear();
         let mut hidden_below: Option<u16> = None;
-
-        for (index, item) in doc.outline.iter().enumerate() {
+        for (index, item) in items.iter().enumerate() {
             if let Some(depth) = hidden_below {
                 if item.depth > depth {
                     continue;
                 }
                 hidden_below = None;
             }
-
             self.rows.push(index);
-
-            if !self.expanded.contains(&index) {
+            if !self.expanded.contains(&item.id) {
                 hidden_below = Some(item.depth);
             }
         }
+        self.offset = self.offset.clamp(
+            0.0,
+            (self.rows.len() as f32 * OUTLINE_ROW + 8.0 - self.height).max(0.0),
+        );
     }
 
     pub fn select_outline(&mut self, index: usize) {
@@ -394,30 +465,43 @@ impl State {
         self.active = Some(index);
     }
 
+    pub fn clicked_outline(&self) -> Option<usize> {
+        self.clicked
+    }
+
+    #[cfg(test)]
     pub fn follow(&mut self, doc: Option<&DocInfo>, page: u32, pending: Option<u32>) {
+        self.follow_outline(doc.map(|doc| doc.outline.as_slice()), page, pending);
+    }
+
+    pub fn follow_outline(
+        &mut self,
+        items: Option<&[OutlineItem]>,
+        page: u32,
+        pending: Option<u32>,
+    ) {
         if let Some(index) = self.clicked {
-            let target = doc
-                .and_then(|doc| doc.outline.get(index))
-                .and_then(|item| item.page);
-            if let Some(target) = target
-                && (page == target || pending == Some(target))
-            {
-                self.active = Some(index);
-                if page == target {
-                    self.followed_page = Some(page);
+            if let Some(item) = items.and_then(|items| items.get(index)) {
+                let target = item.page;
+                if target.is_none()
+                    || target == Some(page)
+                    || (pending.is_some() && target == pending)
+                {
+                    self.active = Some(index);
+                    if target == Some(page) || target.is_none() {
+                        self.followed_page = Some(page);
+                    }
+                    return;
                 }
-                return;
             }
             self.clicked = None;
         }
-
         if self.followed_page == Some(page) {
             return;
         }
-
         self.followed_page = Some(page);
-        self.active = doc.and_then(|doc| {
-            doc.outline
+        self.active = items.and_then(|items| {
+            items
                 .iter()
                 .enumerate()
                 .filter(|(_, item)| item.page.is_some_and(|target| target <= page))
@@ -487,6 +571,34 @@ impl State {
 
     pub fn stop_scroll(&mut self) {
         self.wheel = None;
+    }
+
+    /// Apply a wheel delta directly, without elastic overscroll or animation.
+    /// The outline uses a different content height from the page grid.
+    pub fn scroll_without_inertia(
+        &mut self,
+        delta: f32,
+        order: &PageOrder,
+        document_order: &PageOrder,
+    ) -> Task<AppMessage> {
+        self.wheel = None;
+        self.trackpad_y.reset();
+        let maximum = if self.tab == Tab::Pages {
+            let layout = self.page_layout(order, document_order);
+            (layout.height - self.pages_size.height).max(0.0)
+        } else {
+            (self.rows.len() as f32 * OUTLINE_ROW + 8.0 - self.height).max(0.0)
+        };
+        self.offset = (self.offset + delta).clamp(0.0, maximum);
+        self.outline_scroll_task()
+    }
+
+    pub fn stop_scroll_immediately(
+        &mut self,
+        order: &PageOrder,
+        document_order: &PageOrder,
+    ) -> Task<AppMessage> {
+        self.scroll_without_inertia(0.0, order, document_order)
     }
 
     pub fn scrolling(&self) -> bool {
@@ -625,16 +737,24 @@ pub fn view(app: &App, width: f32) -> Element<'_, AppMessage> {
 
     let body: Element<'_, AppMessage> = match (app.tab.viewer.document(), state.tab) {
         (None, _) => empty(palette, lang.pick("尚未打开文档", "No document open")),
-        (Some(doc), Tab::Outline) if doc.outline.is_empty() => empty(
+        (Some(_), Tab::Outline) if app.tab.outline().is_empty() => empty(
             palette,
             lang.pick("此文档没有书签", "No bookmarks in this document"),
         ),
-        (Some(doc), Tab::Outline) => {
+        (Some(_), Tab::Outline) => {
             let active = state.active_row();
 
             list(state, palette, state.rows.len(), |row| {
                 let index = state.rows[row];
-                outline_row(state, palette, doc, index, active == Some(index))
+                outline_row(
+                    state,
+                    palette,
+                    app.tab.outline(),
+                    index,
+                    active == Some(index),
+                    app.tab.bookmarks.renaming.as_ref(),
+                    app.bookmarks_editable(),
+                )
             })
         }
         (Some(_), Tab::Pages) => pages::pages_view(app, width),
@@ -643,7 +763,7 @@ pub fn view(app: &App, width: f32) -> Element<'_, AppMessage> {
     let group_width = (width - 24.0).clamp(1.0, TAB_GROUP_WIDTH);
     let tab_width = (group_width - TAB_INSET * 2.0) / 2.0;
     let tab_height = TAB_GROUP_HEIGHT - TAB_INSET * 2.0;
-    let tab = |tab: Tab, label: &'static str| {
+    let tab = |tab: Tab, label: &'static str| -> Element<'_, AppMessage> {
         let active = state.tab == tab;
         let color = if active {
             palette.on_accent
@@ -651,26 +771,33 @@ pub fn view(app: &App, width: f32) -> Element<'_, AppMessage> {
             palette.muted
         };
 
-        let btn = button(
-            container(text(label).size(theme::TEXT_CHROME).color(color))
-                .width(Fill)
-                .height(Fill)
-                .align_x(Center)
-                .align_y(Center),
-        )
-        .padding(0)
-        .width(tab_width)
-        .height(tab_height)
-        .on_press(AppMessage::Sidebar(Message::ShowTab(tab)))
-        .style(move |_, status| {
-            let mut style = theme::ghost_button(palette, status, false);
-            if active {
-                style.background = None;
-            }
-            style.border = border::rounded(palette.radii().tab);
-            style
-        });
-        crate::ui::tactile::press_bounce(btn)
+        let content = container(text(label).size(theme::TEXT_CHROME).color(color))
+            .width(Fill)
+            .height(Fill)
+            .align_x(Center)
+            .align_y(Center);
+        if tab == Tab::Outline {
+            mouse_area(container(content).width(tab_width).height(tab_height))
+                .on_press(AppMessage::Sidebar(Message::ShowTab(tab)))
+                .on_double_click(AppMessage::Sidebar(Message::ToggleAllOutline))
+                .interaction(mouse::Interaction::Pointer)
+                .into()
+        } else {
+            let btn = button(content)
+                .padding(0)
+                .width(tab_width)
+                .height(tab_height)
+                .on_press(AppMessage::Sidebar(Message::ShowTab(tab)))
+                .style(move |_, status| {
+                    let mut style = theme::ghost_button(palette, status, false);
+                    if active {
+                        style.background = None;
+                    }
+                    style.border = border::rounded(palette.radii().tab);
+                    style
+                });
+            crate::ui::tactile::press_bounce(btn)
+        }
     };
 
     let active_tab = Some(match state.tab {
@@ -748,7 +875,18 @@ fn footer_bar(app: &App) -> Element<'_, AppMessage> {
     let lang = app.language;
     let doc = app.tab.viewer.document();
     let editable = doc.is_some() && app.tab.opening.is_none() && !app.document_busy();
-    let can_delete = editable && app.can_delete();
+    let outline = app.sidebar.tab == Tab::Outline;
+    let editable = if outline {
+        app.bookmarks_editable()
+    } else {
+        editable
+    };
+    let can_delete = editable
+        && if outline {
+            app.tab.bookmarks.selected.is_some()
+        } else {
+            app.can_delete()
+        };
 
     let footer_icon_button = |icon: Icon,
                               size: f32,
@@ -774,15 +912,31 @@ fn footer_bar(app: &App) -> Element<'_, AppMessage> {
     let insert_btn = footer_icon_button(
         Icon::CirclePlus,
         16.0,
-        lang.pick("在当前页后插入空白页", "Insert blank page after current"),
-        editable.then_some(AppMessage::InsertBlankPage),
+        if outline {
+            lang.pick("添加书签", "Add bookmark")
+        } else {
+            lang.pick("在当前页后插入空白页", "Insert blank page after current")
+        },
+        editable.then_some(if outline {
+            AppMessage::Sidebar(Message::AddBookmark)
+        } else {
+            AppMessage::InsertBlankPage
+        }),
     );
 
     let delete_btn = footer_icon_button(
         Icon::Delete,
         15.0,
-        lang.pick("删除当前页", "Delete current page"),
-        can_delete.then_some(AppMessage::DeletePages),
+        if outline {
+            lang.pick("删除书签", "Delete bookmark")
+        } else {
+            lang.pick("删除当前页", "Delete current page")
+        },
+        can_delete.then_some(if outline {
+            AppMessage::Sidebar(Message::DeleteBookmark)
+        } else {
+            AppMessage::DeletePages
+        }),
     );
 
     let total_label = if doc.is_some() {
@@ -1162,14 +1316,16 @@ fn list<'a>(
 fn outline_row<'a>(
     state: &State,
     palette: Palette,
-    doc: &'a DocInfo,
+    items: &'a [OutlineItem],
     index: usize,
     active: bool,
+    rename: Option<&'a crate::app::bookmarks::Rename>,
+    editable: bool,
 ) -> Element<'a, AppMessage> {
-    let item = &doc.outline[index];
+    let item = &items[index];
 
-    let disclosure: Element<'a, AppMessage> = if has_children(doc, index) {
-        let icon = if state.expanded.contains(&index) {
+    let disclosure: Element<'a, AppMessage> = if has_children(items, index) {
+        let icon = if state.expanded.contains(&item.id) {
             Icon::ChevronDown
         } else {
             Icon::ChevronRight
@@ -1184,15 +1340,38 @@ fn outline_row<'a>(
         space().width(18).into()
     };
 
-    let label = container(
-        text(item.title.as_str())
+    let label: Element<'a, AppMessage> = if let Some(rename) =
+        rename.filter(|rename| rename.id == item.id)
+    {
+        text_input("", &rename.value)
+            .id(crate::app::bookmarks::BookmarkSession::FIELD)
+            .on_input(|value| AppMessage::Sidebar(Message::RenameInput(value)))
+            .on_submit(AppMessage::Sidebar(Message::RenameSubmit))
+            .padding([1, 2])
             .size(theme::TEXT_UI)
-            .wrapping(text::Wrapping::None),
-    )
-    .width(Fill)
-    .height(Fill)
-    .align_y(Center)
-    .clip(true);
+            .width(Fill)
+            .style(move |_, status| theme::input(palette, status))
+            .into()
+    } else {
+        let label = container(
+            text(item.title.as_str())
+                .size(theme::TEXT_UI)
+                .shaping(text::Shaping::Advanced)
+                .wrapping(text::Wrapping::None),
+        )
+        .width(Fill)
+        .height(Fill)
+        .align_y(Center)
+        .clip(true);
+        let label = mouse_area(label).on_press(AppMessage::Sidebar(Message::OpenOutline(index)));
+        if editable {
+            label
+                .on_double_click(AppMessage::Sidebar(Message::RenameBookmark(item.id)))
+                .into()
+        } else {
+            label.into()
+        }
+    };
 
     let number = item.page.map(|page| {
         container(
@@ -1218,8 +1397,8 @@ fn outline_row<'a>(
     .width(Fill)
     .height(OUTLINE_ROW)
     .on_press_maybe(
-        item.page
-            .map(|_| AppMessage::Sidebar(Message::OpenOutline(index))),
+        (!rename.is_some_and(|r| r.id == item.id))
+            .then_some(AppMessage::Sidebar(Message::OpenOutline(index))),
     )
     .style(move |_, status| theme::row_button(palette, status, active))
     .into()
@@ -1248,13 +1427,57 @@ mod tests {
             ],
             outline: pages
                 .iter()
-                .map(|page| crate::engine::OutlineItem {
+                .enumerate()
+                .map(|(id, page)| crate::engine::OutlineItem {
+                    id: id as u64,
                     title: String::new(),
                     depth: 0,
                     page: *page,
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn bookmark_tab_toggle_all_expands_then_collapses_nested_items() {
+        let items = vec![
+            OutlineItem {
+                id: 10,
+                title: "Root".into(),
+                depth: 0,
+                page: Some(0),
+            },
+            OutlineItem {
+                id: 11,
+                title: "Child".into(),
+                depth: 1,
+                page: Some(1),
+            },
+            OutlineItem {
+                id: 12,
+                title: "Grandchild".into(),
+                depth: 2,
+                page: Some(2),
+            },
+            OutlineItem {
+                id: 20,
+                title: "Second".into(),
+                depth: 0,
+                page: Some(3),
+            },
+        ];
+        let mut state = State::default();
+        state.rebuild(&items);
+        assert_eq!(state.rows, vec![0, 3]);
+        let _ = state.toggle_all_outline(&items);
+        assert_eq!(state.rows, vec![0, 1, 2, 3]);
+        state.select_outline(2);
+        let _ = state.toggle_all_outline(&items);
+        assert_eq!(state.rows, vec![0, 3]);
+        assert_eq!(state.clicked_outline(), Some(2));
+        assert_eq!(state.active_row(), Some(0));
+        let _ = state.toggle_all_outline(&items);
+        assert_eq!(state.active_row(), Some(2));
     }
 
     #[test]

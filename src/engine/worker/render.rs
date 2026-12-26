@@ -82,6 +82,7 @@ impl<'p> Session<'_, 'p> {
                     doc: doc_id,
                     key,
                     bitmap,
+                    lcd_text,
                 });
             }
             return;
@@ -113,6 +114,7 @@ impl<'p> Session<'_, 'p> {
                 doc: doc_id,
                 key,
                 bitmap,
+                lcd_text,
             });
         }
 
@@ -251,11 +253,20 @@ pub(super) struct Region {
 pub(super) fn render(page: &PdfPage, region: Region, lcd_text: bool) -> Option<Bitmap> {
     let mut rgba = vec![0xff_u8; region.width as usize * region.height as usize * 4];
 
+    // PDFium deliberately suppresses LCD subpixel text on alpha-bearing
+    // destination bitmaps. Chrome uses an opaque BGRx target on ordinary
+    // pages; keep BGRA when transparency requires compositing.
+    let lcd_bitmap = lcd_text && !page.has_transparency();
+    let format = if lcd_bitmap {
+        PdfBitmapFormat::BGRx
+    } else {
+        PdfBitmapFormat::BGRA
+    };
     {
         let mut bitmap = PdfBitmap::from_bytes(
             region.width as Pixels,
             region.height as Pixels,
-            PdfBitmapFormat::BGRA,
+            format,
             &mut rgba,
         )
         .ok()?;
@@ -271,6 +282,14 @@ pub(super) fn render(page: &PdfPage, region: Region, lcd_text: bool) -> Option<B
 
         page.render_into_bitmap_with_config(&mut bitmap, &config)
             .ok()?;
+    }
+
+    if lcd_bitmap {
+        // BGRx's fourth byte is padding, not alpha. Always hand the GPU
+        // opaque RGBA regardless of how PDFium populated that byte.
+        for [_, _, _, alpha] in rgba.as_chunks_mut::<4>().0 {
+            *alpha = 255;
+        }
     }
 
     Some(Bitmap {

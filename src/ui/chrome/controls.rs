@@ -10,7 +10,7 @@ use crate::app::{App, Message, ToolbarControl, ViewMode, WindowAction};
 use crate::ui::icon::Icon;
 use crate::ui::organizer;
 use crate::ui::theme::{self, Palette};
-use crate::ui::viewer::{Fit, MAX_ZOOM, MIN_ZOOM};
+use crate::ui::viewer::{Fit, MIN_ZOOM};
 
 use super::drag::block_window_drag;
 use super::{
@@ -260,14 +260,15 @@ pub(super) fn read_tools_at(
                 let zoom = app.tab.viewer.zoom();
                 let readout = format!("{:.0}%", zoom * 100.0);
                 if show_slider {
-                    let zoom_slider = slider(MIN_ZOOM..=MAX_ZOOM, zoom, Message::ZoomTo)
-                        .step(0.01_f32)
-                        // Ctrl+click jumps here. On macOS the same gesture is Command+click.
-                        .default(1.0_f32)
-                        .on_release(Message::ToolbarSliderReleased(ToolbarControl::Zoom))
-                        .width(SLIDER_WIDTH)
-                        .height(24)
-                        .style(move |_, status| slider_style(palette, status));
+                    let zoom_slider =
+                        slider(MIN_ZOOM..=app.tab.viewer.max_zoom(), zoom, Message::ZoomTo)
+                            .step(0.01_f32)
+                            // Ctrl+click jumps here. On macOS the same gesture is Command+click.
+                            .default(1.0_f32)
+                            .on_release(Message::ToolbarSliderReleased(ToolbarControl::Zoom))
+                            .width(SLIDER_WIDTH)
+                            .height(24)
+                            .style(move |_, status| slider_style(palette, status));
 
                     tools = tools.push(labeled_slider(
                         app,

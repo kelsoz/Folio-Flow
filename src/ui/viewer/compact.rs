@@ -119,6 +119,7 @@ impl Viewer {
             .iter()
             .map(|(_, tile)| &tile.handle)
             .chain(self.thumbnails.iter().map(|(_, handle)| handle))
+            .chain(self.original_thumbnails.iter().map(|(_, handle)| handle))
         {
             if !matches!(handle, Handle::Rgba { .. })
                 || !(MIN_IMAGE..=4 * 1024 * 1024).contains(&bytes(handle))
@@ -150,6 +151,11 @@ impl Viewer {
             .iter_mut()
             .map(|(_, tile)| &mut tile.handle)
             .chain(self.thumbnails.iter_mut().map(|(_, handle)| handle))
+            .chain(
+                self.original_thumbnails
+                    .iter_mut()
+                    .map(|(_, handle)| handle),
+            )
         {
             if let Some(packed) = result.0.remove(&handle.id()) {
                 *handle = packed;

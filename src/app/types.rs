@@ -103,6 +103,7 @@ impl<T> std::fmt::Debug for Once<T> {
 pub(super) enum UndoEntry {
     PageEdit,
     Annotation,
+    Bookmark,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -349,6 +350,7 @@ pub enum Message {
     SetLanguage(Language),
     ShowSettings,
     ShowAbout,
+    ShowChangelog,
     ShowHiddenOptions,
     SetChromeStyle(theme::ChromeStyle),
     SetFontRendering(FontRendering),
@@ -357,6 +359,10 @@ pub enum Message {
     SetLeftButton(LeftButtonHabit),
     SetAccentStyle(AccentStyle),
     ToggleVrrCompat,
+    ToggleHighZoom,
+    ToggleScrollInertia,
+    TogglePageNightMode,
+    TogglePortableMode,
     ToggleRemember,
     ToggleOpenInTabs,
     WindowFocus(bool),

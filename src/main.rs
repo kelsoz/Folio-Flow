@@ -180,8 +180,10 @@ fn main() -> iced::Result {
         }
     }
 
-    let repair_assoc =
-        !cfg!(debug_assertions) && options.screenshot.is_none() && options.scroll_test.is_none();
+    let repair_assoc = !cfg!(debug_assertions)
+        && !preferences::portable_mode_active()
+        && options.screenshot.is_none()
+        && options.scroll_test.is_none();
 
     options.scale_factor = display_scale_factor();
 

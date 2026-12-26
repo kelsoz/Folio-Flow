@@ -1385,35 +1385,34 @@ unsafe extern "system" fn frame_subclass(
     }
 
     if message == WM_DPICHANGED {
+        // The suggested rectangle belongs to the monitor which triggered this
+        // DPI transition. Capture it before winit resizes/nudges the window:
+        // querying GetWindowRect afterwards can select the previous monitor
+        // when the new-DPI extent spills back across the shared edge.
+        let suggested = (lparam.0 != 0).then(|| unsafe { *(lparam.0 as *const RECT) });
+        let target = suggested.and_then(|r| dpi_target_monitor(hwnd, r, wparam.0 as u32 & 0xffff));
         let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
-        // Guard against `winit` scaling a window larger than the target monitor's
-        // work area when dragged across monitors with different resolutions/DPIs.
         unsafe {
-            if !IsZoomed(hwnd).as_bool() {
+            let presenting = !GetPropW(hwnd, FRAME_PRESENTATION).is_invalid();
+            if !IsZoomed(hwnd).as_bool()
+                && !presenting
+                && let Some((suggested, target, work)) = target
+            {
+                use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromRect};
                 let mut rect = RECT::default();
-                if GetWindowRect(hwnd, &mut rect).is_ok()
-                    && let Some(work) = work_area_for(&rect)
-                {
-                    let w = rect.right - rect.left;
-                    let h = rect.bottom - rect.top;
-                    let max_w = (work.right - work.left).max(560);
-                    let max_h = (work.bottom - work.top).max(380);
-                    if w > max_w || h > max_h {
-                        let clamped_w = w.min(max_w);
-                        let clamped_h = h.min(max_h);
-                        let x = rect
-                            .left
-                            .clamp(work.left, (work.right - clamped_w).max(work.left));
-                        let y = rect
-                            .top
-                            .clamp(work.top, (work.bottom - clamped_h).max(work.top));
+                if GetWindowRect(hwnd, &mut rect).is_ok() {
+                    let on_target = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) == target;
+                    if let Some(fit) = fit_dpi_window_rect(rect, suggested, work, on_target) {
+                        // Respect the target monitor and Windows' suggested
+                        // position; never clamp to the monitor picked from the
+                        // *post*-resize rectangle.
                         let _ = SetWindowPos(
                             hwnd,
                             None,
-                            x,
-                            y,
-                            clamped_w,
-                            clamped_h,
+                            fit.left,
+                            fit.top,
+                            fit.right - fit.left,
+                            fit.bottom - fit.top,
                             SWP_NOZORDER | SWP_NOACTIVATE,
                         );
                     }
@@ -1704,27 +1703,101 @@ pub(crate) fn frame_hit_test(
     }
 }
 
+/// Resolve the DPI message's target from the suggested rect. If that
+/// rect straddles displays and its majority monitor has the wrong DPI,
+/// prefer the cursor monitor when that has the new DPI; this handles a
+/// large titlebar window dragged to a smaller/higher-DPI external display.
 #[cfg(windows)]
-fn work_area_for(
-    rect: &windows::Win32::Foundation::RECT,
-) -> Option<windows::Win32::Foundation::RECT> {
+fn dpi_target_monitor(
+    hwnd: windows::Win32::Foundation::HWND,
+    suggested: windows::Win32::Foundation::RECT,
+    dpi: u32,
+) -> Option<(
+    windows::Win32::Foundation::RECT,
+    windows::Win32::Graphics::Gdi::HMONITOR,
+    windows::Win32::Foundation::RECT,
+)> {
+    use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+        GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
+        MonitorFromPoint, MonitorFromRect, MonitorFromWindow,
     };
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-    unsafe {
-        let monitor = MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST);
-        if monitor.is_invalid() {
-            return None;
-        }
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
+    let matching_dpi = |monitor: HMONITOR| {
+        let mut x = 0;
+        let mut y = 0;
+        !monitor.is_invalid()
+            && unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_ok() }
+            && x == dpi
+    };
+    let suggested_monitor = unsafe { MonitorFromRect(&suggested, MONITOR_DEFAULTTONEAREST) };
+    let current_monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) };
+    let target = if matching_dpi(suggested_monitor) {
+        suggested_monitor
+    } else if matching_dpi(current_monitor) {
+        current_monitor
+    } else {
+        let mut cursor = POINT::default();
+        let cursor_monitor = if unsafe { GetCursorPos(&mut cursor).is_ok() } {
+            unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL) }
+        } else {
+            HMONITOR::default()
         };
-        GetMonitorInfoW(monitor, &mut info)
-            .as_bool()
-            .then_some(info.rcWork)
+        if matching_dpi(cursor_monitor) {
+            cursor_monitor
+        } else {
+            suggested_monitor
+        }
+    };
+    if target.is_invalid() {
+        return None;
     }
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let work: RECT = if unsafe { GetMonitorInfoW(target, &mut info).as_bool() } {
+        info.rcWork
+    } else {
+        return None;
+    };
+    Some((suggested, target, work))
+}
+
+/// A correctly positioned, fitting window is left alone. If winit chose
+/// the wrong monitor, use the DPI message's suggested origin; otherwise
+/// preserve its post-DPI position (including its cursor-anchored drag bias).
+#[cfg(windows)]
+pub(crate) fn fit_dpi_window_rect(
+    actual: windows::Win32::Foundation::RECT,
+    suggested: windows::Win32::Foundation::RECT,
+    work: windows::Win32::Foundation::RECT,
+    on_target: bool,
+) -> Option<windows::Win32::Foundation::RECT> {
+    use windows::Win32::Foundation::RECT;
+    let width = actual.right - actual.left;
+    let height = actual.bottom - actual.top;
+    let max_w = work.right - work.left;
+    let max_h = work.bottom - work.top;
+    if width <= 0 || height <= 0 || max_w <= 0 || max_h <= 0 {
+        return None;
+    }
+    if on_target && width <= max_w && height <= max_h {
+        return None;
+    }
+    let width = width.min(max_w);
+    let height = height.min(max_h);
+    let anchor = if on_target { actual } else { suggested };
+    let left = anchor.left.clamp(work.left, work.right - width);
+    let top = anchor.top.clamp(work.top, work.bottom - height);
+    Some(RECT {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    })
 }
 
 #[cfg(windows)]

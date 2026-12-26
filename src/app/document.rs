@@ -182,11 +182,15 @@ impl App {
         let double_page = self.tab.viewer.is_double_page();
         let remember = self.remember_reading;
         let reading_path = self.reading_path.clone();
+        let high_zoom = self.hidden.high_zoom;
+        let scroll_inertia = self.hidden.scroll_inertia;
 
         Box::new(move |doc| {
             let mut viewer = Viewer::default();
             let mut sidebar = sidebar::State::default();
 
+            viewer.set_high_zoom(high_zoom);
+            viewer.set_scroll_inertia(scroll_inertia);
             viewer.set_double_page(double_page);
             viewer.set_scale_factor(scale_factor);
             viewer.set_viewport(viewport);
@@ -207,13 +211,8 @@ impl App {
                 None
             };
             let image = crate::formats::is_image(&doc.path);
-            let organizer = !image
-                && (options.organizer
-                    || if let Some(layout) = defaults.layout {
-                        layout == DefaultLayout::Organizer
-                    } else {
-                        position.is_none() && current_organizer
-                    });
+            let organizer =
+                !image && (options.organizer || defaults.layout == Some(DefaultLayout::Organizer));
             if !image && let Some(open) = defaults.sidebar_open {
                 sidebar.open = open && !organizer;
                 let insets = theme::reader_insets_with_top(
@@ -236,11 +235,10 @@ impl App {
                 &mut options,
                 doc.clone(),
                 defaults,
-                position.is_some(),
             );
             let remembered_page = position.as_ref().map(|position| position.page);
             if let Some(position) = position {
-                viewer.restore_reading_position(&defaults.merge_position(position));
+                viewer.restore_reading_progress(&position);
             }
 
             let mut order = PageOrder::default();
@@ -516,6 +514,7 @@ impl App {
     }
 
     pub(super) fn request_leave(&mut self, action: LeaveAction) -> Task<Message> {
+        self.commit_bookmark_rename();
         if self.document_busy() || self.tab.opening.is_some() {
             self.notify(
                 self.language.pick(
@@ -596,6 +595,7 @@ impl App {
         self.sidebar.clear_document();
         self.tab.organizer.set_document(0);
         self.tab.annotation.clear_document();
+        self.tab.bookmarks = bookmarks::BookmarkSession::default();
         self.tab.undo_timeline.clear();
         self.tab.redo_timeline.clear();
         self.gesture.annotation_consumed_press = false;
@@ -1218,8 +1218,18 @@ impl App {
                 self.tab.engine.want(doc.id, wanted);
                 self.tab.last_wanted = Some((doc.id, last));
             }
-            self.sidebar
-                .follow(Some(&doc), page, self.tab.viewer.navigation_page());
+            if self.tab.bookmarks.renaming.is_none() {
+                self.sidebar.follow_outline(
+                    Some(self.tab.outline()),
+                    page,
+                    self.tab.viewer.navigation_page(),
+                );
+                self.tab.bookmarks.selected = self
+                    .sidebar
+                    .clicked_outline()
+                    .and_then(|index| self.tab.outline().get(index))
+                    .map(|item| item.id);
+            }
         } else {
             self.tab.last_wanted = None;
         }

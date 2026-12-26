@@ -278,6 +278,7 @@ fn recycling_an_edited_document_keeps_its_content_and_returns_to_idle() {
         scratch: None,
         haystacks: vec![None, None, None],
         source_outline: Vec::new(),
+        bookmark_sources: vec![0, 1, 2],
         source_title: String::new(),
         info,
         shared: &shared,
@@ -309,21 +310,25 @@ fn recycling_an_edited_document_keeps_its_content_and_returns_to_idle() {
 fn hide_empty_leaf_outline_keeps_parents_and_drops_empty_leaves() {
     let mut outline = vec![
         OutlineItem {
+            id: 0,
             title: "Chapter".into(),
             depth: 0,
             page: None,
         },
         OutlineItem {
+            id: 0,
             title: "Section".into(),
             depth: 1,
             page: Some(0),
         },
         OutlineItem {
+            id: 0,
             title: "Orphan".into(),
             depth: 0,
             page: None,
         },
         OutlineItem {
+            id: 0,
             title: "Kept".into(),
             depth: 0,
             page: Some(2),
@@ -365,4 +370,30 @@ fn grouped_tile_budget_is_bounded_at_every_page_width() {
                 <= 24 * 1024 * 1024
         );
     }
+}
+
+#[test]
+fn opaque_sharp_text_uses_real_lcd_subpixels() {
+    let pdfium = pdfium().as_ref().unwrap();
+    let path = crate::engine::tests::fixture_path();
+    let doc = pdfium.load_pdf_from_file(&path, None).unwrap();
+    let page = doc.pages().get(0).unwrap();
+    assert!(!page.has_transparency());
+    let region = || super::render::Region {
+        page_width: 816,
+        page_height: 1056,
+        x: 0,
+        y: 0,
+        width: 816,
+        height: 512,
+    };
+    let full = super::render::render(&page, region(), false).unwrap();
+    let sharp = super::render::render(&page, region(), true).unwrap();
+    assert_eq!(full.rgba.len(), sharp.rgba.len());
+    assert!(sharp.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+    #[cfg(windows)]
+    assert_ne!(
+        full.rgba, sharp.rgba,
+        "LCD rendering must change actual pixels"
+    );
 }

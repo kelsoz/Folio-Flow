@@ -93,6 +93,7 @@ pub(crate) struct TabSession {
     pub viewer_order: PageOrder,
     pub organizer: organizer::State,
     pub annotation: AnnotationState,
+    pub(crate) bookmarks: super::bookmarks::BookmarkSession,
     pub crop: Option<ui::crop::CropSession>,
     pub page_input: String,
     pub find: Find,
@@ -146,6 +147,28 @@ impl TabSessions {
 
     pub(super) fn viewer_mut(&mut self, id: TabId) -> Option<&mut Viewer> {
         self.loaded.get_mut(&id).map(|session| &mut session.viewer)
+    }
+
+    pub(super) fn set_reader_options(&mut self, high_zoom: bool, inertia: bool) {
+        for session in self.loaded.values_mut().chain(self.welcome.iter_mut()) {
+            session.viewer.set_high_zoom(high_zoom);
+            session.viewer.set_scroll_inertia(inertia);
+            if !inertia {
+                session.organizer.clamp(session.viewer.page_count());
+            }
+        }
+    }
+
+    pub(super) fn set_font_rendering(&mut self, rendering: FontRendering) {
+        for session in self.loaded.values_mut().chain(self.welcome.iter_mut()) {
+            session.set_font_rendering(rendering);
+        }
+    }
+
+    pub(super) fn set_page_night_mode(&mut self, enabled: bool) {
+        for session in self.loaded.values_mut().chain(self.welcome.iter_mut()) {
+            session.set_page_night_mode(enabled);
+        }
     }
 
     fn bind_welcome(&mut self, id: TabId) {
@@ -236,6 +259,20 @@ pub(super) fn spawn_engine_for_tab(
 }
 
 impl TabSession {
+    fn set_font_rendering(&mut self, rendering: FontRendering) {
+        if self.engine.set_lcd_text(rendering == FontRendering::Sharp) {
+            self.viewer.invalidate_tiles();
+            self.last_wanted = None;
+        }
+    }
+
+    fn set_page_night_mode(&mut self, enabled: bool) {
+        if self.viewer.page_night_mode() != enabled {
+            self.viewer.set_page_night_mode(enabled);
+            self.last_wanted = None;
+        }
+    }
+
     pub(super) fn fresh(
         runtime: TabRuntime,
         viewer: Viewer,
@@ -250,6 +287,7 @@ impl TabSession {
             viewer_order: PageOrder::default(),
             organizer: organizer::State::default(),
             annotation: AnnotationState::default(),
+            bookmarks: super::bookmarks::BookmarkSession::default(),
             crop: None,
             page_input: String::new(),
             find: Find::default(),
@@ -275,7 +313,16 @@ impl TabSession {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.viewer.document().is_some() && (self.edits.dirty() || self.annotation.is_dirty())
+        self.viewer.document().is_some()
+            && (self.edits.dirty() || self.annotation.is_dirty() || self.bookmarks.dirty())
+    }
+
+    pub(crate) fn outline(&self) -> &[engine::OutlineItem] {
+        let original = self
+            .viewer
+            .document()
+            .map_or(&[][..], |doc| doc.outline.as_slice());
+        self.bookmarks.items(original)
     }
 
     pub(super) fn annotation_snapshot(
@@ -607,6 +654,7 @@ impl App {
     }
 
     fn deactivate_tab(&mut self) {
+        self.commit_bookmark_rename();
         if self.tab.annotation.commit_text_edit() {
             self.record_annotation_undo();
         }
@@ -623,6 +671,9 @@ impl App {
         );
         let mut fresh_viewer = Viewer::default();
         fresh_viewer.set_wheel_zoom_default(self.hidden.wheel_behavior == WheelBehavior::Zoom);
+        fresh_viewer.set_high_zoom(self.hidden.high_zoom);
+        fresh_viewer.set_scroll_inertia(self.hidden.scroll_inertia);
+        fresh_viewer.set_page_night_mode(self.hidden.page_night_mode && self.palette.is_dark);
         if let Some(scale) = self.options.scale_factor {
             fresh_viewer.set_scale_factor(scale);
         }
@@ -670,6 +721,7 @@ impl App {
 
         if let Some(doc) = self.document().cloned() {
             self.sidebar.update_document(&doc);
+            self.refresh_bookmarks();
             self.sidebar
                 .clamp_pages(&self.tab.order, &self.tab.viewer_order);
         } else {
@@ -690,6 +742,10 @@ impl App {
         self.motion.set_find(self.tab.find.open);
         self.sync_reader_viewport();
         self.refresh_page_input();
+        self.tab.viewer.set_high_zoom(self.hidden.high_zoom);
+        self.tab
+            .viewer
+            .set_scroll_inertia(self.hidden.scroll_inertia);
         self.sync_wheel_zoom();
         self.touch_active_tab_seq();
         self.sync_active_tab_slot();
@@ -776,9 +832,11 @@ impl App {
     pub(crate) fn import_loaded_tab(
         &mut self,
         slot: TabSlot,
-        session: TabSession,
+        mut session: TabSession,
         select: bool,
     ) -> Task<Message> {
+        session.set_font_rendering(self.hidden.font_rendering);
+        session.set_page_night_mode(self.hidden.page_night_mode && self.palette.is_dark);
         let mut slot = slot;
         // A tear-off collapses the source chip to width 0. The destination
         // must show that chip again; a zero weight is filtered out of the bar.
@@ -1049,6 +1107,7 @@ impl App {
     }
 
     pub(super) fn request_close_tab(&mut self, index: usize) -> Task<Message> {
+        self.commit_bookmark_rename();
         if index >= self.tab_slots.len() || self.tab_slots[index].closing {
             return Task::none();
         }

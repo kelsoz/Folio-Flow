@@ -41,15 +41,11 @@ impl App {
     }
 
     pub(super) fn show_dialog(&mut self, kind: dialog::Kind) {
-        if !matches!(
-            kind,
-            dialog::Kind::Settings
-                | dialog::Kind::About
-                | dialog::Kind::HiddenOptions
-                | dialog::Kind::Password
-        ) && (self.document_busy()
-            || self.tab.opening.is_some()
-            || self.document().is_none_or(|doc| doc.pages.is_empty()))
+        if !kind.is_preferences()
+            && kind != dialog::Kind::Password
+            && (self.document_busy()
+                || self.tab.opening.is_some()
+                || self.document().is_none_or(|doc| doc.pages.is_empty()))
         {
             return;
         }
@@ -68,6 +64,13 @@ impl App {
             .and_then(|doc| std::fs::metadata(&doc.path).ok())
             .map(|metadata| metadata.len());
         self.dialog = Some(state);
+        // The welcome screen deliberately starts on CPU. A settings page is
+        // also interactive content, even when no PDF is open. Prepare DX12
+        // off-thread after the next successful settings frame.
+        #[cfg(windows)]
+        if kind.is_preferences() {
+            iced_winit::request_settings_acceleration(self.window_rt.id);
+        }
         self.dialog_motion = Tween::new(0.0);
         self.dialog_motion
             .retarget(1.0, crate::motion::duration::DIALOG_OPEN);
@@ -281,18 +284,23 @@ impl App {
         }
         let preset = dialog.smart_preset;
         let annotations = self.annotation_export_snapshot();
-        let use_source = !self.is_dirty();
+        let bookmarks = self.tab.bookmarks.snapshot();
+        let use_source = !self.tab.edits.dirty() && !self.tab.annotation.is_dirty();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let request =
-            self.tab
-                .engine
-                .smart_prepare(preset, use_source, annotations.clone(), cancel.clone());
+        let request = self.tab.engine.smart_prepare_with_edits(
+            preset,
+            use_source,
+            annotations.clone(),
+            cancel.clone(),
+            bookmarks.clone(),
+        );
         if let Some(dialog) = &mut self.dialog {
             dialog.smart_stage = Some(dialog::SmartStage {
                 request,
                 doc: doc.id,
                 preset,
                 annotations,
+                bookmarks,
                 cancel,
                 progress: None,
                 result: None,
@@ -341,6 +349,7 @@ impl App {
                 d.kind,
                 dialog::Kind::Settings
                     | dialog::Kind::About
+                    | dialog::Kind::Changelog
                     | dialog::Kind::HiddenOptions
                     | dialog::Kind::Leave
                     | dialog::Kind::Password
@@ -534,7 +543,8 @@ impl App {
             return;
         }
         let annotations = self.annotation_export_snapshot();
-        let use_source = !self.is_dirty();
+        let bookmarks = self.tab.bookmarks.snapshot();
+        let use_source = !self.tab.edits.dirty() && !self.tab.annotation.is_dirty();
         let mut prepared = None;
         if let dialog::Operation::SmartCompress(preset) = operation
             && let Some(stage) = self.dialog.as_ref().and_then(|d| d.smart_stage.as_ref())
@@ -543,6 +553,7 @@ impl App {
             if stage.doc != doc
                 || stage.preset != preset
                 || stage.annotations != annotations
+                || stage.bookmarks != bookmarks
                 || self.document().is_none_or(|doc| {
                     result.stamp != engine::smart_compression::source_stamp(&doc.path)
                 })
@@ -577,33 +588,39 @@ impl App {
             .document()
             .map_or(0, |current| current.pages.len() as u32);
         let job_path = path.clone();
-        let request =
-            match operation {
-                dialog::Operation::Markdown => self.tab.engine.export_markdown_pages(path, pages),
-                dialog::Operation::Pdf => {
-                    let target_pages = pages.unwrap_or_else(|| (0..page_count).collect());
-                    self.tab
-                        .engine
-                        .extract_with_annotations(path, target_pages, Some(annotations))
-                }
-                dialog::Operation::Compact => self
-                    .tab
+        let request = match operation {
+            dialog::Operation::Markdown => self.tab.engine.export_markdown_pages(path, pages),
+            dialog::Operation::Pdf => {
+                let target_pages = pages.unwrap_or_else(|| (0..page_count).collect());
+                self.tab
                     .engine
-                    .compact_with_annotations(path, Some(annotations)),
-                dialog::Operation::SmartCompress(preset) => {
-                    if let Some(prepared) = prepared {
-                        self.tab.engine.publish_smart(path, prepared)
-                    } else {
-                        self.tab
-                            .engine
-                            .smart_compress(path, preset, use_source, Some(annotations))
-                    }
-                }
-                dialog::Operation::Raster(settings) => self
-                    .tab
+                    .extract_with_annotations(path, target_pages, Some(annotations))
+            }
+            dialog::Operation::Compact => {
+                self.tab
                     .engine
-                    .export_raster_with_annotations(path, settings, pages, Some(annotations)),
-            };
+                    .compact_with_edits(path, Some(annotations), bookmarks, use_source)
+            }
+            dialog::Operation::SmartCompress(preset) => {
+                if let Some(prepared) = prepared {
+                    self.tab.engine.publish_smart(path, prepared)
+                } else {
+                    self.tab.engine.smart_compress_with_edits(
+                        path,
+                        preset,
+                        use_source,
+                        Some(annotations),
+                        bookmarks,
+                    )
+                }
+            }
+            dialog::Operation::Raster(settings) => self.tab.engine.export_raster_with_annotations(
+                path,
+                settings,
+                pages,
+                Some(annotations),
+            ),
+        };
         let kind = match operation {
             dialog::Operation::Markdown => JobKind::Export,
             dialog::Operation::Pdf => JobKind::Extract,

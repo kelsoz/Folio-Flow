@@ -149,7 +149,7 @@ fn reading_record_restores_through_the_app_open_lifecycle() {
     let _ = first.update(Message::WindowAction(WindowAction::Close));
     assert_eq!(
         crate::reading::Store::load(&record_path).get(&fixture_path()),
-        Some(expected.clone())
+        Some(crate::reading::Progress::from(expected.clone()))
     );
     let (mut reopened, _) = App::boot(Options::default());
     reopened.remember_reading = true;
@@ -3634,6 +3634,7 @@ fn opened_primes_tile_budget_before_batched_prefetch_tiles() {
         let _ = app.engine_event(engine::Event::Tile {
             doc: doc.id,
             key,
+            lcd_text: false,
             bitmap: engine::Bitmap {
                 width: engine::TILE,
                 height: engine::TILE,
@@ -5379,15 +5380,9 @@ fn explicitly_saved_defaults_override_presentation_but_keep_reading_page() {
 }
 
 #[test]
-fn explicit_reader_defaults_merge_only_selected_fields_with_history() {
+fn reader_defaults_never_inherit_history_view_settings() {
     for (layout, zoom, expected_double, expected_fit, expected_zoom) in [
-        (
-            Some(DefaultLayout::Double),
-            None,
-            true,
-            Fit::Manual,
-            Some(1.5),
-        ),
+        (Some(DefaultLayout::Double), None, true, Fit::Width, None),
         (
             Some(DefaultLayout::Single),
             Some(DefaultZoom::FitWidth),
@@ -5425,8 +5420,95 @@ fn explicit_reader_defaults_merge_only_selected_fields_with_history() {
         assert_eq!(app.tab.view_mode, ViewMode::Reader);
         assert_eq!(app.tab.viewer.is_double_page(), expected_double);
         assert_eq!(app.tab.viewer.fit(), expected_fit);
+        assert_eq!(app.tab.viewer.reading_position().page, 1);
         if let Some(zoom) = expected_zoom {
             assert!((app.tab.viewer.zoom() - zoom).abs() < 0.001);
         }
     }
+}
+
+#[test]
+fn page_night_mode_follows_theme_and_refreshes_active_and_dormant_tabs() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    let ready = |a: &App| a.tab.viewer.is_complete() && a.tab.viewer.thumbnail(0).is_some();
+    let paper = |a: &App| {
+        let iced_image::Handle::Rgba { pixels, .. } = a.tab.viewer.thumbnail(0).unwrap() else {
+            panic!("expected RGBA thumbnail");
+        };
+        pixels[0]
+    };
+    settle(&mut app, ready);
+    assert!(!app.hidden.page_night_mode);
+    assert_eq!(paper(&app), 255);
+    let _ = app.update(Message::SetTheme(ThemeMode::Light));
+    let original = app.tab.viewer.thumbnail(0).unwrap().id();
+    let _ = app.update(Message::TogglePageNightMode);
+    assert!(app.hidden.page_night_mode);
+    assert!(!app.tab.viewer.page_night_mode());
+    assert_eq!(app.tab.viewer.thumbnail(0).unwrap().id(), original);
+    let _ = app.update(Message::SetTheme(ThemeMode::Dark));
+    settle(&mut app, ready);
+    assert_eq!(paper(&app), 34);
+    let first = app.active_tab_id.unwrap();
+    let second = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/geometry.pdf");
+    let _ = app.update(Message::Open(Some(second.clone())));
+    settle(&mut app, |a| {
+        a.tab.document_path() == Some(second.as_path()) && ready(a)
+    });
+    assert!(app.tab.viewer.page_night_mode());
+    let _ = app.update(Message::SetTheme(ThemeMode::Light));
+    assert!(!app.tab.viewer.page_night_mode());
+    let dormant = &app.tab.get(first).unwrap().viewer;
+    assert!(!dormant.page_night_mode());
+    assert!(dormant.thumbnail(0).is_none());
+    let _ = app.key_pressed(Key::Character("1".into()), keyboard::Modifiers::COMMAND);
+    assert_eq!(app.active_tab_id, Some(first));
+    settle(&mut app, ready);
+    assert_eq!(paper(&app), 255);
+
+    let _ = app.update(Message::SetTheme(ThemeMode::System));
+    let _ = app.update(Message::SystemThemeChanged(iced::theme::Mode::Dark));
+    settle(&mut app, ready);
+    assert_eq!(paper(&app), 34);
+    let _ = app.update(Message::SystemThemeChanged(iced::theme::Mode::Light));
+    settle(&mut app, ready);
+    assert_eq!(paper(&app), 255);
+    let _ = app.update(Message::TogglePageNightMode);
+    assert!(!app.hidden.page_night_mode);
+    let _ = app.update(Message::SystemThemeChanged(iced::theme::Mode::Dark));
+    assert!(!app.tab.viewer.page_night_mode());
+    assert!(!app.is_dirty());
+}
+
+#[test]
+fn old_font_rendering_event_does_not_restore_stale_tiles() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| {
+        a.document().is_some() && a.tab.viewer.is_complete()
+    });
+    assert_eq!(app.hidden.font_rendering, FontRendering::Full);
+    let doc = app.document().unwrap().id;
+    let _ = app.update(Message::SetFontRendering(FontRendering::Sharp));
+    let wanted = app.tab.viewer.wanted(0..0);
+    let key = wanted.tiles[0];
+    let _ = app.engine_event(engine::Event::Tile {
+        doc,
+        key,
+        lcd_text: false,
+        bitmap: engine::Bitmap {
+            width: engine::TILE,
+            height: engine::TILE,
+            rgba: vec![255; (engine::TILE * engine::TILE * 4) as usize],
+        },
+    });
+    let after = app.tab.viewer.wanted(0..0);
+    assert_eq!(after.received, wanted.received + 1);
+    assert!(after.tiles.contains(&key));
+    settle(&mut app, |a| a.tab.viewer.is_complete());
 }

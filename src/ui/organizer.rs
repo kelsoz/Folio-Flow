@@ -246,6 +246,7 @@ impl State {
 
     pub fn clamp(&mut self, page_count: u32) {
         self.wheel = None;
+        self.trackpad_y.reset();
         let content = self.geometry().content_height(page_count);
         self.offset = self
             .offset
@@ -1198,7 +1199,11 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                     {
                         frame.draw_image(picture, image::Image::new(handle.clone()));
                     } else {
-                        frame.fill_rectangle(picture.position(), picture.size(), theme::PAPER);
+                        frame.fill_rectangle(
+                            picture.position(),
+                            picture.size(),
+                            self.viewer.paper_color(),
+                        );
                     }
                     self.paint_still_ink(renderer, bounds.size(), source, picture, page_size);
                 }
@@ -1336,7 +1341,11 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                 {
                     frame.draw_image(picture, image::Image::new(handle.clone()));
                 } else {
-                    frame.fill_rectangle(picture.position(), picture.size(), theme::PAPER);
+                    frame.fill_rectangle(
+                        picture.position(),
+                        picture.size(),
+                        self.viewer.paper_color(),
+                    );
                 }
                 self.paint_still_ink(renderer, bounds.size(), pressed.source, picture, size);
                 if !self.clone_dragging

@@ -99,7 +99,9 @@ impl App {
         #[cfg(windows)]
         iced_winit::block_acceleration(
             self.window_rt.id,
-            self.dialog.is_some()
+            self.dialog
+                .as_ref()
+                .is_some_and(|dialog| !dialog.kind.is_preferences())
                 || self.tab.find.open
                 || self.tab.annotation.is_text_editing()
                 || self.tab_drag.is_some(),
@@ -205,6 +207,27 @@ impl App {
     }
 
     pub(super) fn handle(&mut self, message: Message) -> Task<Message> {
+        if self.tab.bookmarks.renaming.is_some()
+            && matches!(
+                &message,
+                Message::ToggleSidebar
+                    | Message::ToggleImmersive
+                    | Message::SetView(_)
+                    | Message::ShowSettings
+                    | Message::ShowAbout
+                    | Message::ShowChangelog
+                    | Message::ShowHiddenOptions
+                    | Message::Export
+                    | Message::Compact
+                    | Message::Print
+                    | Message::OpenDialog
+                    | Message::CloseDocument
+                    | Message::WindowAction(WindowAction::Close)
+            )
+        {
+            self.commit_bookmark_rename();
+        }
+
         if self.presenting()
             && matches!(
                 &message,
@@ -474,6 +497,10 @@ impl App {
                 self.show_dialog(crate::ui::dialog::Kind::About);
                 Task::none()
             }
+            Message::ShowChangelog => {
+                self.show_dialog(crate::ui::dialog::Kind::Changelog);
+                Task::none()
+            }
             Message::ShowHiddenOptions => {
                 self.show_dialog(crate::ui::dialog::Kind::HiddenOptions);
                 Task::none()
@@ -501,6 +528,19 @@ impl App {
             }
             Message::ToggleVrrCompat => {
                 self.handle_toggle_vrr_compat();
+                Task::none()
+            }
+            Message::ToggleHighZoom => {
+                self.handle_toggle_high_zoom();
+                Task::none()
+            }
+            Message::ToggleScrollInertia => self.handle_toggle_scroll_inertia(),
+            Message::TogglePageNightMode => {
+                self.handle_toggle_page_night_mode();
+                Task::none()
+            }
+            Message::TogglePortableMode => {
+                self.handle_toggle_portable_mode();
                 Task::none()
             }
             Message::ToggleRemember => {
@@ -575,7 +615,10 @@ impl App {
             Message::Escape => self.handle_escape(),
             Message::Key(event) => self.handle_key_event(event),
             Message::CapturedKey(event) => {
-                if self.tab.find.open || self.tab.annotation.is_text_editing() {
+                if self.tab.find.open
+                    || self.tab.annotation.is_text_editing()
+                    || self.tab.bookmarks.renaming.is_some()
+                {
                     Task::none()
                 } else {
                     self.handle_key_event(event)

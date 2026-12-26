@@ -470,6 +470,7 @@ impl App {
     }
 
     pub(super) fn handle_save(&mut self) -> Task<Message> {
+        self.commit_bookmark_rename();
         self.close_more_menu();
         let Some(doc) = self.document().cloned() else {
             self.notify(
@@ -508,10 +509,12 @@ impl App {
             action: None,
         });
         let annotations = self.annotation_export_snapshot();
-        let request = self
-            .tab
-            .engine
-            .save_with_annotations(doc.path.clone(), Some(annotations));
+        let request = self.tab.engine.save_with_edits(
+            doc.path.clone(),
+            Some(annotations),
+            self.tab.bookmarks.snapshot(),
+            !self.tab.edits.dirty() && !self.tab.annotation.is_dirty(),
+        );
         self.tab.pending_job = Some(PendingJob {
             request,
             doc: doc.id,
@@ -530,6 +533,7 @@ impl App {
     }
 
     pub(super) fn handle_save_as(&mut self) -> Task<Message> {
+        self.commit_bookmark_rename();
         let Some(doc) = self.document().cloned() else {
             return Task::none();
         };
@@ -575,6 +579,7 @@ impl App {
     }
 
     pub(super) fn handle_save_to(&mut self, doc: u64, serial: u64, path: Option<PathBuf>) {
+        self.commit_bookmark_rename();
         if path.is_none()
             && self.jobs.dialog_serial == serial
             && self.document().is_some_and(|d| d.id == doc)
@@ -600,10 +605,12 @@ impl App {
                 action: None,
             });
             let annotations = self.annotation_export_snapshot();
-            let request = self
-                .tab
-                .engine
-                .save_with_annotations(path.clone(), Some(annotations));
+            let request = self.tab.engine.save_with_edits(
+                path.clone(),
+                Some(annotations),
+                self.tab.bookmarks.snapshot(),
+                !self.tab.edits.dirty() && !self.tab.annotation.is_dirty(),
+            );
             self.tab.pending_job = Some(PendingJob {
                 request,
                 doc,

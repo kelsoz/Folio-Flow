@@ -18,16 +18,22 @@ impl super::super::App {
             }
             organizer::Message::Scrolled(delta) => {
                 let tab = &mut *self.tab;
-                tab.organizer.wheel_by(delta, tab.viewer.page_count());
+                if self.hidden.scroll_inertia {
+                    tab.organizer.wheel_by(delta, tab.viewer.page_count());
+                } else {
+                    tab.organizer.scroll_by(delta, tab.viewer.page_count());
+                }
                 Task::none()
             }
             organizer::Message::TrackpadWheel(delta) => {
                 let tab = &mut *self.tab;
-                tab.organizer.wheel_by_trackpad(
-                    delta,
-                    tab.viewer.page_count(),
-                    super::super::native_window::current_scroll_phase(),
-                );
+                let phase = super::super::native_window::current_scroll_phase();
+                if self.hidden.scroll_inertia {
+                    tab.organizer
+                        .wheel_by_trackpad(delta, tab.viewer.page_count(), phase);
+                } else if phase == crate::motion::TrackpadScrollPhase::Direct {
+                    tab.organizer.scroll_by(delta, tab.viewer.page_count());
+                }
                 Task::none()
             }
             organizer::Message::ScrolledTo(offset) => {

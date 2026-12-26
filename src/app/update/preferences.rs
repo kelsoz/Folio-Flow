@@ -237,16 +237,16 @@ impl App {
         if self.hidden.font_rendering == rendering {
             return;
         }
-        self.hidden.font_rendering = rendering;
-        self.tab
-            .engine
-            .set_lcd_text(rendering == FontRendering::Sharp);
-        self.tab.viewer.invalidate_tiles();
-        self.tab.last_wanted = None;
-        if !cfg!(test) {
-            let _ = crate::preferences::save_hidden_preferences(self.hidden);
+        let next = HiddenPreferences {
+            font_rendering: rendering,
+            ..self.hidden
+        };
+        if self.store_advanced_preferences(next) {
+            self.tab.set_font_rendering(rendering);
+            self.edit_animation = None;
+            self.view_transition = None;
+            self.sync();
         }
-        self.sync();
     }
 
     pub(super) fn handle_set_wheel_behavior(&mut self, behavior: WheelBehavior) {
@@ -303,10 +303,159 @@ impl App {
         iced::clipboard::write(path.display().to_string())
     }
 
+    fn store_advanced_preferences(&mut self, next: HiddenPreferences) -> bool {
+        if !cfg!(test)
+            && let Err(error) = crate::preferences::save_hidden_preferences(next)
+        {
+            self.notify(
+                format!(
+                    "{}: {error}",
+                    self.language
+                        .pick("无法保存设置", "Unable to save settings")
+                ),
+                Tone::Error,
+            );
+            return false;
+        }
+        self.hidden = next;
+        true
+    }
+
+    pub(super) fn handle_toggle_page_night_mode(&mut self) {
+        let next = HiddenPreferences {
+            page_night_mode: !self.hidden.page_night_mode,
+            ..self.hidden
+        };
+        if self.store_advanced_preferences(next) {
+            self.sync_page_night_mode();
+        }
+    }
+
+    fn sync_page_night_mode(&mut self) {
+        let enabled = self.hidden.page_night_mode && self.palette.is_dark;
+        if self.tab.viewer.page_night_mode() != enabled {
+            self.tab.set_page_night_mode(enabled);
+            self.edit_animation = None;
+            self.view_transition = None;
+            self.sync();
+        }
+    }
+
+    pub(super) fn handle_toggle_high_zoom(&mut self) {
+        let next = HiddenPreferences {
+            high_zoom: !self.hidden.high_zoom,
+            ..self.hidden
+        };
+        if self.store_advanced_preferences(next) {
+            self.tab
+                .set_reader_options(self.hidden.high_zoom, self.hidden.scroll_inertia);
+            self.sync();
+        }
+    }
+
+    pub(super) fn handle_toggle_scroll_inertia(&mut self) -> Task<Message> {
+        let next = HiddenPreferences {
+            scroll_inertia: !self.hidden.scroll_inertia,
+            ..self.hidden
+        };
+        if self.store_advanced_preferences(next) {
+            self.apply_reader_options()
+        } else {
+            Task::none()
+        }
+    }
+
+    fn apply_reader_options(&mut self) -> Task<Message> {
+        self.tab
+            .set_reader_options(self.hidden.high_zoom, self.hidden.scroll_inertia);
+        self.sync();
+        if !self.hidden.scroll_inertia {
+            let tab = &*self.tab;
+            self.sidebar
+                .stop_scroll_immediately(&tab.order, &tab.viewer_order)
+        } else {
+            Task::none()
+        }
+    }
+
+    pub(super) fn handle_toggle_portable_mode(&mut self) {
+        if !cfg!(windows) {
+            return;
+        }
+        let next = !self.portable_mode_requested;
+        if !cfg!(test)
+            && let Err(error) = crate::preferences::request_portable_mode(next)
+        {
+            self.notify(
+                format!(
+                    "{}: {error}",
+                    self.language
+                        .pick("无法切换便携模式", "Unable to change portable mode")
+                ),
+                Tone::Error,
+            );
+            return;
+        }
+        self.portable_mode_requested = next;
+        if next != crate::preferences::portable_mode_active() {
+            self.notify(
+                self.language.pick(
+                    "已保存。关闭全部 Folio Flow 窗口并重新启动后生效",
+                    "Saved. Close all Folio Flow windows and restart to apply",
+                ),
+                Tone::Info,
+            );
+        } else {
+            self.notify(
+                self.language.pick(
+                    "已恢复当前存储模式",
+                    "Restored the storage mode currently in use",
+                ),
+                Tone::Info,
+            );
+        }
+    }
+
+    /// Keep any already-open windows in the same process on the same advanced
+    /// settings; the originating window has already persisted the change.
+    pub(in crate::app) fn sync_advanced_preferences(
+        &mut self,
+        source: HiddenPreferences,
+        portable: bool,
+    ) -> Task<Message> {
+        let reader_changed = self.hidden.high_zoom != source.high_zoom
+            || self.hidden.scroll_inertia != source.scroll_inertia;
+        let font_changed = self.hidden.font_rendering != source.font_rendering;
+        self.hidden.font_rendering = source.font_rendering;
+        if font_changed {
+            self.tab.set_font_rendering(source.font_rendering);
+            self.edit_animation = None;
+            self.view_transition = None;
+            self.sync();
+        }
+        self.hidden.high_zoom = source.high_zoom;
+        self.hidden.scroll_inertia = source.scroll_inertia;
+        self.hidden.vrr_compat = source.vrr_compat;
+        self.hidden.page_night_mode = source.page_night_mode;
+        self.sync_page_night_mode();
+        self.portable_mode_requested = portable;
+        if reader_changed {
+            self.apply_reader_options()
+        } else {
+            Task::none()
+        }
+    }
+
     pub(super) fn handle_toggle_vrr_compat(&mut self) {
-        self.hidden.vrr_compat = !self.hidden.vrr_compat;
-        if !cfg!(test) {
-            let _ = crate::preferences::save_hidden_preferences(self.hidden);
+        if !cfg!(windows) {
+            return;
+        }
+        let next = HiddenPreferences {
+            vrr_compat: !self.hidden.vrr_compat,
+            ..self.hidden
+        };
+        if !self.store_advanced_preferences(next) {
+            return;
         }
         if self.hidden.vrr_compat != self.vrr_compat_active {
             self.notify(
@@ -422,12 +571,12 @@ impl App {
         let notice = match self.language {
             Language::Zh => {
                 format!(
-                    "已复制 {channel} 更新命令，请在终端粘贴运行（未安装 {channel} 可点「更新说明」手动下载）"
+                    "已复制 {channel} 更新命令，请在终端粘贴运行（未安装 {channel} 可在「更新说明」中选择「下载新版」）"
                 )
             }
             Language::En => {
                 format!(
-                    "Copied {channel} update command — paste in Terminal (or use Release Notes)"
+                    "Copied {channel} update command — paste in Terminal (or choose Download in Release Notes)"
                 )
             }
         };
@@ -463,6 +612,7 @@ impl App {
             self.chrome_style,
             self.hidden.accent,
         );
+        self.sync_page_night_mode();
         if !cfg!(test)
             && let Err(error) = crate::preferences::save_theme(mode)
         {
@@ -501,6 +651,7 @@ impl App {
             );
             if next != self.palette {
                 self.palette = next;
+                self.sync_page_night_mode();
                 return native_window::shape_window_task(
                     self.window_rt.id,
                     self.window_rt.process_entry,

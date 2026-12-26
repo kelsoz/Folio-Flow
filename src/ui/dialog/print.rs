@@ -757,7 +757,7 @@ fn preview<'a>(
     let sizes = app.tab.viewer.document().map(|doc| doc.pages.as_slice());
     let cells = state.preview_pages().map(|page| {
         let size = sizes.and_then(|sizes| sizes.get(page as usize)).copied();
-        let thumbnail = app.tab.viewer.thumbnail(page).cloned();
+        let thumbnail = app.tab.viewer.original_thumbnail(page).cloned();
         let selected = state.scope != Scope::All
             && if state.reverse {
                 pages.binary_search_by(|n| page.cmp(n)).is_ok()

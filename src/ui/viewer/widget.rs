@@ -11,7 +11,7 @@ use iced::keyboard;
 use iced::mouse;
 use iced::widget::canvas;
 use iced::window;
-use iced::{Border, Color, Element, Event, Length, Point, Rectangle, Shadow, Size, Vector, border};
+use iced::{Border, Element, Event, Length, Point, Rectangle, Shadow, Size, Vector, border};
 
 use crate::annotation::AnnotationState;
 use crate::app::{EditAnimation, EditKind};
@@ -868,7 +868,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                         },
                         snap: true,
                     },
-                    Color::WHITE,
+                    viewer.paper_color(),
                 );
 
                 let fallback = if complete {

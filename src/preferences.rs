@@ -12,7 +12,49 @@ use crate::ui::dialog::ExportFormat;
 use crate::ui::theme::ChromeStyle;
 
 #[cfg(windows)]
+mod portable;
+#[cfg(windows)]
 pub mod print_presets;
+
+/// Preferences currently live beside this executable (Windows only).
+pub fn portable_mode_active() -> bool {
+    #[cfg(windows)]
+    {
+        portable::active()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// The requested mode, including a transition pending until the next restart.
+pub fn portable_mode_requested() -> bool {
+    #[cfg(windows)]
+    {
+        portable::requested()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Select the mode for the next launch; this process keeps its current profile.
+pub fn request_portable_mode(enabled: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        portable::request(enabled)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Portable mode is Windows-only",
+        ))
+    }
+}
 
 pub const MAX_RECENT_FILES: usize = 10;
 /// Pinned welcome documents sit outside the recent cap. A further pin releases
@@ -166,6 +208,12 @@ pub struct HiddenPreferences {
     /// Windows DX12 DirectComposition path that avoids VRR flicker.
     /// Applied at process start; changing it requires a restart.
     pub vrr_compat: bool,
+    /// Permit 12800% manual magnification instead of the usual 800%.
+    pub high_zoom: bool,
+    /// Continue scrolling briefly after releasing wheel/trackpad input.
+    pub scroll_inertia: bool,
+    /// Use a dark page palette only when the app is dark.
+    pub page_night_mode: bool,
 }
 
 impl Default for HiddenPreferences {
@@ -175,24 +223,53 @@ impl Default for HiddenPreferences {
             font_rendering: FontRendering::default(),
             wheel_behavior: WheelBehavior::default(),
             accent: AccentStyle::default(),
-            vrr_compat: true,
+            vrr_compat: false,
+            high_zoom: false,
+            scroll_inertia: true,
+            page_night_mode: false,
         }
     }
 }
 
 /// Whether this process should present through a transparent DirectComposition
 /// swapchain. `WGPU_DX12_PRESENTATION_SYSTEM` wins when it names Visual or Hwnd.
+/// Latch the selected window presentation path for the whole process. A
+/// preference change must not make newly opened windows disagree with the
+/// already-running compositor until the user restarts the app.
+static WINDOWS_DIRECT_COMPOSITION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 pub fn windows_direct_composition() -> bool {
-    if !cfg!(windows) {
+    cfg!(windows)
+        && *WINDOWS_DIRECT_COMPOSITION
+            .get_or_init(|| select_direct_composition(load_hidden_preferences().vrr_compat))
+}
+
+/// Resolve the active startup preference without another preferences read.
+pub(crate) fn windows_direct_composition_for(vrr_compat: bool) -> bool {
+    cfg!(windows)
+        && *WINDOWS_DIRECT_COMPOSITION.get_or_init(|| select_direct_composition(vrr_compat))
+}
+
+/// The window transparency policy must agree with the selected GPU backend.
+fn select_direct_composition(vrr_compat: bool) -> bool {
+    if std::env::var("WGPU_BACKEND").is_ok_and(|value| {
+        !value
+            .to_ascii_lowercase()
+            .split(',')
+            .any(|name| matches!(name.trim(), "dx12" | "d3d12"))
+    }) || std::env::var("ICED_BACKEND").is_ok_and(|value| {
+        let mut names = value.split(',').filter(|name| !name.is_empty()).peekable();
+        names.peek().is_some() && names.all(|name| name == "tiny-skia")
+    }) {
         return false;
     }
     match std::env::var("WGPU_DX12_PRESENTATION_SYSTEM") {
         Ok(value) => match value.to_ascii_lowercase().as_str() {
             "dxgifromvisual" | "visual" => true,
             "dxgifromhwnd" | "hwnd" => false,
-            _ => load_hidden_preferences().vrr_compat,
+            _ => vrr_compat,
         },
-        Err(_) => load_hidden_preferences().vrr_compat,
+        Err(_) => vrr_compat,
     }
 }
 
@@ -270,6 +347,17 @@ impl PrintPreferences {
 }
 
 pub fn directory() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        portable::directory()
+    }
+    #[cfg(not(windows))]
+    {
+        default_directory()
+    }
+}
+
+fn default_directory() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
         .map(PathBuf::from)
@@ -438,35 +526,13 @@ pub enum DefaultZoom {
 }
 
 impl ReadingDefaults {
-    /// History remembers where the user was reading. Explicitly capturing a
-    /// toolbar default overrides only its corresponding presentation field.
-    pub(crate) fn merge_position(
-        self,
-        mut position: crate::reading::Position,
-    ) -> crate::reading::Position {
-        match self.layout {
-            Some(DefaultLayout::Single) => position.double = false,
-            Some(DefaultLayout::Double) => position.double = true,
-            _ => {}
-        }
-        match self.zoom {
-            Some(DefaultZoom::FitWidth) => position.fit = 0,
-            Some(DefaultZoom::FitPage) => position.fit = 1,
-            Some(DefaultZoom::Manual(zoom)) => {
-                position.fit = 2;
-                position.zoom = zoom;
-            }
-            None => {}
-        }
-        position
-    }
-
     fn sanitized(mut self) -> Self {
         if let Some(DefaultZoom::Manual(value)) = self.zoom {
             self.zoom = value.is_finite().then(|| {
-                DefaultZoom::Manual(
-                    value.clamp(crate::ui::viewer::MIN_ZOOM, crate::ui::viewer::MAX_ZOOM),
-                )
+                DefaultZoom::Manual(value.clamp(
+                    crate::ui::viewer::MIN_ZOOM,
+                    crate::ui::viewer::EXTENDED_MAX_ZOOM,
+                ))
             });
         }
         self.organizer_track = self.organizer_track.filter(|v| v.is_finite()).map(|v| {
@@ -996,7 +1062,7 @@ mod tests {
     use crate::ui::dialog::ExportFormat;
 
     #[test]
-    fn hidden_preferences_enable_vrr_compat_when_the_field_is_missing() {
+    fn hidden_preferences_keep_optional_features_at_compatible_defaults() {
         let root = std::env::temp_dir().join(format!(
             "folio-hidden-vrr-{}-{}",
             std::process::id(),
@@ -1010,13 +1076,19 @@ mod tests {
         std::fs::write(&path, r#"{"font_rendering":"sharp"}"#).unwrap();
         let loaded = super::read_hidden_preferences(&path).unwrap();
         assert_eq!(loaded.font_rendering, super::FontRendering::Sharp);
-        assert!(loaded.vrr_compat);
-        assert!(super::HiddenPreferences::default().vrr_compat);
+        assert!(!loaded.vrr_compat);
+        assert!(!loaded.high_zoom);
+        assert!(loaded.scroll_inertia);
+        assert!(!loaded.page_night_mode);
+        assert!(!super::HiddenPreferences::default().vrr_compat);
 
         let mut prefs = loaded;
-        prefs.vrr_compat = false;
+        prefs.vrr_compat = true;
+        prefs.high_zoom = true;
+        prefs.scroll_inertia = false;
+        prefs.page_night_mode = true;
         super::write_hidden_preferences(&path, prefs).unwrap();
-        assert!(!super::read_hidden_preferences(&path).unwrap().vrr_compat);
+        assert_eq!(super::read_hidden_preferences(&path).unwrap(), prefs);
         std::fs::remove_dir_all(root).unwrap();
     }
 

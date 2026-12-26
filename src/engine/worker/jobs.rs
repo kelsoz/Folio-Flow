@@ -13,7 +13,7 @@ use super::document::{
     atomic_save, atomic_write, publish_save, remap_outline, same_file, stage_save,
 };
 use super::extract::{extract, markdown_page};
-use super::{Active, SEARCH_STRIDE, Session};
+use super::{Active, LosslessStage, SEARCH_STRIDE, Session};
 
 impl<'p> Session<'_, 'p> {
     pub(super) fn start(&mut self, job: Job) {
@@ -229,10 +229,14 @@ impl<'p> Session<'_, 'p> {
                 request,
                 dest,
                 annotations,
+                bookmarks,
+                bookmark_use_source,
             } => Active::Save {
                 request,
                 dest,
                 annotations,
+                bookmarks,
+                bookmark_use_source,
             },
             Job::SmartPrepare {
                 request,
@@ -240,14 +244,15 @@ impl<'p> Session<'_, 'p> {
                 use_source,
                 annotations,
                 cancel,
+                bookmarks,
             } => {
                 match self.start_smart_compact(
                     request,
                     None,
-                    preset,
-                    use_source,
+                    (preset, use_source),
                     Some(&annotations),
                     cancel,
+                    &bookmarks,
                 ) {
                     Ok(active) => active,
                     Err(error) => {
@@ -279,11 +284,15 @@ impl<'p> Session<'_, 'p> {
                 dest,
                 smart,
                 annotations,
+                bookmarks,
+                bookmark_use_source,
             } => Active::Compact {
                 request,
                 dest,
                 smart,
                 annotations,
+                bookmarks,
+                bookmark_use_source,
             },
             Job::Extract {
                 request,
@@ -523,14 +532,48 @@ impl<'p> Session<'_, 'p> {
         &self,
         request: u64,
         dest: Option<std::path::PathBuf>,
-        preset: crate::engine::smart_compression::Preset,
-        use_source: bool,
+        (preset, use_source): (crate::engine::smart_compression::Preset, bool),
         annotations: Option<&crate::annotation::rasterize::AnnotationExportSnapshot>,
         cancel: Arc<std::sync::atomic::AtomicBool>,
+        bookmarks: &[crate::engine::BookmarkEdit],
     ) -> Result<Active<'p>, String> {
         let stamp = crate::engine::smart_compression::source_stamp(&self.info.path);
         let (input, before) =
             self.smart_compress_input(dest.as_deref(), use_source, annotations)?;
+        let (input, expected_outline) = if let Some((bytes, outline)) =
+            self.optional_bookmark_output(annotations, bookmarks, use_source)?
+        {
+            (
+                crate::engine::smart_compression::Input::Snapshot {
+                    source: None,
+                    bytes,
+                },
+                Some(outline),
+            )
+        } else {
+            // If optional sorting could not be verified, validate the original
+            // PDFium snapshot order while checking it still has the same
+            // destinations and hierarchy as the displayed document.
+            let fallback = if self.needs_bookmark_write(bookmarks) {
+                let actual = self.saved_info(&self.info.path).outline;
+                let mut displayed = self.info.outline.clone();
+                crate::engine::sort_outline_by_page(&mut displayed);
+                let mut sorted_actual = actual.clone();
+                crate::engine::sort_outline_by_page(&mut sorted_actual);
+                if sorted_actual.len() != displayed.len()
+                    || sorted_actual
+                        .iter()
+                        .zip(&displayed)
+                        .any(|(a, b)| a.title != b.title || a.depth != b.depth || a.page != b.page)
+                {
+                    return Err(crate::engine::bookmark_edit::error());
+                }
+                Some(actual)
+            } else {
+                None
+            };
+            (input, fallback)
+        };
         let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let progress_worker = progress.clone();
         let cancel_worker = cancel.clone();
@@ -552,6 +595,8 @@ impl<'p> Session<'_, 'p> {
         Ok(Active::SmartCompact {
             request,
             dest,
+            lossless_stage: None,
+            expected_outline,
             before,
             stamp,
             cancel,
@@ -559,6 +604,54 @@ impl<'p> Session<'_, 'p> {
             progress,
             last_progress: 0,
         })
+    }
+
+    fn finish_lossless_compact(
+        &mut self,
+        request: u64,
+        dest: std::path::PathBuf,
+        before: u64,
+        temp: &std::path::Path,
+        expected_outline: Option<Vec<crate::engine::OutlineItem>>,
+    ) -> Result<(), String> {
+        let after = fs::metadata(temp).map(|meta| meta.len()).unwrap_or(0);
+        let same_path = same_file(&dest, &self.info.path);
+        let replaced = !same_path || after < before;
+
+        if same_path && after >= before {
+            let _ = fs::remove_file(temp);
+        } else if same_path {
+            self.replace_document(temp, &dest)?;
+            let mut info = self.saved_info(&dest);
+            if let Some(outline) = expected_outline {
+                info.outline = outline;
+            }
+            let info = Arc::new(info);
+            self.bookmark_sources = (0..info.pages.len() as u32).collect();
+            self.source_outline = info.outline.clone();
+            self.source_title = info.title.clone();
+            self.info = info.clone();
+            self.source_baseline = None;
+            self.modified = false;
+            (self.emit)(Event::Saved {
+                request,
+                info,
+                path: dest.clone(),
+            });
+        } else {
+            publish_save(temp, &dest).inspect_err(|_| {
+                let _ = fs::remove_file(temp);
+            })?;
+        }
+
+        (self.emit)(Event::Compacted {
+            request,
+            path: dest,
+            before,
+            after,
+            replaced,
+        });
+        Ok(())
     }
 
     /// Advances the active job by one page.
@@ -749,7 +842,10 @@ impl<'p> Session<'_, 'p> {
                 request,
                 dest,
                 annotations,
-            } => match self.save_current(dest.clone(), annotations) {
+                bookmarks,
+                bookmark_use_source,
+            } => match self.save_current(dest.clone(), annotations, bookmarks, bookmark_use_source)
+            {
                 Ok(info) => {
                     (self.emit)(Event::Saved {
                         request,
@@ -765,16 +861,18 @@ impl<'p> Session<'_, 'p> {
                 dest,
                 smart,
                 annotations,
+                bookmarks,
+                bookmark_use_source,
             } => (|| {
                 if let Some((preset, use_source)) = smart {
                     return self
                         .start_smart_compact(
                             request,
                             Some(dest),
-                            preset,
-                            use_source,
+                            (preset, use_source),
                             annotations.as_ref(),
                             Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                            &bookmarks,
                         )
                         .map(Some);
                 }
@@ -786,47 +884,66 @@ impl<'p> Session<'_, 'p> {
                 let before = fs::metadata(&self.info.path)
                     .map(|meta| meta.len())
                     .unwrap_or(0);
+                let stamp = crate::engine::smart_compression::source_stamp(&self.info.path);
                 let stamped = self.document_with_annotations(annotations.as_ref())?;
                 let doc_to_save = stamped.as_ref().unwrap_or(&self.document);
-                let temp = stage_save(doc_to_save, &dest)?;
+                let stage = Arc::new(LosslessStage(stage_save(doc_to_save, &dest)?));
                 drop(stamped);
-                let after = fs::metadata(&temp).map(|meta| meta.len()).unwrap_or(0);
-                let same_path = same_file(&dest, &self.info.path);
-                let replaced = !same_path || after < before;
-
-                if same_path && after >= before {
-                    let _ = fs::remove_file(&temp);
-                } else if same_path {
-                    self.replace_document(&temp, &dest)?;
-                    let info = Arc::new(self.saved_info(&dest));
-                    self.source_outline = info.outline.clone();
-                    self.source_title = info.title.clone();
-                    self.info = info.clone();
-                    self.source_baseline = None;
-                    self.modified = false;
-                    (self.emit)(Event::Saved {
-                        request,
-                        info,
-                        path: dest.clone(),
-                    });
+                let expected_outline = if let Some((bytes, outline)) = self
+                    .optional_bookmark_output(
+                        annotations.as_ref(),
+                        &bookmarks,
+                        bookmark_use_source,
+                    )? {
+                    atomic_write(&stage.0, &bytes).map_err(|e| e.to_string())?;
+                    Some(outline)
                 } else {
-                    publish_save(&temp, &dest).inspect_err(|_| {
-                        let _ = fs::remove_file(&temp);
-                    })?;
-                }
-
-                (self.emit)(Event::Compacted {
+                    None
+                };
+                let worker_stage = stage.clone();
+                let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let progress_worker = progress.clone();
+                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let cancel_worker = cancel.clone();
+                // Preserve the original lossless path for signed documents. The
+                // optional image optimization never operates on their snapshot.
+                let optimize = self.document.signatures().is_empty();
+                let handle = std::thread::Builder::new()
+                    .name("pdf-lossless-predictor".into())
+                    .spawn(move || {
+                        if !optimize {
+                            return Ok(Vec::new());
+                        }
+                        crate::engine::smart_compression::lossless_predict_file(
+                            &worker_stage.0,
+                            |done, total| {
+                                progress_worker.fetch_max(
+                                    (u64::from(total) << 32) | u64::from(done),
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                            },
+                            &cancel_worker,
+                        )
+                    })
+                    .map_err(|e| e.to_string())?;
+                Ok(Some(Active::SmartCompact {
                     request,
-                    path: dest,
+                    dest: Some(dest),
+                    lossless_stage: Some(stage),
+                    expected_outline,
                     before,
-                    after,
-                    replaced,
-                });
-                Ok(None)
+                    stamp,
+                    cancel,
+                    handle,
+                    progress,
+                    last_progress: 0,
+                }))
             })(),
             Active::SmartCompact {
                 request,
                 dest,
+                lossless_stage,
+                expected_outline,
                 before,
                 stamp,
                 cancel,
@@ -837,9 +954,43 @@ impl<'p> Session<'_, 'p> {
                 if handle.is_finished() {
                     match handle.join() {
                         Ok(Ok(_)) if cancel.load(std::sync::atomic::Ordering::Relaxed) => Ok(None),
-                        Ok(Ok(output)) => self
-                            .finish_smart_compress(request, dest, before, stamp, output)
-                            .map(|()| None),
+                        Ok(Ok(output)) => (|| {
+                            if let Some(stage) = lossless_stage {
+                                let dest = dest.ok_or("Missing lossless destination")?;
+                                if stamp
+                                    != crate::engine::smart_compression::source_stamp(
+                                        &self.info.path,
+                                    )
+                                {
+                                    return Err(crate::i18n::pick(
+                                        "压缩期间原文件已变化，请重试。",
+                                        "Source changed during compression.",
+                                    )
+                                    .into());
+                                }
+                                if !output.is_empty() {
+                                    atomic_write(&stage.0, &output).map_err(|e| e.to_string())?;
+                                }
+                                self.finish_lossless_compact(
+                                    request,
+                                    dest,
+                                    before,
+                                    &stage.0,
+                                    expected_outline,
+                                )
+                                .map(|()| None)
+                            } else {
+                                self.finish_smart_compress(
+                                    request,
+                                    dest,
+                                    before,
+                                    stamp,
+                                    output,
+                                    expected_outline,
+                                )
+                                .map(|()| None)
+                            }
+                        })(),
                         Ok(Err(error)) => Err(error),
                         Err(_) => Err(crate::i18n::pick(
                             "压缩任务异常退出。",
@@ -861,6 +1012,8 @@ impl<'p> Session<'_, 'p> {
                     Ok(Some(Active::SmartCompact {
                         request,
                         dest,
+                        lossless_stage,
+                        expected_outline,
                         before,
                         stamp,
                         cancel,

@@ -29,6 +29,9 @@ impl App {
         }
 
         if let native_window::TrackpadGesture::ScrollEnded { momentum } = gesture {
+            if !self.hidden.scroll_inertia {
+                return;
+            }
             self.tab.viewer.end_trackpad_scroll(momentum);
             self.sidebar
                 .end_trackpad_scroll(momentum, &self.tab.order, &self.tab.viewer_order);
@@ -415,7 +418,7 @@ impl App {
         Task::none()
     }
 
-    pub(super) fn handle_escape(&mut self) -> Task<Message> {
+    pub(in crate::app) fn handle_escape(&mut self) -> Task<Message> {
         if let Some(task) = self.cancel_single_tab_drag() {
             return task;
         }
@@ -424,6 +427,9 @@ impl App {
         }
         if self.dialog.is_some() {
             return self.handle(Message::Dialog(crate::ui::dialog::Message::Close));
+        }
+        if self.cancel_bookmark_rename() {
+            return iced::widget::operation::focus(iced::widget::Id::new("document"));
         }
         if self.cancel_sidebar_resize() {
             return Task::none();

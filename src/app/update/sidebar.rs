@@ -38,16 +38,37 @@ impl super::super::App {
                 Task::none()
             }
             sidebar::Message::Wheel(delta) => {
-                self.sidebar
-                    .wheel_by(delta, &self.tab.order, &self.tab.viewer_order);
-                Task::none()
+                if self.hidden.scroll_inertia {
+                    self.sidebar
+                        .wheel_by(delta, &self.tab.order, &self.tab.viewer_order);
+                    Task::none()
+                } else {
+                    self.sidebar.scroll_without_inertia(
+                        delta,
+                        &self.tab.order,
+                        &self.tab.viewer_order,
+                    )
+                }
             }
-            sidebar::Message::TrackpadWheel(delta) => self.sidebar.wheel_by_trackpad(
-                delta,
-                &self.tab.order,
-                &self.tab.viewer_order,
-                super::super::native_window::current_scroll_phase(),
-            ),
+            sidebar::Message::TrackpadWheel(delta) => {
+                let phase = super::super::native_window::current_scroll_phase();
+                if self.hidden.scroll_inertia {
+                    self.sidebar.wheel_by_trackpad(
+                        delta,
+                        &self.tab.order,
+                        &self.tab.viewer_order,
+                        phase,
+                    )
+                } else if phase == crate::motion::TrackpadScrollPhase::Direct {
+                    self.sidebar.scroll_without_inertia(
+                        delta,
+                        &self.tab.order,
+                        &self.tab.viewer_order,
+                    )
+                } else {
+                    Task::none()
+                }
+            }
             sidebar::Message::PagesScrolled(delta) => {
                 self.sidebar
                     .scroll_by(delta, &self.tab.order, &self.tab.viewer_order);
@@ -58,24 +79,34 @@ impl super::super::App {
                 Task::none()
             }
             sidebar::Message::ShowTab(tab) => {
+                if self.sidebar.tab != tab {
+                    self.commit_bookmark_rename();
+                }
                 self.handle_show_tab(tab);
                 Task::none()
             }
             sidebar::Message::ToggleOutline(index) => {
-                let doc = self.document().cloned();
-                self.sidebar.toggle(doc.as_deref(), index);
+                self.commit_bookmark_rename();
+                self.sidebar.toggle(self.tab.outline(), index);
                 Task::none()
             }
-            sidebar::Message::OpenOutline(index) => {
-                self.sidebar.select_outline(index);
-                if let Some(page) = self
-                    .document()
-                    .and_then(|doc| doc.outline.get(index))
-                    .and_then(|item| item.page)
-                {
-                    self.jump(navigation::Destination::LoadedSlot { page, top: None });
+            sidebar::Message::ToggleAllOutline => {
+                self.commit_bookmark_rename();
+                self.sidebar.toggle_all_outline(self.tab.outline())
+            }
+            sidebar::Message::OpenOutline(index) => self.select_bookmark(index),
+            sidebar::Message::AddBookmark => self.add_bookmark(),
+            sidebar::Message::DeleteBookmark => self.delete_bookmark(),
+            sidebar::Message::RenameBookmark(id) => self.begin_bookmark_rename(id),
+            sidebar::Message::RenameInput(value) => {
+                if let Some(rename) = &mut self.tab.bookmarks.renaming {
+                    rename.value = value;
                 }
                 Task::none()
+            }
+            sidebar::Message::RenameSubmit => {
+                self.commit_bookmark_rename();
+                iced::widget::operation::focus(iced::widget::Id::new("document"))
             }
         }
     }

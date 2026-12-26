@@ -94,7 +94,9 @@ pub(crate) use windows::{
 pub(crate) use windows::set_frame_resize_enabled;
 
 #[cfg(all(windows, test))]
-pub(crate) use windows::{frame_hit_test, should_restore_fullscreen_client_rect};
+pub(crate) use windows::{
+    fit_dpi_window_rect, frame_hit_test, should_restore_fullscreen_client_rect,
+};
 
 #[cfg(test)]
 pub(crate) use windows::{SYSTEM_BORDER, border_color_with_accent, rasterize_custom_cursor};
@@ -152,6 +154,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dpi_transition_uses_suggested_monitor_and_clamps_oversized_window() {
+        use super::fit_dpi_window_rect;
+        use windows::Win32::Foundation::RECT;
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+
+        // Laptop on the left; winit's resized window is again mostly on it,
+        // but the suggested rectangle belongs to the external display.
+        let work = rect(1920, 0, 4480, 1400);
+        assert_eq!(
+            fit_dpi_window_rect(
+                rect(600, 0, 2400, 1200),
+                rect(2200, 100, 4000, 1300),
+                work,
+                false
+            ),
+            Some(rect(2200, 100, 4000, 1300)),
+        );
+        // A larger high-DPI window cannot fit on a lower-resolution external.
+        // Its final dimensions and origin must fit the requested work area.
+        let work = rect(-1920, -200, 0, 840);
+        assert_eq!(
+            fit_dpi_window_rect(
+                rect(-700, 10, 1900, 1700),
+                rect(-1400, -50, 1200, 1640),
+                work,
+                false
+            ),
+            Some(work),
+        );
+        // Correctly placed and sized: preserve cursor-biased drag across the
+        // boundary rather than snapping the whole window onto the monitor.
+        assert_eq!(
+            fit_dpi_window_rect(rect(-1500, 0, 100, 700), rect(-1600, 0, 0, 700), work, true),
+            None,
+        );
+        // Oversized on correct monitor, including an offset taskbar.
+        let work = rect(-1850, -200, 0, 840);
+        assert_eq!(
+            fit_dpi_window_rect(
+                rect(-2100, -50, 200, 1200),
+                rect(-1400, -50, 900, 1200),
+                work,
+                true
+            ),
+            Some(work),
+        );
     }
 
     #[cfg(windows)]

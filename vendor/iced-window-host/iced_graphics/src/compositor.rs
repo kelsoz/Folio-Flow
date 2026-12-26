@@ -72,6 +72,13 @@ pub trait Compositor: Sized {
         height: u32,
     );
 
+    /// Whether this compositor is using the DX12 DirectComposition path.
+    /// The window host may retry with HWND presentation if surface creation fails.
+    #[cfg(windows)]
+    fn uses_direct_composition(&self) -> bool {
+        false
+    }
+
     /// Reports a lost graphics device, not an invalidated window surface.
     #[cfg(windows)]
     fn device_lost(&self) -> bool {

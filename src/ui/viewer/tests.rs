@@ -1396,6 +1396,99 @@ fn zoom_is_clamped() {
 }
 
 #[test]
+fn advanced_zoom_retains_normal_default_and_bounds_large_drawing_tiles() {
+    let mut viewer = viewer_of(
+        PageSize {
+            width: 3370.0,
+            height: 2384.0,
+        },
+        2,
+    );
+    viewer.set_viewport(Size::new(1200.0, 800.0));
+    viewer.set_scale_factor(2.0);
+    viewer.zoom_to(100.0, None);
+    assert_eq!(viewer.zoom(), MAX_ZOOM);
+    viewer.zoom_step(1);
+    assert_eq!(viewer.zoom(), MAX_ZOOM);
+
+    viewer.set_high_zoom(true);
+    assert_eq!(viewer.max_zoom(), EXTENDED_MAX_ZOOM);
+    viewer.zoom_step(1);
+    assert_eq!(viewer.zoom(), 10.0);
+    viewer.zoom_to(200.0, None);
+    assert_eq!(viewer.zoom(), EXTENDED_MAX_ZOOM);
+    assert_eq!(viewer.zoom(), 128.0);
+    viewer.zoom_step(1);
+    assert_eq!(viewer.zoom(), EXTENDED_MAX_ZOOM);
+    viewer.scroll_by(100_000.0, 100_000.0);
+    let wanted = viewer.wanted(0..0);
+    assert!(!wanted.tiles.is_empty());
+    assert!(
+        wanted.tiles.len() < 100,
+        "only viewport and prefetch should be tiled"
+    );
+    for tile in wanted.tiles {
+        let (width, height) = page_pixels(viewer.size(tile.page), tile.scale());
+        assert!(u32::from(tile.col) * TILE < width);
+        assert!(u32::from(tile.row) * TILE < height);
+    }
+    viewer.set_high_zoom(false);
+    assert_eq!(viewer.max_zoom(), MAX_ZOOM);
+    assert_eq!(viewer.zoom(), MAX_ZOOM);
+    viewer.zoom_step(1);
+    assert_eq!(viewer.zoom(), MAX_ZOOM);
+}
+
+#[test]
+fn turning_off_scroll_inertia_is_immediate_and_ignores_trackpad_momentum() {
+    let mut viewer = viewer(8);
+    viewer.wheel_by(0.0, 240.0);
+    assert!(viewer.scrolling());
+    viewer.set_scroll_inertia(false);
+    assert!(!viewer.scrolling());
+    let start = viewer.scroll_y;
+    viewer.wheel_by(0.0, 120.0);
+    assert_eq!(viewer.scroll_y, start + 120.0);
+    assert!(!viewer.scrolling());
+    viewer.wheel_by_trackpad(0.0, 50.0, crate::motion::TrackpadScrollPhase::Direct);
+    assert_eq!(viewer.scroll_y, start + 170.0);
+    viewer.wheel_by_trackpad(0.0, 80.0, crate::motion::TrackpadScrollPhase::Momentum);
+    viewer.end_trackpad_scroll(true);
+    assert_eq!(viewer.scroll_y, start + 170.0);
+    assert!(!viewer.scrolling());
+    viewer.set_scroll_inertia(true);
+    viewer.wheel_by(0.0, 120.0);
+    assert!(viewer.scrolling());
+}
+
+#[test]
+fn zoom_out_requests_exact_device_scale_and_ignores_superseded_tiles() {
+    let mut viewer = viewer(4);
+    viewer.set_scale_factor(1.25);
+    viewer.zoom_to(2.7, None);
+    let obsolete = viewer.wanted(0..0).tiles[0];
+    viewer.zoom_to(0.41, None);
+    let exact_scale = viewer.device_scale().to_bits();
+    let request = viewer.wanted(0..0);
+    assert!(request.tiles.iter().all(|key| key.scale == exact_scale));
+    let count = viewer.tiles.len();
+    let received = viewer.received;
+    viewer.insert_tile(
+        obsolete,
+        Bitmap {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+        },
+    );
+    assert_eq!(viewer.received, received + 1);
+    assert_eq!(viewer.tiles.len(), count);
+    assert!(render_until_complete(&mut viewer) <= 1);
+    assert!(viewer.is_complete());
+    assert!(viewer.stale_scales.is_empty());
+}
+
+#[test]
 fn dragging_selects_text() {
     let mut viewer = viewer(2);
 
@@ -2551,6 +2644,23 @@ fn fit_width_and_fit_page_use_current_page_dimensions_on_mixed_size_pdf() {
         "page 1 should be horizontally centered in viewport: {rect_p1:?}"
     );
     let fitted_narrow = viewer.zoom();
+    // A wide page elsewhere gives the document horizontal scroll range.
+    // Explicit fitted navigation must discard stale horizontal panning.
+    viewer.scroll_x = 0.0;
+    viewer.go_to_page(1);
+    assert!((viewer.page_rect(1).center().x - 500.0).abs() < 2.0);
+    viewer.scroll_x = 0.0;
+    viewer.animate_to_page(1);
+    let started = viewer.page_scroll.as_ref().unwrap().progress.started;
+    viewer.advance_scroll(started + std::time::Duration::from_millis(500));
+    assert!((viewer.page_rect(1).center().x - 500.0).abs() < 2.0);
+    // Switching both ways must retain current page and center the spread/page.
+    viewer.set_double_page(true);
+    let left = viewer.page_rect(0);
+    let right = viewer.page_rect(1);
+    assert!(((left.x + right.x + right.width) / 2.0 - 500.0).abs() < 2.0);
+    viewer.set_double_page(false);
+    assert!((viewer.page_rect(1).center().x - 500.0).abs() < 2.0);
     viewer.step_page(-1);
     finish_page_step(&mut viewer);
     assert!(viewer.is_fitted_to_current(Fit::Width));

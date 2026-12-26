@@ -147,7 +147,7 @@ pub(super) fn view_settings<'a>(
         .push(rule(p))
         .push(
             row![
-                text(lang.pick("记住阅读位置", "Remember reading position"))
+                text(lang.pick("记住阅读进度", "Remember reading progress"))
                     .size(theme::TEXT_UI)
                     .width(Fill),
                 super::super::tactile::spring_toggle(app.remember_reading, 21.0, p, |_| {
@@ -169,21 +169,6 @@ pub(super) fn view_settings<'a>(
             .align_y(Center),
         )
         .push(rule(p))
-        .push(
-            row![
-                text(lang.pick("单页滚轮行为", "Single-page wheel"))
-                    .size(theme::TEXT_UI)
-                    .width(Fill),
-                container(wheel_options(
-                    app,
-                    app.single_page_wheel,
-                    AppMessage::SetSinglePageWheel
-                ))
-                .width(140)
-            ]
-            .spacing(12)
-            .align_y(Center),
-        )
         .push(rule(p))
         .push(
             row![
@@ -293,8 +278,8 @@ pub(super) fn view_about<'a>(
                         ),
                         secondary_button(
                             p,
-                            lang.pick("更新说明 ↗", "Release Notes ↗"),
-                            AppMessage::OpenProject(true),
+                            lang.pick("更新说明", "Release Notes"),
+                            AppMessage::ShowChangelog,
                         )
                     ]
                     .spacing(8)
@@ -442,6 +427,22 @@ pub(super) fn view_hidden_options<'a>(
         .push(rule(p))
         .push(
             row![
+                text(lang.pick("单页滚轮行为", "Single-page wheel"))
+                    .size(theme::TEXT_UI)
+                    .width(Fill),
+                container(wheel_options(
+                    app,
+                    app.single_page_wheel,
+                    AppMessage::SetSinglePageWheel
+                ))
+                .width(140)
+            ]
+            .spacing(12)
+            .align_y(Center),
+        )
+        .push(rule(p))
+        .push(
+            row![
                 text(lang.pick("多页滚轮行为", "Multi-page wheel"))
                     .size(theme::TEXT_UI)
                     .width(Fill),
@@ -466,27 +467,73 @@ pub(super) fn view_hidden_options<'a>(
             .spacing(12)
             .align_y(Center),
         );
-    if cfg!(windows) {
-        content = content.push(rule(p)).push(
+    let switch_row =
+        |label: &'static str, hint: &'static str, enabled: bool, message: AppMessage| {
             row![
                 column![
-                    text(lang.pick("可变刷新率兼容", "VRR compatibility")).size(theme::TEXT_UI),
-                    text(lang.pick(
-                        "使用 DirectComposition 呈现，避免可变刷新率黑屏。更改后需重新启动。",
-                        "Present with DirectComposition to avoid VRR black screens. Restart required.",
-                    ))
-                    .size(theme::TEXT_CHROME)
-                    .color(p.muted)
+                    text(label).size(theme::TEXT_UI),
+                    text(hint).size(theme::TEXT_CHROME).color(p.muted),
                 ]
                 .spacing(4)
                 .width(Fill),
-                super::super::tactile::spring_toggle(app.hidden.vrr_compat, 21.0, p, |_| {
-                    AppMessage::ToggleVrrCompat
-                },)
+                super::super::tactile::spring_toggle(enabled, 21.0, p, move |_| message.clone())
             ]
             .spacing(12)
-            .align_y(Center),
-        );
+            .align_y(Center)
+        };
+    content = content
+        .push(rule(p))
+        .push(switch_row(
+            lang.pick("超高缩放", "Extended zoom"),
+            lang.pick(
+                "最高缩放 12800%，这次够你用了吧。注意本机性能。",
+                "Maximum zoom 12800%. That should be enough! Mind your device performance.",
+            ),
+            app.hidden.high_zoom,
+            AppMessage::ToggleHighZoom,
+        ))
+        .push(rule(p))
+        .push(switch_row(
+            lang.pick("滚动惯性", "Scroll inertia"),
+            lang.pick(
+                "滚动结束后保留自然惯性。",
+                "Keep smooth momentum when scrolling stops.",
+            ),
+            app.hidden.scroll_inertia,
+            AppMessage::ToggleScrollInertia,
+        ))
+        .push(rule(p))
+        .push(switch_row(
+            lang.pick("页面深色模式", "Dark PDF pages"),
+            lang.pick(
+                "深色外观下显示暗底亮字，不影响导出和打印。",
+                "Dark paper and light text in dark appearance; original export and print colors.",
+            ),
+            app.hidden.page_night_mode,
+            AppMessage::TogglePageNightMode,
+        ));
+    if cfg!(windows) {
+        content = content
+            .push(rule(p))
+            .push(switch_row(
+                lang.pick("可变刷新率兼容", "VRR compatibility"),
+                lang.pick(
+                    "如果开了VRR导致黑屏，试试这个。",
+                    "If VRR causes a black screen, try this.",
+                ),
+                app.hidden.vrr_compat,
+                AppMessage::ToggleVrrCompat,
+            ))
+            .push(rule(p))
+            .push(switch_row(
+                lang.pick("便携模式", "Portable mode"),
+                lang.pick(
+                    "所有的数据存在Folio Flow文件夹，退出程序后生效，更新版本注意保留。",
+                    "All data stays in the Folio Flow folder. Takes effect after quitting. Keep the folder when updating.",
+                ),
+                app.portable_mode_requested,
+                AppMessage::TogglePortableMode,
+            ));
     }
     content.push(rule(p)).push(
         row![

@@ -213,6 +213,7 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
             scratch: None,
             haystacks: (0..info.pages.len()).map(|_| None).collect(),
             source_outline: info.outline.clone(),
+            bookmark_sources: (0..info.pages.len() as u32).collect(),
             source_title: info.title.clone(),
             info,
             shared: &shared,
@@ -458,6 +459,7 @@ fn collect_outline(first: PdfBookmark, depth: u16, out: &mut Vec<OutlineItem>) {
         }
 
         out.push(OutlineItem {
+            id: out.len() as u64,
             title: bookmark
                 .title()
                 .map(|title| title.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -598,6 +600,8 @@ enum Active<'p> {
         request: u64,
         dest: PathBuf,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+        bookmarks: Vec<super::BookmarkEdit>,
+        bookmark_use_source: bool,
     },
     Extract {
         request: u64,
@@ -610,17 +614,30 @@ enum Active<'p> {
         dest: PathBuf,
         smart: Option<(super::smart_compression::Preset, bool)>,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+        bookmarks: Vec<super::BookmarkEdit>,
+        bookmark_use_source: bool,
     },
     SmartCompact {
         request: u64,
         dest: Option<PathBuf>,
+        lossless_stage: Option<Arc<LosslessStage>>,
         before: u64,
         stamp: super::smart_compression::SourceStamp,
         cancel: Arc<std::sync::atomic::AtomicBool>,
         handle: std::thread::JoinHandle<Result<Vec<u8>, String>>,
         progress: Arc<AtomicU64>,
         last_progress: u64,
+        expected_outline: Option<Vec<OutlineItem>>,
     },
+}
+
+// Dropped even when the document closes while the compression thread is active.
+struct LosslessStage(PathBuf);
+
+impl Drop for LosslessStage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 impl Active<'_> {
@@ -655,6 +672,7 @@ struct Session<'s, 'p> {
     /// The text of each page searched so far, as search sees it.
     haystacks: Vec<Option<text::Haystack>>,
     source_outline: Vec<OutlineItem>,
+    bookmark_sources: Vec<u32>,
     source_title: String,
     info: Arc<DocInfo>,
     shared: &'s Shared,

@@ -17,6 +17,8 @@ pub struct Compositor {
     settings: Settings,
     #[cfg(windows)]
     lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(windows)]
+    direct_composition: bool,
 }
 
 /// A compositor error.
@@ -54,7 +56,20 @@ impl Compositor {
         compatible_window: Option<W>,
         shell: Shell,
     ) -> Result<Self, Error> {
-        let backend_options = wgpu::BackendOptions::from_env_or_default();
+        Self::request_with_fallback(
+            settings,
+            compatible_window,
+            shell,
+            wgpu::BackendOptions::from_env_or_default(),
+        ).await
+    }
+
+    async fn request_with_fallback<W: compositor::Window>(
+        settings: Settings,
+        compatible_window: Option<W>,
+        shell: Shell,
+        backend_options: wgpu::BackendOptions,
+    ) -> Result<Self, Error> {
         #[cfg(windows)]
         let retry_hwnd = backend_options.dx12.presentation_system
             == wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual;
@@ -95,6 +110,9 @@ impl Compositor {
         shell: Shell,
         backend_options: wgpu::BackendOptions,
     ) -> Result<Self, Error> {
+        #[cfg(windows)]
+        let visual_requested = backend_options.dx12.presentation_system
+            == wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual;
         let instance = wgpu::util::new_instance_with_webgpu_detection(
             &wgpu::InstanceDescriptor {
                 backends: settings.backends,
@@ -161,6 +179,11 @@ impl Compositor {
         }
         log::info!("Selected: {:#?}", adapter.get_info());
 
+        #[cfg(windows)]
+        let direct_composition = visual_requested && adapter.get_info().backend == wgpu::Backend::Dx12;
+        #[cfg(not(windows))]
+        let direct_composition = false;
+
         let (format, alpha_mode) = compatible_surface
             .as_ref()
             .and_then(|surface| {
@@ -190,7 +213,13 @@ impl Compositor {
 
                 log::info!("Available alpha modes: {alpha_modes:#?}");
 
-                let preferred_alpha = if alpha_modes
+                let preferred_alpha = if direct_composition
+                    && alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied)
+                {
+                    // DXGI composition swap chains require a concrete alpha
+                    // mode. Use premultiplied alpha (UI background stays opaque).
+                    wgpu::CompositeAlphaMode::PreMultiplied
+                } else if alpha_modes
                     .contains(&wgpu::CompositeAlphaMode::PostMultiplied)
                 {
                     wgpu::CompositeAlphaMode::PostMultiplied
@@ -206,7 +235,11 @@ impl Compositor {
             })
             .or_else(|| deferred_surface.then_some((
                 if color::GAMMA_CORRECTION { wgpu::TextureFormat::Bgra8UnormSrgb } else { wgpu::TextureFormat::Bgra8Unorm },
-                wgpu::CompositeAlphaMode::Auto,
+                if direct_composition {
+                    wgpu::CompositeAlphaMode::PreMultiplied
+                } else {
+                    wgpu::CompositeAlphaMode::Auto
+                },
             )))
             .ok_or(Error::IncompatibleSurface)?;
 
@@ -286,6 +319,8 @@ impl Compositor {
                         settings,
                         #[cfg(windows)]
                         lost,
+                        #[cfg(windows)]
+                        direct_composition,
                     });
                 }
                 Err(error) => {
@@ -383,7 +418,7 @@ impl graphics::Compositor for Compositor {
         backend: Option<&str>,
     ) -> Result<Self, graphics::Error> {
         match backend {
-            None | Some("wgpu") | Some("dx12-deferred") => {
+            None | Some("wgpu") | Some("dx12-deferred") | Some("dx12-deferred-hwnd") | Some("dx12-hwnd") => {
                 let mut settings = Settings::from(settings);
 
                 if let Some(backends) = wgpu::Backends::from_env() {
@@ -394,9 +429,18 @@ impl graphics::Compositor for Compositor {
                     settings.present_mode = present_mode;
                 }
 
-                let deferred = cfg!(windows) && backend == Some("dx12-deferred");
-                if deferred { settings.backends = wgpu::Backends::DX12; }
-                Ok(Compositor::request(settings, (!deferred).then_some(compatible_window), shell).await?)
+                let deferred = cfg!(windows)
+                    && matches!(backend, Some("dx12-deferred" | "dx12-deferred-hwnd"));
+                let force_hwnd = cfg!(windows)
+                    && matches!(backend, Some("dx12-deferred-hwnd" | "dx12-hwnd"));
+                if deferred || force_hwnd { settings.backends = wgpu::Backends::DX12; }
+                let mut options = wgpu::BackendOptions::from_env_or_default();
+                if force_hwnd {
+                    options.dx12.presentation_system = wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd;
+                }
+                Ok(Compositor::request_with_fallback(
+                    settings, (!deferred).then_some(compatible_window), shell, options,
+                ).await?)
             }
             Some(backend) => Err(graphics::Error::GraphicsAdapterNotFound {
                 backend: "wgpu",
@@ -449,6 +493,37 @@ impl graphics::Compositor for Compositor {
             if width > limit || height > limit {
                 return Err("Window surface exceeds the GPU size limit".into());
             }
+            #[cfg(windows)]
+            {
+                // Surface::configure reports creation errors through wgpu's
+                // device error sink, whose default handler panics (release
+                // builds abort). Capture synchronous errors in native DX12
+                // creation instead, so the host can fall back safely.
+                use futures::FutureExt;
+                let device = self.engine.device.clone();
+                device.push_error_scope(wgpu::ErrorFilter::Validation);
+                device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+                device.push_error_scope(wgpu::ErrorFilter::Internal);
+                self.configure_surface(&mut surface, width, height);
+                let errors = [
+                    device.pop_error_scope().now_or_never(),
+                    device.pop_error_scope().now_or_never(),
+                    device.pop_error_scope().now_or_never(),
+                ];
+                for error in errors {
+                    // The native wgpu-core backend resolves pop_error_scope
+                    // immediately; no GPU work is submitted by configure.
+                    match error {
+                        Some(Some(error)) => return Err(error.to_string()),
+                        Some(None) => {}
+                        None => return Err("GPU surface error scope did not resolve".into()),
+                    }
+                }
+                if self.device_lost() {
+                    return Err("GPU device lost while configuring window".into());
+                }
+            }
+            #[cfg(not(windows))]
             self.configure_surface(&mut surface, width, height);
             folio_startup_mark("wgpu surface configured");
         }
@@ -475,6 +550,11 @@ impl graphics::Compositor for Compositor {
                 desired_maximum_frame_latency: 1,
             },
         );
+    }
+
+    #[cfg(windows)]
+    fn uses_direct_composition(&self) -> bool {
+        self.direct_composition
     }
 
     #[cfg(windows)]

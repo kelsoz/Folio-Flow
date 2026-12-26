@@ -7,9 +7,11 @@ use image::{
     codecs::jpeg::{JpegDecoder, JpegEncoder},
     imageops::FilterType,
 };
-use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, Stream, content::Content};
+use lopdf::{
+    Dictionary, Document, LoadOptions, Object, ObjectId, Stream, content::Content, dictionary,
+};
 
-/// Only used by the explicit Smart Compression command. PDFium remains the
+/// Only used by explicit compression commands. PDFium remains the
 /// reader, renderer, and editor; no normal open/save uses this parser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Preset {
@@ -474,6 +476,223 @@ fn photo_like(image: &RgbImage) -> bool {
     colors.len() >= 500 && flat * 100 < total * 65 && harsh * 100 < total * 15
 }
 
+/// PNG's adaptive per-row filters followed by zlib are also PDF Predictor 15.
+fn predictor_stream(
+    mut dict: Dictionary,
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    colors: usize,
+) -> Option<Stream> {
+    let expected = usize::try_from(width)
+        .ok()?
+        .checked_mul(height as usize)?
+        .checked_mul(colors)?;
+    let limit = expected.checked_add(height as usize)?;
+    if pixels.len() != expected || limit > MAX_CONTENT_BYTES || width == 0 || height == 0 {
+        return None;
+    }
+    let mut png_bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png_bytes, width, height);
+        encoder.set_color(match colors {
+            1 => png::ColorType::Grayscale,
+            3 => png::ColorType::Rgb,
+            _ => return None,
+        });
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Balanced);
+        encoder.set_filter(png::Filter::Adaptive);
+        encoder.write_header().ok()?.write_image_data(pixels).ok()?;
+    }
+    // Extract only the RFC 1950 zlib stream (all IDAT chunks), not a PNG file.
+    let mut pos = 8usize;
+    let mut payload = Vec::new();
+    while pos.checked_add(12)? <= png_bytes.len() {
+        let len = u32::from_be_bytes(png_bytes.get(pos..pos + 4)?.try_into().ok()?) as usize;
+        let end = pos.checked_add(12)?.checked_add(len)?;
+        if end > png_bytes.len() {
+            return None;
+        }
+        if png_bytes.get(pos + 4..pos + 8)? == b"IDAT" {
+            payload.extend_from_slice(png_bytes.get(pos + 8..end - 4)?);
+        }
+        pos = end;
+    }
+    if payload.is_empty() {
+        return None;
+    }
+    dict.set("Filter", "FlateDecode");
+    dict.set(
+        "DecodeParms",
+        dictionary! {
+            "Predictor" => 15,
+            "Colors" => colors as i64,
+            "Columns" => i64::from(width),
+            "BitsPerComponent" => 8,
+        },
+    );
+    let stream = Stream::new(dict, payload);
+    // Verify the actual PDF filter implementation, not just the PNG encoder.
+    let decoded = stream.decompressed_content_with_limit(limit).ok()?;
+    (decoded == pixels).then_some(stream)
+}
+
+fn lossless_colors(doc: &Document, stream: &Stream) -> Option<usize> {
+    if stream.content.len() < MIN_IMAGE_BYTES
+        || name(doc, &stream.dict, b"Subtype") != Some(b"Image")
+        || name(doc, &stream.dict, b"Filter") != Some(b"FlateDecode")
+        || integer(doc, &stream.dict, b"BitsPerComponent") != Some(8)
+        || [
+            b"DecodeParms".as_slice(),
+            b"F",
+            b"FFilter",
+            b"FDecodeParms",
+            b"ImageMask",
+        ]
+        .iter()
+        .any(|key| stream.dict.has(key))
+    {
+        return None;
+    }
+    match get(doc, &stream.dict, b"ColorSpace")? {
+        Object::Name(value) if value == b"DeviceGray" => Some(1),
+        Object::Name(value) if value == b"DeviceRGB" => Some(3),
+        Object::Array(values)
+            if values.len() == 2 && values[0].as_name().ok() == Some(b"ICCBased") =>
+        {
+            let profile = resolve(doc, &values[1])?.as_stream().ok()?;
+            match integer(doc, &profile.dict, b"N")? {
+                1 => Some(1),
+                3 => Some(3),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn optimize_lossless(doc: &Document, stream: &Stream, colors: usize) -> Option<Stream> {
+    let width = u32::try_from(integer(doc, &stream.dict, b"Width")?).ok()?;
+    let height = u32::try_from(integer(doc, &stream.dict, b"Height")?).ok()?;
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_IMAGE_PIXELS || width < 2 || height < 2 {
+        return None;
+    }
+    let expected = usize::try_from(pixels).ok()?.checked_mul(colors)?;
+    if expected.checked_add(height as usize)? > MAX_CONTENT_BYTES {
+        return None;
+    }
+    let raw = stream.decompressed_content_with_limit(expected).ok()?;
+    if raw.len() != expected {
+        return None;
+    }
+    let mut updated = predictor_stream(stream.dict.clone(), &raw, width, height, colors)?;
+    // Include enough margin to pay for additional DecodeParms dictionary.
+    if updated.content.len().checked_add(120)? >= stream.content.len() {
+        return None;
+    }
+    updated.allows_compression = stream.allows_compression;
+    Some(updated)
+}
+
+/// Opportunistic optimization of a losslessly saved PDF. No downsampling, no
+/// change to colors, alpha masks, page content or dimensions. Unsupported
+/// structures and protected PDFs leave the existing PDFium result untouched.
+pub fn lossless_predict(
+    bytes: &[u8],
+    progress: impl Fn(u32, u32) + Sync,
+    cancel: &AtomicBool,
+) -> Result<Option<Vec<u8>>, String> {
+    if bytes.len() as u64 > MAX_PDF_BYTES {
+        return Ok(None);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(cancelled());
+    }
+    let mut doc = match load(bytes) {
+        Ok(doc) => doc,
+        Err(_) => return Ok(None),
+    };
+    let entries: Vec<_> = doc
+        .objects
+        .iter()
+        .filter_map(|(id, obj)| Some((*id, lossless_colors(&doc, obj.as_stream().ok()?)?)))
+        .collect();
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let total = u32::try_from(entries.len())
+        .unwrap_or(u32::MAX)
+        .saturating_add(1);
+    let done = AtomicU32::new(0);
+    progress(0, total);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(4);
+    let changed = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in entries.chunks(entries.len().div_ceil(workers)) {
+            let doc = &doc;
+            let done = &done;
+            let progress = &progress;
+            handles.push(scope.spawn(move || {
+                let mut results = Vec::new();
+                for &(id, colors) in chunk {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if let Some(stream) = doc.objects.get(&id).and_then(|v| v.as_stream().ok())
+                        && let Some(updated) = optimize_lossless(doc, stream, colors)
+                    {
+                        results.push((id, updated));
+                    }
+                    progress(done.fetch_add(1, Ordering::Relaxed) + 1, total);
+                }
+                results
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| h.join().map_err(|_| unsuitable()))
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(cancelled());
+    }
+    let mut count = 0;
+    for (id, stream) in changed.into_iter().flatten() {
+        doc.objects.insert(id, Object::Stream(stream));
+        count += 1;
+    }
+    if count == 0 {
+        progress(total, total);
+        return Ok(None);
+    }
+    let mut output = Vec::new();
+    if doc.save_to(&mut output).is_err() || output.len() >= bytes.len() {
+        progress(total, total);
+        return Ok(None);
+    }
+    let valid = load(&output).is_ok_and(|reopened| {
+        reopened.get_pages() == doc.get_pages() && same_graph(&doc, &reopened)
+    });
+    progress(total, total);
+    Ok(valid.then_some(output))
+}
+
+pub fn lossless_predict_file(
+    path: &std::path::Path,
+    progress: impl Fn(u32, u32) + Sync,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, String> {
+    if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > MAX_PDF_BYTES {
+        return Ok(Vec::new());
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    Ok(lossless_predict(&bytes, progress, cancel)?.unwrap_or_default())
+}
+
 fn optimize(doc: &Document, stream: &Stream, dpi: f64, preset: Preset) -> Option<Stream> {
     let width = u32::try_from(integer(doc, &stream.dict, b"Width")?).ok()?;
     let height = u32::try_from(integer(doc, &stream.dict, b"Height")?).ok()?;
@@ -532,7 +751,10 @@ fn optimize(doc: &Document, stream: &Stream, dpi: f64, preset: Preset) -> Option
         encoder.write_all(rgb.as_raw()).ok()?;
         let data = encoder.finish().ok()?;
         dict.set("Filter", "FlateDecode");
-        Stream::new(dict, data)
+        let original = Stream::new(dict, data);
+        predictor_stream(original.dict.clone(), rgb.as_raw(), w, h, 3)
+            .filter(|p| p.content.len().saturating_add(120) < original.content.len())
+            .unwrap_or(original)
     };
     if updated.content.len() as u64 * 100 > stream.content.len() as u64 * 94 {
         return None;
@@ -559,7 +781,7 @@ fn signed_object(obj: &Object, depth: usize) -> bool {
     }
 }
 
-fn load(bytes: &[u8]) -> Result<Document, String> {
+pub(super) fn load(bytes: &[u8]) -> Result<Document, String> {
     let doc = Document::load_mem_with_options(
         bytes,
         LoadOptions {
@@ -603,7 +825,7 @@ fn semantic_object_eq(a: &Object, b: &Object) -> bool {
     }
 }
 
-fn same_graph(before: &Document, after: &Document) -> bool {
+pub(super) fn same_graph(before: &Document, after: &Document) -> bool {
     [b"Root".as_slice(), b"Info", b"ID"].iter().all(|key| {
         match (before.trailer.get(key), after.trailer.get(key)) {
             (Ok(a), Ok(b)) => semantic_object_eq(a, b),
@@ -798,6 +1020,55 @@ fn compress(
 mod tests {
     use super::*;
     use lopdf::dictionary;
+
+    #[test]
+    fn predictor_preserves_rgb_and_gray_pixels_and_masks() {
+        for colors in [1usize, 3] {
+            let (width, height) = (257u32, 193u32);
+            let raw: Vec<u8> = (0..height)
+                .flat_map(|y| {
+                    (0..width).flat_map(move |x| {
+                        (0..colors).map(move |c| (x * 3 + y * 7 + c as u32 * 31) as u8)
+                    })
+                })
+                .collect();
+            let mut dict = dictionary! { "Type" => "XObject", "Subtype" => "Image",
+            "Filter" => "FlateDecode", "Width" => i64::from(width),
+            "Height" => i64::from(height), "BitsPerComponent" => 8,
+            "ColorSpace" => if colors == 1 { "DeviceGray" } else { "DeviceRGB" },
+            "SMask" => Object::Reference((99, 0)) };
+            let mut encoder =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
+            encoder.write_all(&raw).unwrap();
+            let stream = Stream::new(dict.clone(), encoder.finish().unwrap());
+            let doc = Document::with_version("1.7");
+            assert_eq!(lossless_colors(&doc, &stream), Some(colors));
+            let new = optimize_lossless(&doc, &stream, colors).unwrap();
+            assert!(new.content.len() < stream.content.len());
+            assert_eq!(
+                new.decompressed_content_with_limit(raw.len() + height as usize)
+                    .unwrap(),
+                raw
+            );
+            assert_eq!(new.dict.get(b"SMask").unwrap(), dict.get(b"SMask").unwrap());
+            assert_eq!(new.dict.get(b"Width").unwrap(), dict.get(b"Width").unwrap());
+            assert!(lossless_colors(&doc, &new).is_none());
+            dict.set("Filter", "DCTDecode");
+            assert!(lossless_colors(&doc, &Stream::new(dict, vec![0; MIN_IMAGE_BYTES])).is_none());
+        }
+    }
+
+    #[test]
+    fn lossless_predictor_respects_cancel_and_invalid_documents() {
+        let cancel = AtomicBool::new(true);
+        assert!(lossless_predict(b"not a PDF", |_, _| {}, &cancel).is_err());
+        cancel.store(false, Ordering::Relaxed);
+        assert!(
+            lossless_predict(b"not a PDF", |_, _| {}, &cancel)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn shared_image_uses_largest_placement_in_nested_form() {

@@ -18,6 +18,8 @@ use crate::engine::{
 use super::extract::{ViewMap, comments, extract, links};
 use super::{Session, TEMP_SEQUENCE, describe, describe_open_error, next_document_id};
 
+type BookmarkOutput = (Vec<u8>, Vec<OutlineItem>);
+
 impl<'p> Session<'_, 'p> {
     pub(super) fn text(&mut self, index: u32) {
         let info = self.info.clone();
@@ -61,7 +63,8 @@ impl<'p> Session<'_, 'p> {
     pub(super) fn saved_info(&self, path: &Path) -> DocInfo {
         let mut info = describe(&self.document, self.info.id, path);
         info.title = self.info.title.clone();
-        info.outline = self.info.outline.clone();
+        // Read the actual persisted tree so raw preorder IDs are rebased after
+        // page deletions and optional sorting fallback.
         info
     }
 
@@ -79,6 +82,10 @@ impl<'p> Session<'_, 'p> {
         let mut info = describe(&document, next_document_id(), &self.info.path);
         info.title = self.source_title.clone();
         info.outline = remap_outline(&self.source_outline, sources);
+        if sources.windows(2).any(|p| p[0] > p[1]) {
+            crate::engine::sort_outline_by_page(&mut info.outline);
+        }
+        self.bookmark_sources = sources.to_vec();
 
         self.reset_document_state(info.pages.len());
         self.document = document;
@@ -214,6 +221,7 @@ impl<'p> Session<'_, 'p> {
         before: u64,
         stamp: crate::engine::smart_compression::SourceStamp,
         output: Vec<u8>,
+        expected_outline: Option<Vec<OutlineItem>>,
     ) -> Result<(), String> {
         use crate::engine::smart_compression::{Prepared, source_stamp};
         if stamp != source_stamp(&self.info.path) {
@@ -231,12 +239,13 @@ impl<'p> Session<'_, 'p> {
             .load_pdf_from_byte_slice(&output, None)
             .map_err(|e| e.to_string())?;
         let info = describe(&reopened, self.info.id, &self.info.path);
+        let expected = expected_outline.as_deref().unwrap_or(&self.info.outline);
         if info.pages != self.info.pages
-            || info.outline.len() != self.info.outline.len()
+            || info.outline.len() != expected.len()
             || info
                 .outline
                 .iter()
-                .zip(&self.info.outline)
+                .zip(expected)
                 .any(|(a, b)| a.title != b.title || a.depth != b.depth || a.page != b.page)
         {
             return Err(crate::i18n::pick(
@@ -301,13 +310,199 @@ impl<'p> Session<'_, 'p> {
         Ok(())
     }
 
+    pub(super) fn needs_bookmark_write(&self, edits: &[crate::engine::BookmarkEdit]) -> bool {
+        !edits.is_empty()
+            || (!self.source_outline.is_empty()
+                && self.bookmark_sources.windows(2).any(|p| p[0] > p[1]))
+    }
+
+    pub(super) fn bookmark_output(
+        &self,
+        annotations: Option<&crate::annotation::rasterize::AnnotationExportSnapshot>,
+        edits: &[crate::engine::BookmarkEdit],
+        use_source: bool,
+    ) -> Result<BookmarkOutput, String> {
+        use crate::engine::{BookmarkEdit, bookmark_edit};
+        if !self.document.signatures().is_empty() {
+            return Err(crate::i18n::pick(
+                "无法编辑已签名 PDF 的书签。",
+                "Cannot edit bookmarks in a signed PDF.",
+            )
+            .into());
+        }
+        let source =
+            crate::formats::is_pdf(&self.info.path) && !self.info.path.as_os_str().is_empty();
+        let stamp = crate::engine::smart_compression::source_stamp(&self.info.path);
+        if stamp.is_some_and(|(n, _)| n > 512 * 1024 * 1024) {
+            return Err(bookmark_edit::error());
+        }
+        let mut original_outline = None;
+        let bytes = if source && use_source && !self.modified {
+            fs::read(&self.info.path).map_err(|e| e.to_string())?
+        } else {
+            if source {
+                let original = fs::read(&self.info.path).map_err(|e| e.to_string())?;
+                original_outline = Some(bookmark_edit::fingerprint(&original)?);
+            }
+            let stamped = self.document_with_annotations(annotations)?;
+            stamped
+                .as_ref()
+                .unwrap_or(&self.document)
+                .save_to_bytes()
+                .map_err(|e| e.to_string())?
+        };
+        if stamp != crate::engine::smart_compression::source_stamp(&self.info.path) {
+            return Err(bookmark_edit::error());
+        }
+        if bytes.len() > 512 * 1024 * 1024 {
+            return Err(bookmark_edit::error());
+        }
+        if let Some(original_outline) = original_outline
+            && bookmark_edit::fingerprint(&bytes)? != original_outline
+        {
+            return Err(bookmark_edit::error());
+        }
+        let mut expected = self.info.outline.clone();
+        for edit in edits {
+            match edit {
+                BookmarkEdit::Rename { id, title } => {
+                    let n = expected
+                        .iter_mut()
+                        .find(|n| n.id == *id)
+                        .ok_or_else(bookmark_edit::error)?;
+                    n.title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+                }
+                BookmarkEdit::Delete { id } => {
+                    let i = expected
+                        .iter()
+                        .position(|n| n.id == *id)
+                        .ok_or_else(bookmark_edit::error)?;
+                    let depth = expected.remove(i).depth;
+                    for n in expected[i..].iter_mut().take_while(|n| n.depth > depth) {
+                        n.depth -= 1
+                    }
+                }
+                BookmarkEdit::Add {
+                    id,
+                    title,
+                    source_page,
+                } => {
+                    let page = self
+                        .bookmark_sources
+                        .iter()
+                        .position(|p| p == source_page)
+                        .ok_or_else(bookmark_edit::error)? as u32;
+                    expected.push(OutlineItem {
+                        id: *id,
+                        title: title.split_whitespace().collect::<Vec<_>>().join(" "),
+                        depth: 0,
+                        page: Some(page),
+                    });
+                }
+            }
+        }
+        if self.bookmark_sources.windows(2).any(|p| p[0] > p[1]) {
+            crate::engine::sort_outline_by_page(&mut expected);
+        }
+        // A formerly non-navigable parent can become a hidden leaf.
+        let keep: Vec<_> = expected
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                n.page.is_some() || expected.get(i + 1).is_some_and(|c| c.depth > n.depth)
+            })
+            .collect();
+        let mut index = 0;
+        expected.retain(|_| {
+            let keep = keep[index];
+            index += 1;
+            keep
+        });
+        let output = bookmark_edit::apply(
+            &bytes,
+            &self.source_outline,
+            &self.info.outline,
+            &self.bookmark_sources,
+            edits,
+        )?;
+        let checked = self
+            .pdfium
+            .load_pdf_from_byte_slice(&output, None)
+            .map_err(|e| e.to_string())?;
+        let info = describe(&checked, self.info.id, &self.info.path);
+        if info.pages != self.info.pages
+            || info.outline.len() != expected.len()
+            || info
+                .outline
+                .iter()
+                .zip(&expected)
+                .any(|(a, b)| a.title != b.title || a.depth != b.depth || a.page != b.page)
+        {
+            return Err(bookmark_edit::error());
+        }
+        drop(checked);
+        Ok((output, info.outline))
+    }
+
+    /// Reordering the outline is optional for ordinary page edits. A PDFium
+    /// readable but structurally unusual/malformed PDF must still retain its
+    /// existing save behavior. Explicit bookmark edits, by contrast, must not
+    /// be silently dropped if their identity cannot be verified.
+    pub(super) fn optional_bookmark_output(
+        &self,
+        annotations: Option<&crate::annotation::rasterize::AnnotationExportSnapshot>,
+        edits: &[crate::engine::BookmarkEdit],
+        use_source: bool,
+    ) -> Result<Option<BookmarkOutput>, String> {
+        if !self.needs_bookmark_write(edits) {
+            return Ok(None);
+        }
+        match self.bookmark_output(annotations, edits, use_source) {
+            Ok(output) => Ok(Some(output)),
+            Err(_) if edits.is_empty() => {
+                crate::trace::mark("optional bookmark sort skipped; preserving PDFium save");
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub(super) fn save_current(
         &mut self,
         dest: PathBuf,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+        bookmarks: Vec<crate::engine::BookmarkEdit>,
+        bookmark_use_source: bool,
     ) -> Result<Arc<DocInfo>, String> {
         if let Some(error) = refuse_derived_overwrite(&self.info.path, &dest) {
             return Err(error);
+        }
+        if let Some((bytes, outline)) =
+            self.optional_bookmark_output(annotations.as_ref(), &bookmarks, bookmark_use_source)?
+        {
+            let (mut file, temp) =
+                create_temporary(&dest, &TEMP_SEQUENCE).map_err(|e| e.to_string())?;
+            let result = (|| -> std::io::Result<()> {
+                file.write_all(&bytes)?;
+                file.flush()?;
+                file.sync_all()
+            })();
+            drop(file);
+            if let Err(e) = result {
+                let _ = fs::remove_file(&temp);
+                return Err(e.to_string());
+            }
+            self.replace_document(&temp, &dest)?;
+            let mut info = self.saved_info(&dest);
+            info.outline = outline;
+            let info = Arc::new(info);
+            self.source_outline = info.outline.clone();
+            self.source_title = info.title.clone();
+            self.bookmark_sources = (0..info.pages.len() as u32).collect();
+            self.info = info.clone();
+            self.source_baseline = None;
+            self.modified = false;
+            return Ok(info);
         }
         let stamped = self.document_with_annotations(annotations.as_ref())?;
         let doc_to_save = stamped.as_ref().unwrap_or(&self.document);
@@ -326,6 +521,7 @@ impl<'p> Session<'_, 'p> {
 
         let info = Arc::new(self.saved_info(&dest));
         self.source_outline = info.outline.clone();
+        self.bookmark_sources = (0..info.pages.len() as u32).collect();
         self.source_title = info.title.clone();
         self.info = info.clone();
         self.source_baseline = None;
@@ -887,6 +1083,7 @@ pub(super) fn remap_outline(outline: &[OutlineItem], sources: &[u32]) -> Vec<Out
                     .map(|slot| slot as u32)
             });
             (item.page.is_none() || page.is_some()).then(|| OutlineItem {
+                id: item.id,
                 title: item.title.clone(),
                 depth: item.depth,
                 page,

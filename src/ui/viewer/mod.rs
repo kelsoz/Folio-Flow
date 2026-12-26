@@ -40,9 +40,11 @@ const POINT: f32 = 96.0 / 72.0;
 
 pub const MIN_ZOOM: f32 = 0.1;
 pub const MAX_ZOOM: f32 = 8.0;
+pub const EXTENDED_MAX_ZOOM: f32 = 128.0;
 
-pub const ZOOM_STEPS: [f32; 17] = [
+pub const ZOOM_STEPS: [f32; 29] = [
     0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0, 6.0, 8.0,
+    10.0, 12.0, 16.0, 20.0, 24.0, 32.0, 40.0, 48.0, 64.0, 80.0, 96.0, 128.0,
 ];
 
 /// Rendered tiles are kept beyond the ones the view and its prefetch need,
@@ -54,6 +56,7 @@ const TEXT_CACHE: usize = 48;
 /// for pages in view, and a few the sidebar has just scrolled past.
 const THUMBNAIL_SPARE: usize = 12;
 const MAX_STALE_SCALES: usize = 4;
+const PAGE_NIGHT_PAPER: u8 = 34;
 
 const SCROLLBAR_WIDTH: f32 = 8.0;
 const SCROLLBAR_INSET: f32 = 3.0;
@@ -147,6 +150,8 @@ pub struct Viewer {
     cursor_hidden: bool,
     reading_page: Option<u32>,
     zoom: f32,
+    high_zoom: bool,
+    scroll_inertia: bool,
     fit: Fit,
     /// Content position at the viewport's top-left, in logical pixels.
     scroll_x: f64,
@@ -167,6 +172,9 @@ pub struct Viewer {
     thumbnails: LruCache<u32, image::Handle>,
     blurred_thumbnails: LruCache<u32, BlurredThumbnail>,
     frosted_backdrop: bool,
+    page_night_mode: bool,
+    // Print source thumbnails retain original colors, only allocated in dark page mode.
+    original_thumbnails: LruCache<u32, image::Handle>,
     texts: LruCache<u32, Arc<PageText>>,
     selection: Option<Selection>,
     /// Search matches, in document order.
@@ -185,6 +193,9 @@ pub struct Viewer {
     needed: usize,
     /// Tiles of this document taken in so far: see [`Wanted::received`].
     received: u64,
+    /// Device scale of the latest reader request. Late tiles at unrelated
+    /// scales may be acknowledged without filling the active tile cache.
+    requested_scale: Option<u32>,
     /// When `true`, plain wheel zooms at cursor and `Ctrl/Cmd + wheel` scrolls.
     wheel_zoom_default: bool,
 }
@@ -200,6 +211,8 @@ impl Default for Viewer {
             cursor_hidden: false,
             reading_page: None,
             zoom: 1.0,
+            high_zoom: false,
+            scroll_inertia: true,
             fit: Fit::Width,
             scroll_x: 0.0,
             scroll_y: 0.0,
@@ -217,6 +230,8 @@ impl Default for Viewer {
             thumbnails: LruCache::new(NonZeroUsize::new(THUMBNAIL_SPARE).unwrap()),
             blurred_thumbnails: LruCache::new(NonZeroUsize::new(THUMBNAIL_SPARE * 2).unwrap()),
             frosted_backdrop: false,
+            page_night_mode: false,
+            original_thumbnails: LruCache::new(NonZeroUsize::new(THUMBNAIL_SPARE).unwrap()),
             texts: LruCache::new(NonZeroUsize::new(TEXT_CACHE).unwrap()),
             selection: None,
             matches: Vec::new(),
@@ -226,6 +241,7 @@ impl Default for Viewer {
             missing: 0,
             needed: 0,
             received: 0,
+            requested_scale: None,
             wheel_zoom_default: false,
         }
     }
@@ -245,9 +261,78 @@ impl Viewer {
         self.wheel_zoom_default = zoom_default;
     }
 
+    pub fn max_zoom(&self) -> f32 {
+        if self.high_zoom {
+            EXTENDED_MAX_ZOOM
+        } else {
+            MAX_ZOOM
+        }
+    }
+
+    pub fn set_high_zoom(&mut self, enabled: bool) {
+        if self.high_zoom == enabled {
+            return;
+        }
+        self.high_zoom = enabled;
+        let max = self.max_zoom();
+        if self.zoom > max
+            || self
+                .page_scroll
+                .as_ref()
+                .is_some_and(|scroll| scroll.zoom_to > max)
+        {
+            self.page_scroll = None;
+            if self.fit == Fit::Manual {
+                self.zoom_to(self.zoom.min(max), None);
+            } else {
+                self.refit();
+            }
+        }
+    }
+
+    pub fn set_scroll_inertia(&mut self, enabled: bool) {
+        if self.scroll_inertia != enabled {
+            self.scroll_inertia = enabled;
+            if !enabled {
+                // Stop wheel/trackpad motion immediately. Deliberate page jumps
+                // still animate; this setting is confined to scrolling input.
+                self.wheel = None;
+                self.trackpad_x.reset();
+                self.trackpad_y.reset();
+                let (x, y) = self.max_scroll();
+                self.scroll_x = self.scroll_x.clamp(0.0, x);
+                self.scroll_y = self.scroll_y.clamp(0.0, y);
+            }
+        }
+    }
+
+    pub fn page_night_mode(&self) -> bool {
+        self.page_night_mode
+    }
+
+    pub fn paper_color(&self) -> iced::Color {
+        if self.page_night_mode {
+            iced::Color::from_rgb8(PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER)
+        } else {
+            crate::ui::theme::PAPER
+        }
+    }
+
+    pub fn set_page_night_mode(&mut self, enabled: bool) {
+        if self.page_night_mode == enabled {
+            return;
+        }
+        self.page_night_mode = enabled;
+        self.invalidate_tiles();
+        self.thumbnails.clear();
+        self.original_thumbnails.clear();
+        self.blurred_thumbnails.clear();
+    }
+
     /// Drops rendered page tiles so the next sync re-renders them (e.g. after
     /// switching LCD subpixel font rendering preference).
     pub fn invalidate_tiles(&mut self) {
+        self.requested_scale = None;
         self.tiles.clear();
         self.tile_bytes = 0;
         self.stale_scales.clear();
@@ -269,11 +354,13 @@ impl Viewer {
         self.tiles.clear();
         self.tile_bytes = 0;
         self.received = 0;
+        self.requested_scale = None;
         self.missing = 0;
         self.needed = 0;
         self.stale_scales.clear();
         self.fallback_bytes = 0;
         self.thumbnails.clear();
+        self.original_thumbnails.clear();
         self.blurred_thumbnails.clear();
         self.texts.clear();
         self.selection = None;
@@ -294,11 +381,13 @@ impl Viewer {
         self.tiles.clear();
         self.tile_bytes = 0;
         self.received = 0;
+        self.requested_scale = None;
         self.missing = 0;
         self.needed = 0;
         self.stale_scales.clear();
         self.fallback_bytes = 0;
         self.thumbnails.clear();
+        self.original_thumbnails.clear();
         self.blurred_thumbnails.clear();
         self.texts.clear();
         self.selection = None;
@@ -317,6 +406,8 @@ impl Viewer {
         if self.zoom > 1.5 {
             self.fit = Fit::Manual;
             self.zoom = 1.25;
+            self.scroll_x = self.max_scroll().0 / 2.0;
+            self.clamp();
         }
     }
 
@@ -353,6 +444,12 @@ impl Viewer {
             .filter_map(|(&old_slot, &target)| Some((target, self.thumbnail(old_slot)?.clone())))
             .collect::<Vec<_>>();
 
+        let original = slot_map
+            .iter()
+            .filter_map(|(&old_slot, &target)| {
+                Some((target, self.original_thumbnails.peek(&old_slot)?.clone()))
+            })
+            .collect::<Vec<_>>();
         let blurred = slot_map
             .iter()
             .filter_map(|(&old_slot, &target)| {
@@ -412,6 +509,9 @@ impl Viewer {
         }
         for (slot, thumbnail) in thumbnails {
             self.thumbnails.put(slot, thumbnail);
+        }
+        for (slot, thumbnail) in original {
+            self.original_thumbnails.put(slot, thumbnail);
         }
         self.retry_compaction();
         for (slot, blurred_thumbnail) in blurred {

@@ -1,14 +1,20 @@
 //! Start Windows with software; prepare DX12 off the UI thread.
 use crate::{Compositor, Program, Proxy, Shell, folio_startup_mark, graphics, theme, window};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use winit::event_loop::OwnedDisplayHandle;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+#[derive(Clone, Copy)]
+enum Reason {
+    Document,
+    Settings,
+}
+
 thread_local! {
-    static REQUESTED: RefCell<HashSet<window::Id>> = RefCell::new(HashSet::new());
+    static REQUESTED: RefCell<HashMap<window::Id, Reason>> = RefCell::new(HashMap::new());
     static BLOCKED: RefCell<HashSet<window::Id>> = RefCell::new(HashSet::new());
 }
 
@@ -20,11 +26,19 @@ pub fn enable_on_demand_graphics() {
 pub fn request_acceleration(id: window::Id) {
     if ENABLED.load(Ordering::Relaxed) {
         REQUESTED.with(|r| {
-            let _ = r.borrow_mut().insert(id);
+            let _ = r.borrow_mut().insert(id, Reason::Document);
         });
     }
 }
-/// Prevent handoff while a dialog, text edit or tab drag owns UI state.
+/// Preferences can require animation even without an open document.
+pub fn request_settings_acceleration(id: window::Id) {
+    if ENABLED.load(Ordering::Relaxed) {
+        REQUESTED.with(|r| {
+            let _ = r.borrow_mut().entry(id).or_insert(Reason::Settings);
+        });
+    }
+}
+/// Prevent handoff while an editing dialog, text edit or tab drag owns UI state.
 pub fn block_acceleration(id: window::Id, blocked: bool) {
     if ENABLED.load(Ordering::Relaxed) {
         BLOCKED.with(|r| {
@@ -76,46 +90,31 @@ impl<C: Compositor + Send + 'static> Startup<C> {
         P::Theme: theme::Base,
     {
         match self {
-            Self::Idle if REQUESTED.with(|r| r.borrow_mut().remove(&id)) => {
+            Self::Idle => {
+                let Some(reason) = REQUESTED.with(|r| r.borrow_mut().remove(&id)) else {
+                    return;
+                };
                 if current.information().backend != "tiny-skia" {
                     *self = Self::Done;
                     disable();
                     return;
                 }
-                // Only the actual successful document presentation starts the worker.
-                folio_startup_mark("first document frame presented");
-                let window = window.raw.clone();
-                let display = display.clone();
-                let shell = Shell::new(proxy.clone());
-                let (tx, rx) = mpsc::channel();
-                *self = Self::Preparing(rx);
-                let spawned = std::thread::Builder::new()
-                    .name("folio-graphics".into())
-                    .spawn(move || {
-                        folio_startup_mark("wgpu requested after document frame");
-                        let result = pollster::block_on(C::with_backend(
-                            settings,
-                            display,
-                            window,
-                            shell.clone(),
-                            Some("dx12-deferred"),
-                        ));
-                        match result {
-                            Ok(compositor) => {
-                                let _ = tx.send(compositor);
-                            }
-                            Err(error) => {
-                                folio_startup_mark("GPU initialization failed, retaining software");
-                                log::warn!("Keeping software renderer: {error}");
-                            }
-                        }
-                        drop(tx);
-                        shell.request_redraw();
-                    });
-                if spawned.is_err() {
-                    *self = Self::Done;
-                    disable();
-                }
+                // Only a successful native frame starts the worker.
+                folio_startup_mark(match reason {
+                    Reason::Document => "first document frame presented",
+                    Reason::Settings => "first settings frame presented",
+                });
+                self.prepare(
+                    settings,
+                    display.clone(),
+                    window.raw.clone(),
+                    Shell::new(proxy.clone()),
+                    false,
+                    match reason {
+                        Reason::Document => "wgpu requested after document frame",
+                        Reason::Settings => "wgpu requested after settings frame",
+                    },
+                );
             }
             Self::AwaitingFrame => {
                 folio_startup_mark("first accelerated frame");
@@ -124,6 +123,71 @@ impl<C: Compositor + Send + 'static> Startup<C> {
             _ => {}
         }
     }
+    /// Retry after a *late* DirectComposition surface failure. Keep the
+    /// already-visible software surfaces, and prepare the HWND DX12 device
+    /// off the UI thread just as during ordinary first paint.
+    pub(super) fn retry_hwnd(
+        &mut self,
+        settings: graphics::Settings,
+        display: OwnedDisplayHandle,
+        window: std::sync::Arc<winit::window::Window>,
+        shell: Shell,
+    ) {
+        folio_startup_mark("GPU surface failed; retrying HWND");
+        self.prepare(
+            settings,
+            display,
+            window,
+            shell,
+            true,
+            "wgpu requested after HWND retry",
+        );
+    }
+
+    fn prepare(
+        &mut self,
+        settings: graphics::Settings,
+        display: OwnedDisplayHandle,
+        window: std::sync::Arc<winit::window::Window>,
+        shell: Shell,
+        force_hwnd: bool,
+        requested_label: &'static str,
+    ) {
+        let backend = if force_hwnd {
+            "dx12-deferred-hwnd"
+        } else {
+            "dx12-deferred"
+        };
+        let (tx, rx) = mpsc::channel();
+        *self = Self::Preparing(rx);
+        let spawned = std::thread::Builder::new()
+            .name("folio-graphics".into())
+            .spawn(move || {
+                folio_startup_mark(requested_label);
+                let result = pollster::block_on(C::with_backend(
+                    settings,
+                    display,
+                    window,
+                    shell.clone(),
+                    Some(backend),
+                ));
+                match result {
+                    Ok(compositor) => {
+                        let _ = tx.send(compositor);
+                    }
+                    Err(error) => {
+                        folio_startup_mark("GPU initialization failed, retaining software");
+                        log::warn!("Keeping software renderer: {error}");
+                    }
+                }
+                drop(tx);
+                shell.request_redraw();
+            });
+        if spawned.is_err() {
+            self.abandoned();
+        }
+    }
+
     pub(super) fn take_ready(&mut self, can_attach: bool) -> Option<C> {
         if let Self::Preparing(rx) = self {
             match rx.try_recv() {
@@ -138,13 +202,18 @@ impl<C: Compositor + Send + 'static> Startup<C> {
         }
         if can_attach && matches!(self, Self::Ready(_)) {
             if let Self::Ready(c) = std::mem::replace(self, Self::Done) {
-                disable();
                 return Some(c);
             }
         }
         None
     }
     pub(super) fn attached(&mut self) {
+        disable();
         *self = Self::AwaitingFrame;
+    }
+
+    pub(super) fn abandoned(&mut self) {
+        disable();
+        *self = Self::Done;
     }
 }

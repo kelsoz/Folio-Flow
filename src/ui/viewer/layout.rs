@@ -8,8 +8,8 @@ use iced::{Point, Rectangle, Size};
 use crate::engine::{DocInfo, PageSize, TileKey, page_pixels};
 
 use super::{
-    Fit, GAP, MARGIN, MAX_STALE_SCALES, MAX_ZOOM, MIN_ZOOM, POINT, PageScroll, SCROLLBAR_WIDTH,
-    Viewer, WheelMotion, ZOOM_STEPS,
+    Fit, GAP, MARGIN, MAX_STALE_SCALES, MIN_ZOOM, POINT, PageScroll, SCROLLBAR_WIDTH, Viewer,
+    WheelMotion, ZOOM_STEPS,
 };
 
 enum FittedVertical {
@@ -151,6 +151,12 @@ impl Viewer {
             self.scroll_y + GAP.min(MARGIN) as f64
         };
         let page = self.page_at(probe);
+        // Both pages of a spread share its vertical anchor. Preserve the
+        // explicitly focused partner when it belongs to that same spread.
+        let page = self
+            .reading_page
+            .filter(|&focused| self.double_page && focused / 2 == page / 2)
+            .unwrap_or(page);
         self.reading_position_at(page, self.scroll_y)
     }
 
@@ -204,6 +210,19 @@ impl Viewer {
         }
         if !(self.single_page_canvas() && self.fit == Fit::Page) {
             self.go_to(position.page, Some(position.top));
+        }
+    }
+
+    /// Reopen a document at its last read page using the current global
+    /// opening layout and zoom, never the previous document's view settings.
+    pub fn restore_reading_progress(&mut self, progress: &crate::reading::Progress) {
+        if self.fit == Fit::Page {
+            self.go_to_page(progress.page);
+            if self.single_page_canvas() {
+                self.set_fit(Fit::Page);
+            }
+        } else {
+            self.go_to(progress.page, Some(progress.top));
         }
     }
 
@@ -490,6 +509,10 @@ impl Viewer {
         if self.doc.is_none() {
             return;
         }
+        if !self.scroll_inertia {
+            self.scroll_by(dx, dy);
+            return;
+        }
         let maximum = self.max_scroll();
         let motion = self.wheel.get_or_insert(WheelMotion {
             target: (self.scroll_x, self.scroll_y),
@@ -537,6 +560,12 @@ impl Viewer {
     ) {
         self.page_scroll = None;
         if self.doc.is_none() {
+            return;
+        }
+        if !self.scroll_inertia {
+            if phase == crate::motion::TrackpadScrollPhase::Direct {
+                self.scroll_by(dx, dy);
+            }
             return;
         }
         let maximum = self.max_scroll();
@@ -596,6 +625,9 @@ impl Viewer {
     /// Ends a trackpad scroll or momentum gesture and immediately snaps back
     /// any elastic overscroll via a crisp critically-damped spring.
     pub fn end_trackpad_scroll(&mut self, momentum: bool) {
+        if !self.scroll_inertia {
+            return;
+        }
         self.trackpad_x.end_gesture(momentum);
         self.trackpad_y.end_gesture(momentum);
         if self.doc.is_none() {
@@ -832,9 +864,10 @@ impl Viewer {
     pub(super) fn scroll_target(&self, page: u32, top: Option<f32>) -> (f64, f64) {
         let page = page.min(self.page_count().saturating_sub(1));
         let mut x = self.scroll_x;
-        if self.double_page {
-            // Keep the whole spread together. Centering only the clicked page
-            // slides its partner off the screen when the two widths differ.
+        if self.double_page || self.fit != Fit::Manual {
+            // Fit modes always land centered on a page or spread. Do not
+            // carry a horizontal pan from a differently sized previous page.
+            // Manual single-page jumps preserve the user's chosen pan.
             let centre = self.row_anchor(page, 0.0).0;
             x = centre - self.viewport.width as f64 / 2.0;
         }
@@ -855,7 +888,7 @@ impl Viewer {
             return self.zoom;
         }
         self.fit_zoom(self.fit, page)
-            .map(|zoom| zoom.clamp(MIN_ZOOM, MAX_ZOOM))
+            .map(|zoom| zoom.clamp(MIN_ZOOM, self.max_zoom()))
             .unwrap_or(self.zoom)
     }
 
@@ -1146,7 +1179,15 @@ impl Viewer {
         for saved in self.stale_scales.iter().rev() {
             let scale = f32::from_bits(*saved);
             let (cols, rows) = self.tile_range(page, scale, top, bottom);
-            let total = cols.len() * rows.len();
+            let total = cols.len().saturating_mul(rows.len());
+            // Zooming out from 12800% can expose an enormous old-scale grid.
+            // It cannot be a complete fallback if more tiles are needed than
+            // we actually hold. Never walk the entire high-resolution page.
+            if total > self.tiles.len() && has_thumbnail
+                || total > self.tiles.len().saturating_mul(2).max(256)
+            {
+                continue;
+            }
             let mut count = 0;
 
             for row in rows {
@@ -1216,7 +1257,9 @@ impl Viewer {
         self.fit == fit
             && self
                 .fit_zoom(fit, self.current_page())
-                .is_some_and(|target| (target.clamp(MIN_ZOOM, MAX_ZOOM) - self.zoom).abs() < 0.005)
+                .is_some_and(|target| {
+                    (target.clamp(MIN_ZOOM, self.max_zoom()) - self.zoom).abs() < 0.005
+                })
     }
 
     /// Keeps Fit Width or Fit Page on a page jump. Wheel scrolling does not
@@ -1240,7 +1283,7 @@ impl Viewer {
         let Some(zoom) = self.fit_zoom(self.fit, page) else {
             return;
         };
-        let clamped = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let clamped = zoom.clamp(MIN_ZOOM, self.max_zoom());
         let pinned = self.reading_page == Some(page);
 
         if clamped != self.zoom && self.doc.is_some() {
@@ -1259,13 +1302,13 @@ impl Viewer {
             } else {
                 self.scroll_y = self.page_top(page) - old_screen_y;
             }
-            if matches!(self.fit, Fit::Width | Fit::Page) && !self.single_page_canvas() {
+            if matches!(self.fit, Fit::Width | Fit::Page) {
                 self.scroll_x = self.max_scroll().0 / 2.0;
             }
             self.clamp();
         } else {
             self.zoom = clamped;
-            if matches!(self.fit, Fit::Width | Fit::Page) && !self.single_page_canvas() {
+            if matches!(self.fit, Fit::Width | Fit::Page) {
                 self.scroll_x = self.max_scroll().0 / 2.0;
             }
         }
@@ -1322,10 +1365,10 @@ impl Viewer {
             .map_or_else(|| self.current_page(), |hit| hit.page);
         let fit_width = self
             .fit_zoom(Fit::Width, page)
-            .map(|z| z.clamp(MIN_ZOOM, MAX_ZOOM));
+            .map(|z| z.clamp(MIN_ZOOM, self.max_zoom()));
         let fit_page = self
             .fit_zoom(Fit::Page, page)
-            .map(|z| z.clamp(MIN_ZOOM, MAX_ZOOM));
+            .map(|z| z.clamp(MIN_ZOOM, self.max_zoom()));
 
         match self.fit {
             Fit::Manual => {
@@ -1364,13 +1407,13 @@ impl Viewer {
             ZOOM_STEPS
                 .iter()
                 .copied()
-                .find(|step| *step > current * 1.01)
+                .find(|step| *step <= self.max_zoom() && *step > current * 1.01)
         } else {
             ZOOM_STEPS
                 .iter()
                 .rev()
                 .copied()
-                .find(|step| *step < current * 0.99)
+                .find(|step| *step <= self.max_zoom() && *step < current * 0.99)
         };
 
         if let Some(zoom) = next {
@@ -1379,7 +1422,7 @@ impl Viewer {
     }
 
     pub(super) fn apply_zoom(&mut self, zoom: f32, anchor: Option<Point>) {
-        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let zoom = zoom.clamp(MIN_ZOOM, self.max_zoom());
 
         if zoom == self.zoom || self.doc.is_none() {
             self.zoom = zoom;

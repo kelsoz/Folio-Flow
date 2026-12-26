@@ -2340,6 +2340,7 @@ mod tests {
             ],
             outline: (0..100)
                 .map(|i| crate::engine::OutlineItem {
+                    id: i as u64,
                     title: format!("Chapter {i}"),
                     depth: 0,
                     page: Some(i % 20),

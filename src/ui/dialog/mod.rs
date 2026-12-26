@@ -48,7 +48,18 @@ pub enum Kind {
     Print,
     Settings,
     About,
+    Changelog,
     HiddenOptions,
+}
+
+impl Kind {
+    /// These panels use application-owned settings and no transient text input.
+    pub(crate) fn is_preferences(self) -> bool {
+        matches!(
+            self,
+            Self::Settings | Self::About | Self::Changelog | Self::HiddenOptions
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -108,6 +119,7 @@ pub struct SmartStage {
     pub doc: u64,
     pub preset: crate::engine::smart_compression::Preset,
     pub annotations: crate::annotation::rasterize::AnnotationExportSnapshot,
+    pub bookmarks: Vec<crate::engine::BookmarkEdit>,
     pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub progress: Option<f32>,
     pub result: Option<Result<std::sync::Arc<crate::engine::smart_compression::Prepared>, String>>,
@@ -168,9 +180,12 @@ impl State {
     }
     pub fn operation(&self) -> Operation {
         match self.kind {
-            Kind::Leave | Kind::Password | Kind::Settings | Kind::About | Kind::HiddenOptions => {
-                Operation::Compact
-            }
+            Kind::Leave
+            | Kind::Password
+            | Kind::Settings
+            | Kind::About
+            | Kind::Changelog
+            | Kind::HiddenOptions => Operation::Compact,
             #[cfg(windows)]
             Kind::Print => Operation::Compact,
             Kind::Compress if self.compression_method == CompressionMethod::Lossless => {
@@ -384,10 +399,12 @@ fn dialog_title(kind: Kind, lang: Language) -> &'static str {
         Kind::Print => print::title(lang),
         Kind::Settings => lang.pick("设置", "Settings"),
         Kind::About => lang.pick("关于", "About"),
+        Kind::Changelog => lang.pick("更新说明", "Release Notes"),
         Kind::HiddenOptions => lang.pick("隐藏选项", "Hidden Options"),
     }
 }
 
+mod changelog;
 mod export;
 mod password;
 #[cfg(windows)]
@@ -399,21 +416,20 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, AppMessage> {
     let header = dialog_title(state.kind, app.language);
     // Settings, About, and hidden options share one stack. 16 and 21 are 80% of
     // the 20pt row gap and 26pt dialog padding, rounded.
-    let compact = matches!(
-        state.kind,
-        Kind::Settings | Kind::About | Kind::HiddenOptions
-    );
+    let compact = state.kind.is_preferences();
     let content = column![title(header, app.palette)]
         .spacing(if compact { 16 } else { 20 })
         .width(Fill);
     let panel_width = match state.kind {
         #[cfg(windows)]
         Kind::Print => print::dialog_width(size.width),
+        Kind::Changelog => 720.0_f32.min((size.width - 48.0).max(1.0)),
         _ => 480.0,
     };
     let content = match state.kind {
         Kind::Settings => settings::view_settings(app, content),
         Kind::About => settings::view_about(app, content),
+        Kind::Changelog => changelog::view(app, content),
         Kind::HiddenOptions => settings::view_hidden_options(app, content),
         Kind::Leave => export::view_leave(app, content),
         Kind::Password => password::view_password(app, state, content),
@@ -586,29 +602,36 @@ fn shell<'a>(
 ) -> Element<'a, AppMessage> {
     let palette = app.palette;
     let progress = app.dialog_motion.value.clamp(0.0, 1.0);
-    let panel = container(
-        scrollable(container(content).width(Fill).padding(Padding {
-            left: DIALOG_PADDING,
-            right: DIALOG_PADDING,
-            ..Padding::ZERO
-        }))
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(SCROLLBAR_WIDTH)
-                .scroller_width(SCROLLBAR_WIDTH)
-                .margin(SCROLLBAR_MARGIN),
-        ))
-        .height(Length::Shrink)
-        .style(move |_, status| theme::scroller(palette, status)),
-    )
-    .padding(Padding {
-        top: if compact { 21.0 } else { DIALOG_PADDING },
-        bottom: if compact { 21.0 } else { DIALOG_PADDING },
+    let scroll = scrollable(container(content).width(Fill).padding(Padding {
+        left: DIALOG_PADDING,
+        right: DIALOG_PADDING,
         ..Padding::ZERO
-    })
-    .width(panel_width)
-    .max_height((size.height - 64.0).max(1.0))
-    .style(move |_| theme::dialog(palette, progress));
+    }))
+    .direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new()
+            .width(SCROLLBAR_WIDTH)
+            .scroller_width(SCROLLBAR_WIDTH)
+            .margin(SCROLLBAR_MARGIN),
+    ))
+    .height(Length::Shrink)
+    .style(move |_, status| theme::scroller(palette, status));
+    let scroll: Element<'a, AppMessage> = if compact {
+        super::wheel_gate::smooth_dialog_scroll(
+            scroll.into(),
+            app.hidden.scroll_inertia && !cfg!(test),
+        )
+    } else {
+        scroll.into()
+    };
+    let panel = container(scroll)
+        .padding(Padding {
+            top: if compact { 21.0 } else { DIALOG_PADDING },
+            bottom: if compact { 21.0 } else { DIALOG_PADDING },
+            ..Padding::ZERO
+        })
+        .width(panel_width)
+        .max_height((size.height - 64.0).max(1.0))
+        .style(move |_| theme::dialog(palette, progress));
     let backdrop = mouse_area(container(space()).width(Fill).height(Fill).style(move |_| {
         container::Style {
             background: Some(
@@ -663,6 +686,7 @@ mod tests {
             doc: 1,
             preset: Preset::Balanced,
             annotations: Default::default(),
+            bookmarks: Vec::new(),
             cancel: cancel.clone(),
             progress: None,
             result: None,
@@ -849,12 +873,9 @@ mod tests {
             super::super::view_at(&app, size),
         );
         ui.click("English").unwrap();
-        ui.click("缩放").unwrap();
+        assert!(ui.find("单页滚轮行为").is_err());
+        assert!(ui.find("多页滚轮行为").is_err());
         let messages: Vec<_> = ui.into_messages().collect();
-        assert!(messages.iter().any(|message| matches!(
-            message,
-            AppMessage::SetSinglePageWheel(crate::preferences::WheelBehavior::Zoom)
-        )));
         assert!(
             messages
                 .iter()
@@ -1193,6 +1214,40 @@ mod tests {
     }
 
     #[test]
+    fn hidden_options_remain_scrollable_in_the_minimum_window() {
+        let (mut app, _) = App::boot(Options::default());
+        let _ = app.update(AppMessage::ShowHiddenOptions);
+        app.dialog_motion = Tween::new(1.0);
+        let size = iced::Size::new(560.0, 380.0);
+        for lang in [Language::Zh, Language::En] {
+            app.language = lang;
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings {
+                    default_font: super::super::font(),
+                    ..iced::Settings::default()
+                },
+                size,
+                super::super::view_at(&app, size),
+            );
+            ui.point_at(iced::Point::new(size.width / 2.0, size.height / 2.0));
+            ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+                delta: iced::mouse::ScrollDelta::Lines { x: 0.0, y: -100.0 },
+            })]);
+            ui.click(lang.pick("完成", "Done")).unwrap();
+            let messages: Vec<_> = ui.into_messages().collect();
+            assert!(
+                messages
+                    .iter()
+                    .any(|m| matches!(m, AppMessage::Dialog(Message::Close)))
+            );
+            assert!(!messages.iter().any(|m| matches!(
+                m,
+                AppMessage::Viewer(crate::ui::viewer::Interaction::Scrolled { .. })
+            )));
+        }
+    }
+
+    #[test]
     fn about_opens_hidden_options_subpage_and_applies_all_switches() {
         use crate::preferences::{AccentStyle, FontRendering, WheelBehavior};
 
@@ -1235,13 +1290,32 @@ mod tests {
                 iced_test::Simulator::with_size(settings, size, super::super::view_at(&app, size));
             ui.click("macOS").unwrap();
             ui.click("锐利").unwrap();
-            ui.click("缩放").unwrap();
+            // Both wheel controls share the same labels; click the second
+            // segment aligned with each row's distinct label.
+            let right = ui.find("锐利").unwrap().bounds().center_x();
+            for label in ["单页滚轮行为", "多页滚轮行为"] {
+                let y = ui.find(label).unwrap().bounds().center_y();
+                ui.point_at(iced::Point::new(right, y));
+                ui.simulate([
+                    iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                        iced::mouse::Button::Left,
+                    )),
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                        iced::mouse::Button::Left,
+                    )),
+                ]);
+            }
             ui.click("透蓝").unwrap();
+            assert!(ui.find("超高缩放").is_ok());
+            assert!(ui.find("滚动惯性").is_ok());
+            assert!(ui.find("页面深色模式").is_ok());
             if cfg!(windows) {
                 assert!(ui.find("可变刷新率兼容").is_ok());
-                assert!(ui.find("更改后需重新启动").is_ok());
+                assert!(ui.find("如果开了VRR导致黑屏，试试这个。").is_ok());
+                assert!(ui.find("便携模式").is_ok());
             } else {
                 assert!(ui.find("可变刷新率兼容").is_err());
+                assert!(ui.find("便携模式").is_err());
             }
             let messages: Vec<_> = ui.into_messages().collect();
             assert!(
@@ -1262,6 +1336,11 @@ mod tests {
             assert!(
                 messages
                     .iter()
+                    .any(|m| matches!(m, AppMessage::SetSinglePageWheel(WheelBehavior::Zoom)))
+            );
+            assert!(
+                messages
+                    .iter()
                     .any(|m| matches!(m, AppMessage::SetAccentStyle(AccentStyle::Blue)))
             );
         }
@@ -1270,21 +1349,45 @@ mod tests {
         let _ = app.update(AppMessage::SetFontRendering(FontRendering::Sharp));
         let _ = app.update(AppMessage::SetWheelBehavior(WheelBehavior::Zoom));
         let _ = app.update(AppMessage::SetAccentStyle(AccentStyle::Blue));
-        assert!(app.hidden.vrr_compat);
-        let _ = app.update(AppMessage::ToggleVrrCompat);
+        assert!(!app.hidden.vrr_compat);
+        assert!(!app.hidden.high_zoom);
+        assert!(app.hidden.scroll_inertia);
+        assert!(!app.hidden.page_night_mode);
+        assert_eq!(app.tab.viewer.max_zoom(), crate::ui::viewer::MAX_ZOOM);
+        let _ = app.update(AppMessage::ToggleHighZoom);
+        let _ = app.update(AppMessage::ToggleScrollInertia);
+        assert!(app.hidden.high_zoom);
+        assert!(!app.hidden.scroll_inertia);
+        assert_eq!(
+            app.tab.viewer.max_zoom(),
+            crate::ui::viewer::EXTENDED_MAX_ZOOM
+        );
+        let _ = app.update(AppMessage::ToggleHighZoom);
+        let _ = app.update(AppMessage::ToggleScrollInertia);
+        assert!(!app.hidden.high_zoom);
+        assert!(app.hidden.scroll_inertia);
+        assert!(!app.hidden.page_night_mode);
+        assert_eq!(app.tab.viewer.max_zoom(), crate::ui::viewer::MAX_ZOOM);
+        if cfg!(windows) {
+            let _ = app.update(AppMessage::TogglePortableMode);
+            assert!(app.portable_mode_requested);
+            let _ = app.update(AppMessage::TogglePortableMode);
+            assert!(!app.portable_mode_requested);
+            let _ = app.update(AppMessage::ToggleVrrCompat);
+        }
 
         assert_eq!(app.chrome_style, theme::ChromeStyle::MacOs);
         assert_eq!(app.hidden.font_rendering, FontRendering::Sharp);
         assert_eq!(app.hidden.wheel_behavior, WheelBehavior::Zoom);
         assert!(app.tab.viewer.wheel_zoom_default());
         assert_eq!(app.hidden.accent, AccentStyle::Blue);
-        assert!(!app.hidden.vrr_compat);
-        assert!(app.vrr_compat_active);
-        assert!(
-            app.toast.as_ref().is_some_and(
+        assert_eq!(app.hidden.vrr_compat, cfg!(windows));
+        assert!(!app.vrr_compat_active);
+        if cfg!(windows) {
+            assert!(app.toast.as_ref().is_some_and(
                 |toast| toast.text.contains("重新启动") || toast.text.contains("Restart")
-            )
-        );
+            ));
+        }
         assert_eq!(app.palette.chrome, theme::ChromeStyle::MacOs);
         // Dark macOS system blue `#0A84FF` with pure white on_accent.
         assert!(app.palette.accent.b > 0.95 && app.palette.accent.r < 0.1);

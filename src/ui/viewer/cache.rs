@@ -15,9 +15,37 @@ use crate::engine::{
 use crate::ui::frosted::{self, BackdropPage};
 
 use super::{
-    Fit, MAX_ZOOM, MIN_ZOOM, POINT, PageSnapshot, REVEAL_EDGE, REVEAL_TOP, SCROLLBAR_INSET,
+    Fit, MIN_ZOOM, PAGE_NIGHT_PAPER, POINT, PageSnapshot, REVEAL_EDGE, REVEAL_TOP, SCROLLBAR_INSET,
     SCROLLBAR_MIN, SCROLLBAR_WIDTH, Selection, THUMBNAIL_SPARE, TILE_SPARE, Tile, Viewer,
 };
+
+const PAGE_NIGHT_INK: u8 = 220;
+
+/// Shift all channels together so light fills keep their tint on dark paper.
+/// Fade the shift out for vivid colors, preserving strong document accents.
+/// Adapted from rty813's Folio-Flow PR #65 (c3c6fa8).
+fn apply_page_night_mode(bitmap: &mut Bitmap) {
+    const PAPER: i32 = PAGE_NIGHT_PAPER as i32;
+    const RANGE: i32 = PAGE_NIGHT_INK as i32 - PAPER;
+    const TINT: i32 = 64;
+    const VIVID: i32 = 192;
+    for [r, g, b, _] in bitmap.rgba.as_chunks_mut::<4>().0 {
+        if *r == *g && *g == *b {
+            let gray = (PAPER + (255 - i32::from(*r)) * RANGE / 255) as u8;
+            (*r, *g, *b) = (gray, gray, gray);
+            continue;
+        }
+
+        let (red, green, blue) = (i32::from(*r), i32::from(*g), i32::from(*b));
+        let chroma = red.max(green).max(blue) - red.min(green).min(blue);
+        let luma = (54 * red + 183 * green + 19 * blue + 128) >> 8;
+        let target = PAPER + (255 - luma) * RANGE / 255;
+        let weight = (VIVID - chroma).clamp(0, VIVID - TINT);
+        let shift = (target - luma) * weight / (VIVID - TINT);
+        let adjust = |c: i32| (c + shift).clamp(0, 255) as u8;
+        (*r, *g, *b) = (adjust(red), adjust(green), adjust(blue));
+    }
+}
 
 /// Decoded page images held by one viewer. Compared across a session move.
 #[cfg(test)]
@@ -42,9 +70,11 @@ impl Viewer {
         // `scale`, which may differ from the current scale for stale tiles.
         let ratio = (scale / self.device_scale()) as f64;
         let device = self.scale_factor as f64;
-        let (x, _, _, _) = self.device_rect(page);
+        let (x, y, _, _) = self.device_rect(page);
         let (width, height) = page_pixels(self.size(page), scale);
-        let page_y = (self.page_top(page) - self.scroll_y) * device;
+        // Use the very same snapped pixel origin as the renderer. An
+        // unsnapped Y could omit a visible edge tile at a fractional DPI.
+        let page_y = y as f64;
 
         let left = ((-(x as f64)) * ratio).max(0.0);
         let right = ((self.viewport.width as f64 * device - x as f64) * ratio).min(width as f64);
@@ -70,7 +100,7 @@ impl Viewer {
         let zoom = self
             .fit_zoom(Fit::Page, page)
             .unwrap_or(self.zoom)
-            .clamp(MIN_ZOOM, MAX_ZOOM);
+            .clamp(MIN_ZOOM, self.max_zoom());
         zoom * POINT * self.scale_factor
     }
 
@@ -91,6 +121,7 @@ impl Viewer {
         }
 
         let scale = self.device_scale();
+        self.requested_scale = Some(scale.to_bits());
         let top = self.scroll_y;
         let bottom = top + self.viewport.height as f64;
         let centre = (top + bottom) / 2.0;
@@ -239,6 +270,13 @@ impl Viewer {
                 let scale = f32::from_bits(scale);
                 for page in visible.clone() {
                     let (cols, rows) = self.tile_range(page, scale, top, bottom);
+                    // Match fallback_scale's bounded work when a large drawing
+                    // is shrunk abruptly. Such a stale scale is not paintable.
+                    if cols.len().saturating_mul(rows.len())
+                        > self.tiles.len().saturating_mul(2).max(256)
+                    {
+                        continue;
+                    }
                     for row in rows {
                         for col in cols.clone() {
                             if let Some(tile) = self.tiles.get(&TileKey {
@@ -261,6 +299,9 @@ impl Viewer {
             && capacity > self.thumbnails.cap()
         {
             self.thumbnails.resize(capacity);
+            if self.page_night_mode {
+                self.original_thumbnails.resize(capacity);
+            }
         }
 
         // Thumbnails stand in for pages whose tiles are still rendering.
@@ -269,6 +310,9 @@ impl Viewer {
             first..(first + self.columns()).min(self.page_count())
         });
         for page in visible.chain(sidebar_thumbnails).chain(landing) {
+            if self.page_night_mode {
+                let _ = self.original_thumbnails.get(&page);
+            }
             if self.thumbnails.get(&page).is_none() && !wanted.thumbnails.contains(&page) {
                 wanted.thumbnails.push(page);
             }
@@ -292,9 +336,15 @@ impl Viewer {
             && capacity > self.thumbnails.cap()
         {
             self.thumbnails.resize(capacity);
+            if self.page_night_mode {
+                self.original_thumbnails.resize(capacity);
+            }
         }
 
         for page in pages {
+            if self.page_night_mode {
+                let _ = self.original_thumbnails.get(page);
+            }
             if self.thumbnails.get(page).is_none() && !wanted.thumbnails.contains(page) {
                 wanted.thumbnails.push(*page);
             }
@@ -339,9 +389,27 @@ impl Viewer {
         }
     }
 
-    pub fn insert_tile(&mut self, key: TileKey, bitmap: Bitmap) {
+    pub fn acknowledge_tile(&mut self) {
         self.received += 1;
+    }
 
+    pub fn insert_tile(&mut self, key: TileKey, bitmap: Bitmap) {
+        self.acknowledge_tile();
+        // The worker may finish a superseded zoom batch after a new request.
+        // Acknowledge every tile, but do not let unrelated scales displace
+        // the tiles needed for the current crisp frame. Presentation mode
+        // prefetches two slides at their own fit scales.
+        if !self.presenting
+            && self.requested_scale.is_some_and(|scale| scale != key.scale)
+            && !self.stale_scales.contains(&key.scale)
+        {
+            return;
+        }
+
+        let mut bitmap = bitmap;
+        if self.page_night_mode {
+            apply_page_night_mode(&mut bitmap);
+        }
         let bytes = bitmap.rgba.len();
         self.compaction.changed(bytes);
         let handle = image::Handle::from_rgba(bitmap.width, bitmap.height, bitmap.rgba);
@@ -388,7 +456,15 @@ impl Viewer {
         }
     }
 
-    pub fn insert_thumbnail(&mut self, page: u32, bitmap: Bitmap) {
+    pub fn insert_thumbnail(&mut self, page: u32, mut bitmap: Bitmap) {
+        if self.page_night_mode {
+            self.original_thumbnails.resize(self.thumbnails.cap());
+            self.original_thumbnails.put(
+                page,
+                image::Handle::from_rgba(bitmap.width, bitmap.height, bitmap.rgba.clone()),
+            );
+            apply_page_night_mode(&mut bitmap);
+        }
         self.compaction.changed(bitmap.rgba.len());
         if self.frosted_backdrop
             && let Some(blurred) = frosted::blur_thumbnail(&bitmap)
@@ -428,6 +504,15 @@ impl Viewer {
             }
         }
         pages
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn original_thumbnail(&self, page: u32) -> Option<&image::Handle> {
+        if self.page_night_mode {
+            self.original_thumbnails.peek(&page)
+        } else {
+            self.thumbnail(page)
+        }
     }
 
     pub fn thumbnail(&self, page: u32) -> Option<&image::Handle> {
@@ -937,5 +1022,117 @@ impl Viewer {
             width: SCROLLBAR_WIDTH,
             height: length,
         })
+    }
+}
+
+#[cfg(test)]
+mod page_night_mode_tests {
+    use super::*;
+
+    #[test]
+    fn page_night_mode_darkens_neutral_paper_and_brightens_neutral_ink() {
+        let mut bitmap = Bitmap {
+            width: 3,
+            height: 1,
+            rgba: vec![255, 255, 255, 255, 0, 0, 0, 255, 240, 30, 20, 255],
+        };
+
+        apply_page_night_mode(&mut bitmap);
+
+        assert_eq!(
+            &bitmap.rgba[..4],
+            &[PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER, 255]
+        );
+        assert_eq!(
+            &bitmap.rgba[4..8],
+            &[PAGE_NIGHT_INK, PAGE_NIGHT_INK, PAGE_NIGHT_INK, 255]
+        );
+        assert_eq!(&bitmap.rgba[8..12], [240, 30, 20, 255]);
+    }
+
+    #[test]
+    fn page_night_mode_keeps_tinted_headers_dark_and_text_edges_smooth() {
+        for [r, g, b] in [
+            [220u8, 230, 241],
+            [226, 239, 218],
+            [255, 242, 204],
+            [242, 220, 219],
+            [219, 229, 239],
+        ] {
+            // Simulate black glyphs at every coverage from solid ink to the bare fill.
+            let mut bitmap = Bitmap {
+                width: 256,
+                height: 1,
+                rgba: (0..=255u16)
+                    .flat_map(|x| {
+                        let mix = |c: u8| (u16::from(c) * x / 255) as u8;
+                        [mix(r), mix(g), mix(b), 255]
+                    })
+                    .collect(),
+            };
+            apply_page_night_mode(&mut bitmap);
+            let pixels = bitmap.rgba.as_chunks::<4>().0;
+            assert_eq!(pixels[0], [220, 220, 220, 255]);
+            assert!(pixels[255][..3].iter().all(|c| *c < 80));
+            assert_ne!(pixels[255][0], pixels[255][2], "preserve the tint");
+            for pair in pixels.windows(2) {
+                assert!((0..3).all(|c| pair[0][c].abs_diff(pair[1][c]) <= 3));
+            }
+        }
+    }
+
+    #[test]
+    fn switching_page_night_mode_invalidates_cached_page_images() {
+        let mut viewer = Viewer::default();
+        let bitmap = || Bitmap {
+            width: 1,
+            height: 1,
+            rgba: vec![255, 255, 255, 255],
+        };
+        let key = TileKey {
+            page: 0,
+            scale: 1.0_f32.to_bits(),
+            col: 0,
+            row: 0,
+        };
+        viewer.insert_tile(key, bitmap());
+        viewer.insert_thumbnail(0, bitmap());
+        assert_eq!(viewer.resident_cache().tiles.len(), 1);
+        assert!(viewer.thumbnail(0).is_some());
+        assert_eq!(
+            viewer.original_thumbnail(0).unwrap().id(),
+            viewer.thumbnail(0).unwrap().id()
+        );
+
+        viewer.set_page_night_mode(true);
+
+        assert!(viewer.page_night_mode());
+        assert!(viewer.resident_cache().tiles.is_empty());
+        assert!(viewer.thumbnail(0).is_none());
+
+        viewer.insert_tile(key, bitmap());
+        viewer.insert_thumbnail(0, bitmap());
+        let Some(iced::advanced::image::Handle::Rgba { pixels, .. }) = viewer.thumbnail(0) else {
+            panic!("thumbnail is RGBA");
+        };
+        assert_eq!(
+            &pixels[0..4],
+            &[PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER, 255]
+        );
+        let Some(iced::advanced::image::Handle::Rgba { pixels, .. }) = viewer.original_thumbnail(0)
+        else {
+            panic!("original print thumbnail is RGBA");
+        };
+        assert_eq!(&pixels[..4], &[255, 255, 255, 255]);
+        let Some(tile) = viewer.tiles.peek(&key) else {
+            panic!("tile was inserted");
+        };
+        let iced::advanced::image::Handle::Rgba { pixels, .. } = &tile.handle else {
+            panic!("tile is RGBA");
+        };
+        assert_eq!(
+            &pixels[0..4],
+            &[PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER, PAGE_NIGHT_PAPER, 255]
+        );
     }
 }

@@ -14,12 +14,29 @@ pub struct Position {
     pub double: bool,
 }
 
+/// Only document progress is saved across app launches. Older JSON records
+/// can still be read; their legacy zoom, fit and double fields are ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Progress {
+    pub page: u32,
+    pub top: f32,
+}
+
+impl From<Position> for Progress {
+    fn from(position: Position) -> Self {
+        Self {
+            page: position.page,
+            top: position.top,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Entry {
     path: PathBuf,
     bytes: u64,
     modified: u64,
-    position: Position,
+    position: Progress,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -49,17 +66,18 @@ impl Store {
             .unwrap_or_default()
     }
 
-    pub fn get(&self, path: &Path) -> Option<Position> {
+    pub fn get(&self, path: &Path) -> Option<Progress> {
         let (path, bytes, modified) = identity(path)?;
         let p = &self
             .entries
             .iter()
             .find(|e| e.path == path && e.bytes == bytes && e.modified == modified)?
             .position;
-        (p.top.is_finite() && p.zoom.is_finite() && p.zoom > 0.0 && p.fit <= 2).then(|| p.clone())
+        p.top.is_finite().then_some(*p)
     }
 
     pub fn set(&mut self, path: &Path, position: Position) -> bool {
+        let position = Progress::from(position);
         let Some((path, bytes, modified)) = identity(path) else {
             return false;
         };
@@ -113,7 +131,16 @@ mod tests {
         store.save(&record).unwrap();
         store.save(&record).unwrap();
         let loaded = Store::load(&record);
-        assert_eq!(loaded.get(&pdf), Some(p));
+        assert_eq!(loaded.get(&pdf), Some(Progress::from(p.clone())));
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        assert!(raw["entries"][0]["position"].get("zoom").is_none());
+        assert!(raw["entries"][0]["position"].get("fit").is_none());
+        assert!(raw["entries"][0]["position"].get("double").is_none());
+        let mut legacy = raw;
+        legacy["entries"][0]["position"] = serde_json::to_value(p).unwrap();
+        std::fs::write(&record, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(Store::load(&record).get(&pdf), loaded.get(&pdf));
         std::fs::write(&pdf, b"replacement").unwrap();
         assert_eq!(loaded.get(&pdf), None);
         std::fs::write(&record, b"broken JSON").unwrap();

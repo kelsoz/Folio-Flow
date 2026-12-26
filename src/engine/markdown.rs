@@ -1269,6 +1269,7 @@ mod tests {
     #[test]
     fn uses_the_outline_for_heading_levels() {
         let outline = [OutlineItem {
+            id: 0,
             title: "Results".into(),
             depth: 1,
             page: Some(0),

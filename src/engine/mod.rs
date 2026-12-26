@@ -7,6 +7,7 @@
 //! change, which means work for content that has scrolled away is simply
 //! never started.
 
+mod bookmark_edit;
 pub mod docx;
 pub mod markdown;
 pub mod print;
@@ -109,9 +110,65 @@ pub struct PageSize {
 
 #[derive(Debug, Clone)]
 pub struct OutlineItem {
+    pub id: u64,
     pub title: String,
     pub depth: u16,
     pub page: Option<u32>,
+}
+
+/// Sort sibling subtrees by their destination page while keeping links without
+/// local destinations in their existing slots. Never flatten hierarchy.
+pub fn sort_outline_by_page(outline: &mut Vec<OutlineItem>) {
+    fn siblings(items: &[OutlineItem]) -> Vec<OutlineItem> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let depth = items[0].depth;
+        let mut groups: Vec<Vec<OutlineItem>> = Vec::new();
+        let mut start = 0;
+        for i in 1..=items.len() {
+            if i == items.len() || items[i].depth <= depth {
+                let mut group = vec![items[start].clone()];
+                group.extend(siblings(&items[start + 1..i]));
+                groups.push(group);
+                start = i;
+            }
+        }
+        let mut sorted: Vec<_> = groups
+            .iter()
+            .filter(|g| g[0].page.is_some())
+            .cloned()
+            .collect();
+        sorted.sort_by_key(|g| g[0].page);
+        let mut sorted = sorted.into_iter();
+        groups
+            .into_iter()
+            .flat_map(|g| {
+                if g[0].page.is_some() {
+                    sorted.next().unwrap()
+                } else {
+                    g
+                }
+            })
+            .collect()
+    }
+    *outline = siblings(outline);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BookmarkEdit {
+    Rename {
+        id: u64,
+        title: String,
+    },
+    Delete {
+        id: u64,
+    },
+    Add {
+        id: u64,
+        title: String,
+        source_page: u32,
+    },
 }
 
 #[derive(Debug)]
@@ -209,6 +266,7 @@ pub enum Event {
         doc: u64,
         key: TileKey,
         bitmap: Bitmap,
+        lcd_text: bool,
     },
     Thumbnail {
         doc: u64,
@@ -487,6 +545,8 @@ pub(crate) enum Job {
         request: u64,
         dest: PathBuf,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+        bookmarks: Vec<BookmarkEdit>,
+        bookmark_use_source: bool,
     },
     Extract {
         request: u64,
@@ -500,6 +560,7 @@ pub(crate) enum Job {
         use_source: bool,
         annotations: crate::annotation::rasterize::AnnotationExportSnapshot,
         cancel: Arc<AtomicBool>,
+        bookmarks: Vec<BookmarkEdit>,
     },
     PublishSmart {
         request: u64,
@@ -511,6 +572,8 @@ pub(crate) enum Job {
         dest: PathBuf,
         smart: Option<(smart_compression::Preset, bool)>,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+        bookmarks: Vec<BookmarkEdit>,
+        bookmark_use_source: bool,
     },
 }
 
@@ -613,9 +676,12 @@ impl Engine {
     }
 
     /// Toggles PDFium's `FPDF_LCD_TEXT` subpixel font rendering for future page tiles.
-    pub fn set_lcd_text(&self, enabled: bool) {
-        self.shared.lcd_text.store(enabled, Ordering::Relaxed);
-        self.shared.wake.notify_one();
+    pub fn set_lcd_text(&self, enabled: bool) -> bool {
+        let changed = self.shared.lcd_text.swap(enabled, Ordering::Relaxed) != enabled;
+        if changed {
+            self.shared.wake.notify_one();
+        }
+        changed
     }
 
     /// Opens a document. Existing work is cancelled only after the replacement
@@ -855,10 +921,21 @@ impl Engine {
         self.save_with_annotations(dest, None)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn save_with_annotations(
         &self,
         dest: PathBuf,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+    ) -> u64 {
+        self.save_with_edits(dest, annotations, Vec::new(), false)
+    }
+
+    pub fn save_with_edits(
+        &self,
+        dest: PathBuf,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+        bookmarks: Vec<BookmarkEdit>,
+        bookmark_use_source: bool,
     ) -> u64 {
         let request = next_request_id();
         self.with_queue(|queue| {
@@ -866,6 +943,8 @@ impl Engine {
                 request,
                 dest,
                 annotations,
+                bookmarks,
+                bookmark_use_source,
             })
         });
         request
@@ -899,12 +978,23 @@ impl Engine {
         self.compact_with_annotations(dest, None)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn smart_prepare(
         &self,
         preset: smart_compression::Preset,
         use_source: bool,
         annotations: crate::annotation::rasterize::AnnotationExportSnapshot,
         cancel: Arc<AtomicBool>,
+    ) -> u64 {
+        self.smart_prepare_with_edits(preset, use_source, annotations, cancel, Vec::new())
+    }
+    pub fn smart_prepare_with_edits(
+        &self,
+        preset: smart_compression::Preset,
+        use_source: bool,
+        annotations: crate::annotation::rasterize::AnnotationExportSnapshot,
+        cancel: Arc<AtomicBool>,
+        bookmarks: Vec<BookmarkEdit>,
     ) -> u64 {
         let request = next_request_id();
         self.with_queue(|queue| {
@@ -914,6 +1004,7 @@ impl Engine {
                 use_source,
                 annotations,
                 cancel,
+                bookmarks,
             })
         });
         request
@@ -931,12 +1022,13 @@ impl Engine {
         request
     }
 
-    pub fn smart_compress(
+    pub fn smart_compress_with_edits(
         &self,
         dest: PathBuf,
         preset: smart_compression::Preset,
         use_source: bool,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+        bookmarks: Vec<BookmarkEdit>,
     ) -> u64 {
         let request = next_request_id();
         self.with_queue(|queue| {
@@ -945,15 +1037,26 @@ impl Engine {
                 dest,
                 smart: Some((preset, use_source)),
                 annotations,
+                bookmarks,
+                bookmark_use_source: use_source,
             })
         });
         request
     }
-
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn compact_with_annotations(
         &self,
         dest: PathBuf,
         annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+    ) -> u64 {
+        self.compact_with_edits(dest, annotations, Vec::new(), false)
+    }
+    pub fn compact_with_edits(
+        &self,
+        dest: PathBuf,
+        annotations: Option<crate::annotation::rasterize::AnnotationExportSnapshot>,
+        bookmarks: Vec<BookmarkEdit>,
+        bookmark_use_source: bool,
     ) -> u64 {
         let request = next_request_id();
         self.with_queue(|queue| {
@@ -962,6 +1065,8 @@ impl Engine {
                 dest,
                 smart: None,
                 annotations,
+                bookmarks,
+                bookmark_use_source,
             })
         });
         request
@@ -1857,6 +1962,183 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn bookmark_edit_save_rename_promote_add_and_reorder() {
+        use lopdf::{Dictionary, Document, Object, Stream, dictionary};
+        let root = std::env::temp_dir().join(format!("folio-bookmarks-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.pdf");
+        let dest = root.join("saved.pdf");
+        let mut doc = Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let outline = doc.new_object_id();
+        let mut pids = Vec::new();
+        for width in [400, 500] {
+            let contents = doc.add_object(Stream::new(Dictionary::new(), b"q Q".to_vec()));
+            pids.push(doc.add_object(dictionary!{"Type"=>"Page","Parent"=>pages,"MediaBox"=>vec![0.into(),0.into(),width.into(),300.into()],"Contents"=>contents,"Resources"=>Dictionary::new()}));
+        }
+        doc.objects.insert(pages,Object::Dictionary(dictionary!{"Type"=>"Pages","Count"=>2,"Kids"=>pids.iter().copied().map(Object::Reference).collect::<Vec<_>>() }));
+        let parent = doc.new_object_id();
+        let child = doc.new_object_id();
+        let sibling = doc.new_object_id();
+        let external = doc.new_object_id();
+        let child_dest = vec![
+            Object::Reference(pids[1]),
+            Object::Name(b"XYZ".to_vec()),
+            42.into(),
+            123.into(),
+            Object::Real(1.5),
+        ];
+        doc.objects.insert(parent,Object::Dictionary(dictionary!{"Title"=>lopdf::text_string("Parent"),"Parent"=>outline,"Dest"=>vec![Object::Reference(pids[0]),Object::Name(b"Fit".to_vec())],"First"=>child,"Last"=>child,"Count"=>1,"Next"=>sibling}));
+        doc.objects.insert(child,Object::Dictionary(dictionary!{"Title"=>lopdf::text_string("Child"),"Parent"=>parent,"Dest"=>child_dest.clone(),"F"=>2}));
+        doc.objects.insert(sibling,Object::Dictionary(dictionary!{"Title"=>lopdf::text_string("Sibling"),"Parent"=>outline,"Prev"=>parent,"Next"=>external,"Dest"=>vec![Object::Reference(pids[1]),Object::Name(b"Fit".to_vec())]}));
+        let action = dictionary! {"S"=>"URI","URI"=>lopdf::text_string("https://example.org")};
+        doc.objects.insert(external,Object::Dictionary(dictionary!{"Title"=>lopdf::text_string("External"),"Parent"=>outline,"Prev"=>sibling,"A"=>action.clone()}));
+        doc.objects.insert(
+            outline,
+            Object::Dictionary(
+                dictionary! {"Type"=>"Outlines","First"=>parent,"Last"=>external,"Count"=>4},
+            ),
+        );
+        let catalog =
+            doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages,"Outlines"=>outline});
+        doc.trailer.set("Root", catalog);
+        doc.save(&source).unwrap();
+        let original = std::fs::read(&source).unwrap();
+        let fixture = open_path(source.clone());
+        let id = |title: &str| {
+            fixture
+                .doc
+                .outline
+                .iter()
+                .find(|n| n.title == title)
+                .unwrap()
+                .id
+        };
+        let request = fixture.engine.save_with_edits(
+            dest.clone(),
+            None,
+            vec![
+                BookmarkEdit::Rename {
+                    id: id("Child"),
+                    title: "子书签 𝑥²+𝛼₁ ∑∫".into(),
+                },
+                BookmarkEdit::Delete { id: id("Parent") },
+                BookmarkEdit::Add {
+                    id: 1 << 63,
+                    title: "New".into(),
+                    source_page: 0,
+                },
+            ],
+            true,
+        );
+        let saved = fixture.wait(|event| match event {
+            Event::Saved {
+                request: actual,
+                info,
+                ..
+            } if actual == request => Some(info),
+            Event::JobFailed {
+                request: actual,
+                error,
+                ..
+            } if actual == request => panic!("{error}"),
+            _ => None,
+        });
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        let rows = |info: &DocInfo| {
+            info.outline
+                .iter()
+                .map(|n| (n.title.clone(), n.depth, n.page))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(&saved),
+            vec![
+                ("子书签 𝑥²+𝛼₁ ∑∫".into(), 0, Some(1)),
+                ("Sibling".into(), 0, Some(1)),
+                ("New".into(), 0, Some(0))
+            ]
+        );
+        let raw = Document::load(&dest).unwrap();
+        assert_eq!(
+            raw.get_dictionary(child).unwrap().get(b"Dest").unwrap(),
+            &Object::Array(child_dest)
+        );
+        assert_eq!(
+            raw.get_dictionary(child)
+                .unwrap()
+                .get(b"F")
+                .unwrap()
+                .as_i64()
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            raw.get_dictionary(external).unwrap().get(b"A").unwrap(),
+            &Object::Dictionary(action)
+        );
+        drop(fixture);
+        let fixture = open_path(dest.clone());
+        assert_eq!(rows(&fixture.doc), rows(&saved));
+        fixture.engine.apply_edit(EditRequest {
+            doc: fixture.doc.id,
+            sources: vec![1, 0],
+            rotations: Vec::new(),
+            crops: Vec::new(),
+        });
+        let edited = fixture.wait(|event| match event {
+            Event::Edited { info, .. } => Some(info),
+            Event::EditFailed { error, .. } => panic!("{error}"),
+            _ => None,
+        });
+        assert_eq!(
+            rows(&edited),
+            vec![
+                ("子书签 𝑥²+𝛼₁ ∑∫".into(), 0, Some(0)),
+                ("Sibling".into(), 0, Some(0)),
+                ("New".into(), 0, Some(1))
+            ]
+        );
+        let path = root.join("reordered.pdf");
+        let request = fixture.engine.save_with_edits(
+            path.clone(),
+            None,
+            vec![BookmarkEdit::Add {
+                id: (1 << 63) + 1,
+                title: "Added after reorder".into(),
+                source_page: 1,
+            }],
+            false,
+        );
+        let saved = fixture.wait(|event| match event {
+            Event::Saved {
+                request: actual,
+                info,
+                ..
+            } if actual == request => Some(info),
+            Event::JobFailed {
+                request: actual,
+                error,
+                ..
+            } if actual == request => panic!("{error}"),
+            _ => None,
+        });
+        assert_eq!(
+            saved
+                .outline
+                .iter()
+                .find(|n| n.title == "Added after reorder")
+                .unwrap()
+                .page,
+            Some(0)
+        );
+        drop(fixture);
+        let reopened = open_path(path);
+        assert_eq!(rows(&reopened.doc), rows(&saved));
+        assert_eq!(reopened.doc.pages[0].width, 500.);
+    }
+
+    #[test]
     fn smart_prepare_publishes_same_bytes_and_protects_source() {
         let source =
             std::env::temp_dir().join(format!("folio-smart-input-{}.pdf", std::process::id()));
@@ -1947,6 +2229,67 @@ pub(crate) mod tests {
 
     /// Optional real-file acceptance run, using the same worker job as the dialog.
     /// Source and destination are supplied externally and never committed.
+    #[test]
+    #[ignore = "requires a caller-supplied source PDF and a temporary output path"]
+    fn lossless_predictor_real_document() {
+        let source = PathBuf::from(std::env::var_os("FOLIO_SMART_INPUT").expect("source PDF"));
+        let dest = PathBuf::from(std::env::var_os("FOLIO_SMART_OUTPUT").expect("output PDF"));
+        let original = std::fs::metadata(&source).unwrap().len();
+        let fixture = open_path(source);
+        let pages = fixture.doc.pages.clone();
+        let outline = fixture.doc.outline.clone();
+        let start = std::time::Instant::now();
+        let request = fixture.engine.compact(dest.clone());
+        loop {
+            match fixture
+                .events
+                .recv_timeout(Duration::from_secs(180))
+                .expect("lossless compress completes")
+            {
+                Event::Compacted {
+                    request: actual,
+                    path,
+                    before,
+                    after,
+                    ..
+                } if actual == request => {
+                    assert_eq!(path, dest);
+                    assert_eq!(before, original);
+                    assert_eq!(std::fs::metadata(&dest).unwrap().len(), after);
+                    eprintln!(
+                        "Lossless: {before} -> {after} bytes in {:.2}s",
+                        start.elapsed().as_secs_f32()
+                    );
+                    break;
+                }
+                Event::Progress {
+                    request: actual,
+                    done,
+                    total,
+                    ..
+                } if actual == request && (done % 50 == 0 || done == total) => {
+                    eprintln!("{done}/{total} in {:.2}s", start.elapsed().as_secs_f32())
+                }
+                Event::JobFailed {
+                    request: actual,
+                    error,
+                    ..
+                } if actual == request => panic!("{error}"),
+                _ => {}
+            }
+        }
+        drop(fixture);
+        let reopened = open_path(dest);
+        assert_eq!(reopened.doc.pages, pages);
+        assert_eq!(reopened.doc.outline.len(), outline.len());
+        for (item, original) in reopened.doc.outline.iter().zip(outline) {
+            assert_eq!(
+                (&item.title, item.depth, item.page),
+                (&original.title, original.depth, original.page)
+            );
+        }
+    }
+
     #[test]
     #[ignore = "requires a caller-supplied source PDF and a temporary output path"]
     fn smart_compression_real_document() {

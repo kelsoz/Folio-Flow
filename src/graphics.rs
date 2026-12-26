@@ -41,9 +41,14 @@ pub fn select(_allow_deferred: bool) {
             // window as an independent-flip candidate, which is what trips
             // variable refresh rate into a black screen. An explicit
             // `WGPU_DX12_PRESENTATION_SYSTEM` is left alone.
-            if crate::preferences::windows_direct_composition()
-                && std::env::var_os("WGPU_DX12_PRESENTATION_SYSTEM").is_none()
-            {
+            let has_presentation_override = std::env::var("WGPU_DX12_PRESENTATION_SYSTEM")
+                .is_ok_and(|value| {
+                    matches!(
+                        value.to_ascii_lowercase().as_str(),
+                        "dxgifromvisual" | "visual" | "dxgifromhwnd" | "hwnd"
+                    )
+                });
+            if crate::preferences::windows_direct_composition() && !has_presentation_override {
                 std::env::set_var("WGPU_DX12_PRESENTATION_SYSTEM", "Visual");
             }
         }

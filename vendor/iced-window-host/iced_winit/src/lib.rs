@@ -36,7 +36,7 @@ mod window;
 #[cfg(windows)]
 mod acceleration;
 #[cfg(windows)]
-pub use acceleration::{enable_on_demand_graphics, request_acceleration, block_acceleration};
+pub use acceleration::{enable_on_demand_graphics, request_acceleration, request_settings_acceleration, block_acceleration};
 
 pub use clipboard::Clipboard;
 pub use error::Error;
@@ -686,6 +686,7 @@ async fn run_instance<P>(
         if !matches!(&event, Event::Exit) && !is_window_opening && !window_manager.is_empty() {
             let can_attach = window_manager.iter_mut().all(|(id, window)| window.is_renderable() && !acceleration::blocked(id));
             if let Some(mut replacement) = acceleration.take_ready(can_attach) {
+                let retry_hwnd = replacement.uses_direct_composition();
                 let prepared = (|| -> Result<_, String> {
                     if replacement.device_lost() { return Err("prepared GPU device already lost".into()); }
                     let mut surfaces = FxHashMap::default();
@@ -723,8 +724,22 @@ async fn run_instance<P>(
                     }
                     Err(error) => {
                         // Leave all existing CPU surfaces and caches intact on failed handoff.
+                        // A deferred Visual swap chain may have initialized the
+                        // device successfully, then failed on actual HWND
+                        // configuration. Retry HWND once in the background.
                         log::warn!("Keeping software surfaces: {error}");
-                        folio_startup_mark("GPU surface failed, retaining software");
+                        if retry_hwnd {
+                            let anchor = window_manager.iter_mut().next().expect("open window").1.raw.clone();
+                            acceleration.retry_hwnd(
+                                graphics_settings,
+                                display_handle.clone(),
+                                anchor,
+                                Shell::new(proxy.clone()),
+                            );
+                        } else {
+                            acceleration.abandoned();
+                            folio_startup_mark("GPU surface failed, retaining software");
+                        }
                     }
                 }
             }

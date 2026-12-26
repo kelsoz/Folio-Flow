@@ -1,5 +1,6 @@
 //! Application state and the message loop.
 
+pub(crate) mod bookmarks;
 mod document;
 mod events;
 mod file_dialog;
@@ -74,6 +75,8 @@ pub struct App {
     pub hidden: HiddenPreferences,
     /// DirectComposition / VRR compatibility that this process started with.
     pub vrr_compat_active: bool,
+    /// Desired local storage mode, including a pending restart.
+    pub portable_mode_requested: bool,
     pub theme_mode: ThemeMode,
     system_theme_light: Option<bool>,
     pub language: Language,
@@ -240,7 +243,15 @@ impl App {
         let palette = resolve_palette(theme_mode, system_theme_light, chrome_style, hidden.accent);
         let mut viewer = Viewer::default();
         viewer.set_wheel_zoom_default(hidden.wheel_behavior == WheelBehavior::Zoom);
-        let vrr_compat_active = hidden.vrr_compat;
+        viewer.set_high_zoom(hidden.high_zoom);
+        viewer.set_scroll_inertia(hidden.scroll_inertia);
+        viewer.set_page_night_mode(hidden.page_night_mode && palette.is_dark);
+        let vrr_compat_active = if cfg!(test) {
+            hidden.vrr_compat
+        } else {
+            crate::preferences::windows_direct_composition_for(hidden.vrr_compat)
+        };
+        let portable_mode_requested = !cfg!(test) && crate::preferences::portable_mode_requested();
         let demo_tabs = if options.demo_tabs {
             vec![
                 tabs::TabSlot::demo("未命名.pdf", false),
@@ -284,6 +295,7 @@ impl App {
             chrome_style,
             hidden,
             vrr_compat_active,
+            portable_mode_requested,
             theme_mode,
             system_theme_light,
             language,
@@ -615,28 +627,36 @@ impl App {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.tab.edits.can_undo() || self.tab.annotation.can_undo()
+        self.tab.edits.can_undo() || self.tab.annotation.can_undo() || self.tab.bookmarks.dirty()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.tab.edits.can_redo() || self.tab.annotation.can_redo()
+        self.tab.edits.can_redo() || self.tab.annotation.can_redo() || self.tab.bookmarks.can_redo()
     }
 
     fn record_annotation_undo(&mut self) {
         self.tab.undo_timeline.push(UndoEntry::Annotation);
         self.tab.redo_timeline.clear();
         self.tab.edits.clear_redo();
+        self.tab.bookmarks.clear_redo();
     }
 
     fn record_page_edit_undo(&mut self) {
         self.tab.undo_timeline.push(UndoEntry::PageEdit);
         self.tab.redo_timeline.clear();
         self.tab.annotation.clear_redo();
+        self.tab.bookmarks.clear_redo();
     }
 
     fn perform_undo(&mut self) {
         while let Some(entry) = self.tab.undo_timeline.pop() {
             match entry {
+                UndoEntry::Bookmark if self.tab.bookmarks.undo() => {
+                    self.tab.redo_timeline.push(UndoEntry::Bookmark);
+                    self.refresh_bookmarks();
+                    self.sync_active_tab_slot();
+                    return;
+                }
                 UndoEntry::Annotation if self.tab.annotation.can_undo() => {
                     if self.tab.annotation.undo() {
                         self.tab.redo_timeline.push(UndoEntry::Annotation);
@@ -666,6 +686,12 @@ impl App {
     fn perform_redo(&mut self) {
         while let Some(entry) = self.tab.redo_timeline.pop() {
             match entry {
+                UndoEntry::Bookmark if self.tab.bookmarks.redo() => {
+                    self.tab.undo_timeline.push(UndoEntry::Bookmark);
+                    self.refresh_bookmarks();
+                    self.sync_active_tab_slot();
+                    return;
+                }
                 UndoEntry::Annotation if self.tab.annotation.can_redo() => {
                     if self.tab.annotation.redo() {
                         self.tab.undo_timeline.push(UndoEntry::Annotation);
@@ -1151,12 +1177,11 @@ fn present(
     options: &mut Options,
     doc: Arc<DocInfo>,
     defaults: ReadingDefaults,
-    restoring: bool,
 ) {
     sidebar.set_document(&doc);
     sidebar.show(sidebar::Tab::Pages);
     let image = crate::formats::is_image(&doc.path);
-    if !image && !restoring {
+    if !image {
         match defaults.layout {
             Some(DefaultLayout::Single) => viewer.set_double_page(false),
             Some(DefaultLayout::Double) => viewer.set_double_page(true),
@@ -1180,7 +1205,7 @@ fn present(
         viewer.select_all();
     }
 
-    if !image && !restoring && options.zoom.is_none() {
+    if !image && options.zoom.is_none() {
         match defaults.zoom {
             Some(DefaultZoom::FitWidth) => viewer.set_fit(Fit::Width),
             Some(DefaultZoom::FitPage) => viewer.set_fit(Fit::Page),

@@ -401,17 +401,41 @@ impl WindowHost {
                     &message,
                     Message::WindowSize(size) if !iced_winit::folio_transient_window_size(*size)
                 );
+                let advanced_changed = matches!(
+                    &message,
+                    Message::ToggleHighZoom
+                        | Message::SetFontRendering(_)
+                        | Message::ToggleScrollInertia
+                        | Message::TogglePageNightMode
+                        | Message::ToggleVrrCompat
+                        | Message::TogglePortableMode
+                );
                 let task = self.windows.get_mut(&id).map_or_else(Task::none, |app| {
                     app.update(message)
                         .map(move |message| HostMessage::Window(id, message))
                 });
+                let advanced = if advanced_changed
+                    && let Some((hidden, portable)) = self
+                        .windows
+                        .get(&id)
+                        .map(|app| (app.hidden, app.portable_mode_requested))
+                {
+                    Task::batch(self.windows.iter_mut().filter_map(|(&other, app)| {
+                        (other != id).then(|| {
+                            app.sync_advanced_preferences(hidden, portable)
+                                .map(move |message| HostMessage::Window(other, message))
+                        })
+                    }))
+                } else {
+                    Task::none()
+                };
                 self.sync_directory(id);
                 let commit = if ready {
                     self.commit_transfer(id)
                 } else {
                     Task::none()
                 };
-                Task::batch([task, commit, self.expire_transfers()])
+                Task::batch([task, commit, self.expire_transfers(), advanced])
             }
         }
     }
@@ -1960,6 +1984,37 @@ mod tests {
         host.sync_directory(dest);
         host.refresh_siblings();
         (host, origin, dest)
+    }
+
+    #[test]
+    fn advanced_reader_options_are_shared_across_existing_windows() {
+        let (mut host, a, b) = two_windows();
+        for id in [a, b] {
+            assert!(!host.windows[&id].hidden.high_zoom);
+            assert!(host.windows[&id].hidden.scroll_inertia);
+            assert_eq!(
+                host.windows[&id].tab.viewer.max_zoom(),
+                crate::ui::viewer::MAX_ZOOM
+            );
+        }
+        let _ = host.update(HostMessage::Window(a, Message::ToggleHighZoom));
+        let _ = host.update(HostMessage::Window(b, Message::ToggleScrollInertia));
+        for id in [a, b] {
+            assert!(host.windows[&id].hidden.high_zoom);
+            assert!(!host.windows[&id].hidden.scroll_inertia);
+            assert_eq!(
+                host.windows[&id].tab.viewer.max_zoom(),
+                crate::ui::viewer::EXTENDED_MAX_ZOOM
+            );
+        }
+        let _ = host.update(HostMessage::Window(b, Message::ToggleHighZoom));
+        for id in [a, b] {
+            assert!(!host.windows[&id].hidden.high_zoom);
+            assert_eq!(
+                host.windows[&id].tab.viewer.max_zoom(),
+                crate::ui::viewer::MAX_ZOOM
+            );
+        }
     }
 
     #[cfg(windows)]

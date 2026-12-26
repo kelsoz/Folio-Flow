@@ -659,6 +659,28 @@ fn scan_other_live_windows_in(
     live
 }
 
+/// Recognize live windows from older versions that do not hold the portable
+/// profile's shared lock. This is a read-only probe, not stale-file cleanup.
+#[cfg(all(windows, not(test)))]
+pub(crate) fn profile_has_live_windows(profile: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(profile.join("instances")) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        if !name.starts_with("window-") || !name.ends_with(".json") {
+            return false;
+        }
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<WindowRecord>(&bytes).ok())
+            .is_some_and(|r| r.pid != std::process::id() && is_live_peer(r.hwnd, r.pid))
+    })
+}
+
 /// Returns `true` when at least one other live Folio Flow window is running.
 pub fn has_other_live_windows() -> bool {
     #[cfg(test)]

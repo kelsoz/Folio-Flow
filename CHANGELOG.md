@@ -10,7 +10,7 @@
 - **书签编辑：** 添加、删除、F2 或双击重命名，双击书签标签展开或折叠全部层级；可撤销重做，保存时统一写入 PDF。改善数学 Unicode 字符显示。
 - **页面深色模式：** 隐藏设置中默认关闭，仅在应用深色主题时生效，阅读与缩略图同步；保存、打印和导出保持原色。感谢 rty813 的贡献。
 - **字体渲染：** 修复锐利模式子像素抗锯齿未生效的问题；默认仍是饱满。
-- **阅读体验：** 修复混合页尺寸、单双页切换与缩放后的水平居中；记住阅读进度只恢复页码与页内位置，布局和缩放使用全局视图习惯。
+- **阅读体验：** 修复混合页尺寸、单双页切换与缩放后的水平居中；记住阅读进度只恢复页码与页内位置，布局和缩放使用全局视图习惯。Windows 触控板双指滑动按系统行距 1:1 滚动，不再套用鼠标滚轮加速和惯性。
 - **隐藏选项：** 超高缩放最高 12800%、滚动惯性开关、单页和多页滚轮行为集中设置；Windows 可选择便携数据存储和 VRR 兼容模式（默认关闭）。
 - **兼容性：** 修复不同 DPI 的显示器间移动窗口时可能跳回旧屏幕；改善含嵌入对象的 Word 文档兼容性。
 - **更新说明：** 在应用内部查看历史版本，和 GitHub Release 使用同一份记录。
@@ -22,7 +22,7 @@
 - **Bookmark editing:** Add, remove, rename with F2 or double-click, expand/collapse all from the sidebar tab, and undo/redo. Write edits to the PDF on save. Improve Unicode mathematical symbols.
 - **Dark PDF pages:** Opt-in hidden setting, active only in dark appearance, with matching thumbnails and unchanged saved, printed and exported colors. Thanks to rty813.
 - **Font rendering:** Fix Sharp LCD subpixel rendering; Rich remains the default.
-- **Reading experience:** Center mixed-size pages and spreads after navigation and layout changes. Reading progress remembers page and vertical offset only; global view preferences govern reopening.
+- **Reading experience:** Center mixed-size pages and spreads after navigation and layout changes. Reading progress remembers page and vertical offset only; global view preferences govern reopening. Windows precision-touchpad swipes scroll 1:1 at the system line step, without mouse-wheel acceleration or inertia.
 - **Hidden options:** Up to 12800% zoom, momentum toggle, adjacent single- and multi-page wheel controls, Windows portable storage and opt-in VRR compatibility.
 - **Compatibility:** Fix cross-monitor window positioning at mixed DPI and improve Word document handling for embedded objects.
 - **Release notes:** View version history locally; GitHub releases use the same changelog.

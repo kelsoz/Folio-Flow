@@ -592,6 +592,7 @@ struct CanvasState {
     last_frame: Option<Instant>,
     animating: bool,
     wheel_accel: crate::ui::WheelAccel,
+    precision_lines: crate::ui::PrecisionLineTracker,
 }
 
 struct Pressed {
@@ -1042,13 +1043,21 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
                 }
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                let now = Instant::now();
+                let precision_lines = state.precision_lines.observe(*delta, now);
                 let message = match *delta {
+                    mouse::ScrollDelta::Lines { y, .. } if precision_lines => {
+                        state.wheel_accel.reset();
+                        AppMessage::Organizer(Message::TrackpadWheel(
+                            -y * crate::ui::content_wheel_step(bounds.height),
+                        ))
+                    }
                     mouse::ScrollDelta::Lines { y, .. } => {
                         let step = crate::ui::accelerated_wheel_step(
                             &mut state.wheel_accel,
                             y,
                             bounds.height,
-                            Instant::now(),
+                            now,
                         );
                         AppMessage::Organizer(Message::Scrolled(-y * step))
                     }

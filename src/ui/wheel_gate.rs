@@ -1,4 +1,6 @@
 //! Clipped content with app-controlled wheel input for the sidebar and Windows tab strip.
+use std::time::Instant;
+
 use crate::app::Message;
 use iced::advanced::Renderer as _;
 use iced::advanced::{
@@ -45,7 +47,21 @@ struct Gate<'a> {
     content: Element<'a, Message>,
     mode: Mode,
 }
+
+#[derive(Default)]
+struct GateState {
+    precision_lines: crate::ui::PrecisionLineTracker,
+}
+
 impl Widget<Message, iced::Theme, iced::Renderer> for Gate<'_> {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<GateState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(GateState::default())
+    }
+
     fn size(&self) -> Size<Length> {
         let mut size = self.content.as_widget().size();
         if let Mode::Tabs { viewport, .. } = self.mode {
@@ -119,7 +135,15 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Gate<'_> {
         if cursor.is_over(layout.bounds())
             && let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event
         {
+            let precision_lines = tree
+                .state
+                .downcast_mut::<GateState>()
+                .precision_lines
+                .observe(*delta, Instant::now());
             let message = match (self.mode, *delta) {
+                (Mode::Sidebar { .. }, mouse::ScrollDelta::Lines { y, .. }) if precision_lines => {
+                    Message::Sidebar(crate::ui::sidebar::Message::TrackpadWheel(-y * 56.0))
+                }
                 (Mode::Sidebar { .. }, mouse::ScrollDelta::Lines { y, .. }) => {
                     Message::Sidebar(crate::ui::sidebar::Message::Wheel(-y * 56.0))
                 }
@@ -241,6 +265,7 @@ struct SmoothDialogScroll<'a> {
 #[derive(Default)]
 struct SmoothDialogState {
     wheel: Option<DialogWheel>,
+    precision_lines: crate::ui::PrecisionLineTracker,
 }
 
 struct DialogWheel {
@@ -397,10 +422,22 @@ impl Widget<Message, iced::Theme, iced::Renderer> for SmoothDialogScroll<'_> {
             return;
         }
         let action = match event {
-            Event::Mouse(mouse::Event::WheelScrolled {
-                delta: mouse::ScrollDelta::Lines { y, .. },
-            }) if cursor.is_over(layout.bounds()) && *y != 0.0 => {
-                Some(ScrollAction::Push(-60.0 * y))
+            Event::Mouse(mouse::Event::WheelScrolled { delta })
+                if cursor.is_over(layout.bounds()) =>
+            {
+                let precision_lines = state.precision_lines.observe(*delta, Instant::now());
+                match delta {
+                    mouse::ScrollDelta::Lines { y, .. } if *y != 0.0 && !precision_lines => {
+                        Some(ScrollAction::Push(-60.0 * y))
+                    }
+                    _ => {
+                        // Precision touchpad lines and pixel deltas stay on the
+                        // native 1:1 scrollable path, matching discrete-wheel easing
+                        // only for whole mouse notches.
+                        state.wheel = None;
+                        None
+                    }
+                }
             }
             Event::Window(iced::window::Event::RedrawRequested(now)) if state.wheel.is_some() => {
                 Some(ScrollAction::Advance(*now))

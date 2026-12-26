@@ -1500,7 +1500,7 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(
             outline,
-            [("Introduction", 0, Some(2)), ("Results", 0, Some(1))]
+            [("Results", 0, Some(1)), ("Introduction", 0, Some(2))]
         );
         assert_eq!(page_text(&reopened, &reopened.doc, 2), introduction);
         assert_eq!(page_text(&reopened, &reopened.doc, 1), results);

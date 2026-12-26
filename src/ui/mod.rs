@@ -239,6 +239,71 @@ pub(crate) fn accelerated_wheel_step(
     step * accel.scale(notches, now)
 }
 
+/// Windows precision touchpads report `WM_MOUSEWHEEL` finer than `WHEEL_DELTA`
+/// (120). winit turns those into fractional `ScrollDelta::Lines`. Discrete mouse
+/// notches arrive as whole numbers such as ±1.
+const LINE_DELTA_FRACTION_EPS: f32 = 1.0e-3;
+/// Touchpad samples arrive every few milliseconds. A whole-number sample inside
+/// this window stays on the precision path; a later mouse click does not.
+pub(crate) const PRECISION_LINE_HOLD: Duration = Duration::from_millis(80);
+
+/// True when a line delta has a non-zero fractional part on either axis.
+pub(crate) fn line_delta_has_fraction(value: f32) -> bool {
+    value.is_finite() && (value - value.round()).abs() > LINE_DELTA_FRACTION_EPS
+}
+
+/// True when this `Lines` event is a precision touchpad or high-resolution wheel
+/// sample rather than a discrete mouse notch.
+pub(crate) fn line_delta_is_precision(x: f32, y: f32) -> bool {
+    line_delta_has_fraction(x) || line_delta_has_fraction(y)
+}
+
+/// Remembers a precision line-scroll gesture so an occasional whole-number
+/// sample in the middle of a swipe stays on the 1:1 path.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PrecisionLineTracker {
+    last: Option<Instant>,
+}
+
+impl PrecisionLineTracker {
+    pub(crate) fn reset(&mut self) {
+        self.last = None;
+    }
+
+    /// Classify a line delta. Fractional samples start or continue a precision
+    /// gesture. A whole-number sample continues that gesture only inside
+    /// [`PRECISION_LINE_HOLD`].
+    pub(crate) fn observe_lines(&mut self, x: f32, y: f32, now: Instant) -> bool {
+        if x == 0.0 && y == 0.0 {
+            return false;
+        }
+        if line_delta_is_precision(x, y) {
+            self.last = Some(now);
+            return true;
+        }
+        if let Some(then) = self.last
+            && now.saturating_duration_since(then) <= PRECISION_LINE_HOLD
+        {
+            self.last = Some(now);
+            return true;
+        }
+        self.last = None;
+        false
+    }
+
+    /// Pixel deltas already take the direct path and clear any line-gesture hold
+    /// so a following mouse notch stays discrete.
+    pub(crate) fn observe(&mut self, delta: mouse::ScrollDelta, now: Instant) -> bool {
+        match delta {
+            mouse::ScrollDelta::Lines { x, y } => self.observe_lines(x, y, now),
+            mouse::ScrollDelta::Pixels { .. } => {
+                self.reset();
+                false
+            }
+        }
+    }
+}
+
 /// The size the Reader gets in a window of the given size.
 #[cfg(test)]
 pub fn page_view_size(
@@ -2693,6 +2758,68 @@ mod tests {
     }
 
     #[test]
+    fn fractional_line_deltas_are_precision_touchpad_scroll() {
+        assert!(!line_delta_has_fraction(0.0));
+        assert!(!line_delta_has_fraction(-1.0));
+        assert!(!line_delta_has_fraction(3.0));
+        assert!(!line_delta_has_fraction(1.0004));
+        assert!(line_delta_has_fraction(0.99));
+        assert!(line_delta_has_fraction(-0.25));
+        assert!(line_delta_has_fraction(1.0 / 120.0));
+
+        assert!(!line_delta_is_precision(0.0, -1.0));
+        assert!(!line_delta_is_precision(1.0, 0.0));
+        assert!(!line_delta_is_precision(-2.0, 0.0));
+        assert!(line_delta_is_precision(0.0, -0.25));
+        assert!(line_delta_is_precision(0.125, 0.0));
+        assert!(line_delta_is_precision(-0.4, 0.0));
+        assert!(line_delta_is_precision(0.0, -1.5));
+        assert!(line_delta_is_precision(0.2, -1.0));
+    }
+
+    #[test]
+    fn precision_line_tracker_keeps_a_gesture_across_an_integer_sample() {
+        let mut tracker = PrecisionLineTracker::default();
+        let start = Instant::now();
+        assert!(tracker.observe_lines(0.0, -0.2, start));
+        assert!(
+            tracker.observe_lines(0.0, -1.0, start + Duration::from_millis(16)),
+            "a whole-number sample inside a precision swipe stays 1:1"
+        );
+        assert!(tracker.observe_lines(0.0, -0.3, start + Duration::from_millis(32)));
+
+        let after_pause =
+            start + Duration::from_millis(32) + PRECISION_LINE_HOLD + Duration::from_millis(1);
+        assert!(
+            !tracker.observe_lines(0.0, -1.0, after_pause),
+            "a later discrete mouse notch leaves the precision path"
+        );
+    }
+
+    #[test]
+    fn discrete_mouse_wheel_notches_stay_off_the_precision_path() {
+        let mut tracker = PrecisionLineTracker::default();
+        let start = Instant::now();
+        assert!(!tracker.observe(mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 }, start));
+        assert!(!tracker.observe(
+            mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+            start + Duration::from_millis(40)
+        ));
+        assert!(!tracker.observe(
+            mouse::ScrollDelta::Lines { x: 1.0, y: 0.0 },
+            start + Duration::from_millis(80)
+        ));
+        assert!(!tracker.observe(
+            mouse::ScrollDelta::Pixels { x: 0.0, y: 12.0 },
+            start + Duration::from_millis(90)
+        ));
+        assert!(!tracker.observe(
+            mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+            start + Duration::from_millis(100)
+        ));
+    }
+
+    #[test]
     fn welcome_title_and_recent_cards_survive_a_short_window() {
         let (mut app, _) = App::boot(Options::default());
         app.recent_files = (0..10)
@@ -2884,6 +3011,105 @@ mod tests {
             })
             .collect();
         assert_eq!(sidebar_dy, [56.0]);
+    }
+
+    #[test]
+    fn fractional_line_wheels_use_direct_trackpad_scrolling_in_main_views() {
+        let window = Size::new(1360.0, 870.0);
+        let (mut app, _) = App::boot(Options::default());
+        app.sidebar.open = true;
+        app.motion.sidebar.value = 1.0;
+        app.motion.sidebar.target = 1.0;
+        let doc = Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                };
+                20
+            ],
+            outline: Vec::new(),
+        });
+        app.tab.order.reset(20);
+        app.tab.viewer_order.reset(20);
+        app.sidebar.set_document(&doc);
+        app.tab.viewer.set_document(doc);
+
+        let fractional = iced::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -0.25 },
+        });
+        let expected_main = 0.25 * DEFAULT_WHEEL_LINES as f32 * PIXELS_PER_WHEEL_LINE;
+
+        app.tab.view_mode = ViewMode::Reader;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(700.0, 400.0));
+        ui.simulate([fractional.clone()]);
+        let reader: Vec<_> = ui.into_messages().collect();
+        assert!(
+            reader.iter().any(|message| matches!(
+                message,
+                Message::Viewer(Interaction::TrackpadScrolled { dy, .. })
+                    if (*dy - expected_main).abs() < 0.01
+            )),
+            "{reader:?}"
+        );
+        assert!(
+            !reader
+                .iter()
+                .any(|message| matches!(message, Message::Viewer(Interaction::Scrolled { .. }))),
+            "{reader:?}"
+        );
+
+        app.tab.view_mode = ViewMode::Organizer;
+        app.sidebar.open = false;
+        app.motion.sidebar.value = 0.0;
+        app.motion.sidebar.target = 0.0;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(700.0, 400.0));
+        ui.simulate([fractional.clone()]);
+        let organizer: Vec<_> = ui.into_messages().collect();
+        assert!(
+            organizer.iter().any(|message| matches!(
+                message,
+                Message::Organizer(crate::ui::organizer::Message::TrackpadWheel(dy))
+                    if (*dy - expected_main).abs() < 0.01
+            )),
+            "{organizer:?}"
+        );
+        assert!(
+            !organizer.iter().any(|message| matches!(
+                message,
+                Message::Organizer(crate::ui::organizer::Message::Scrolled(_))
+            )),
+            "{organizer:?}"
+        );
+
+        app.tab.view_mode = ViewMode::Reader;
+        app.sidebar.open = true;
+        app.motion.sidebar.value = 1.0;
+        app.motion.sidebar.target = 1.0;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(100.0, 400.0));
+        ui.simulate([fractional]);
+        let sidebar: Vec<_> = ui.into_messages().collect();
+        assert!(
+            sidebar.iter().any(|message| matches!(
+                message,
+                Message::Sidebar(crate::ui::sidebar::Message::TrackpadWheel(dy))
+                    if (*dy - 14.0).abs() < 0.01
+            )),
+            "{sidebar:?}"
+        );
+        assert!(
+            !sidebar.iter().any(|message| matches!(
+                message,
+                Message::Sidebar(crate::ui::sidebar::Message::Wheel(_))
+            )),
+            "{sidebar:?}"
+        );
     }
 
     #[test]

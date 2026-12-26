@@ -165,6 +165,7 @@ struct State {
     /// Click record from before a hand-press, restored if that press becomes a pan.
     hand_click_before: Option<click::Click>,
     wheel_accel: crate::ui::WheelAccel,
+    precision_lines: crate::ui::PrecisionLineTracker,
     /// Page and comment index under the cursor, so entering or leaving one redraws.
     comment_hover: Option<(u32, u32)>,
     /// Page-space point where the cursor entered the current comment. The bubble
@@ -344,7 +345,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                     return;
                 };
 
-                let is_lines = matches!(delta, mouse::ScrollDelta::Lines { .. });
+                let now = std::time::Instant::now();
+                let precision_lines = state.precision_lines.observe(*delta, now);
+                let is_lines =
+                    matches!(delta, mouse::ScrollDelta::Lines { .. }) && !precision_lines;
                 let should_zoom = if self.viewer.wheel_zoom_default && is_lines {
                     !state.modifiers.command()
                 } else {
@@ -359,21 +363,28 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 } else {
                     let (dx, dy) = match *delta {
                         mouse::ScrollDelta::Lines { x, y } => {
-                            let notches = if y.abs() >= x.abs() { y } else { x };
-                            let now = std::time::Instant::now();
                             let mode = crate::ui::system_wheel_scroll_mode();
-                            let gain = if notches != 0.0
-                                && matches!(mode, crate::ui::WheelScrollMode::Lines(_))
-                            {
-                                state.wheel_accel.scale(notches, now)
-                            } else {
+                            if precision_lines {
                                 state.wheel_accel.reset();
-                                1.0
-                            };
-                            (
-                                x * crate::ui::wheel_scroll_step(mode, bounds.width) * gain,
-                                y * crate::ui::wheel_scroll_step(mode, bounds.height) * gain,
-                            )
+                                (
+                                    x * crate::ui::wheel_scroll_step(mode, bounds.width),
+                                    y * crate::ui::wheel_scroll_step(mode, bounds.height),
+                                )
+                            } else {
+                                let notches = if y.abs() >= x.abs() { y } else { x };
+                                let gain = if notches != 0.0
+                                    && matches!(mode, crate::ui::WheelScrollMode::Lines(_))
+                                {
+                                    state.wheel_accel.scale(notches, now)
+                                } else {
+                                    state.wheel_accel.reset();
+                                    1.0
+                                };
+                                (
+                                    x * crate::ui::wheel_scroll_step(mode, bounds.width) * gain,
+                                    y * crate::ui::wheel_scroll_step(mode, bounds.height) * gain,
+                                )
+                            }
                         }
                         mouse::ScrollDelta::Pixels { x, y } => (x, y),
                     };

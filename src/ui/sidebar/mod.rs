@@ -1792,6 +1792,10 @@ mod tests {
             wheel_scroll(&mouse::ScrollDelta::Pixels { x: 0.0, y: 112.0 }),
             -112.0
         );
+        assert_eq!(
+            wheel_scroll(&mouse::ScrollDelta::Lines { x: 0.0, y: -0.25 }),
+            14.0
+        );
     }
 
     #[test]

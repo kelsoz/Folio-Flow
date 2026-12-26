@@ -124,6 +124,7 @@ pub(super) struct CanvasState {
     pub(super) slides: HashMap<u32, Slide>,
     pub(super) last_frame: Option<Instant>,
     pub(super) animating: bool,
+    precision_lines: crate::ui::PrecisionLineTracker,
 }
 
 pub(super) struct Pressed {
@@ -542,11 +543,12 @@ impl canvas::Program<AppMessage> for Canvas<'_> {
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 cursor.position_over(bounds)?;
 
+                let precision_lines = state.precision_lines.observe(*delta, Instant::now());
                 let message = match delta {
-                    mouse::ScrollDelta::Lines { .. } => {
+                    mouse::ScrollDelta::Lines { .. } if !precision_lines => {
                         AppMessage::Sidebar(super::Message::Wheel(wheel_scroll(delta)))
                     }
-                    mouse::ScrollDelta::Pixels { .. } => {
+                    mouse::ScrollDelta::Lines { .. } | mouse::ScrollDelta::Pixels { .. } => {
                         AppMessage::Sidebar(super::Message::TrackpadWheel(wheel_scroll(delta)))
                     }
                 };

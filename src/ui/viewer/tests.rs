@@ -1805,6 +1805,77 @@ fn trackpad_pixel_scroll_reuses_wheel_bounce_ignores_wheel_zoom_default_and_hand
             Interaction::TrackpadScrolled { dx: 12.0, dy: 0.0 },
         ]
     ));
+}
+
+#[test]
+fn fractional_line_wheel_uses_direct_trackpad_scrolling() {
+    let mut viewer = viewer(5);
+    let point = Point::new(400.0, 300.0);
+    let step = crate::ui::content_wheel_step(600.0);
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(800.0, 600.0),
+        view(&viewer, Palette::DARK, None, |interaction| interaction),
+    );
+    ui.point_at(point);
+    ui.simulate([
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: ScrollDelta::Lines { x: 0.0, y: -0.25 },
+        }),
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: ScrollDelta::Lines { x: 0.4, y: 0.0 },
+        }),
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: ScrollDelta::Lines { x: 0.0, y: -1.0 },
+        }),
+    ]);
+    let events: Vec<_> = ui.into_messages().collect();
+    assert_eq!(
+        events,
+        [
+            Interaction::TrackpadScrolled {
+                dx: 0.0,
+                dy: 0.25 * step,
+            },
+            Interaction::TrackpadScrolled {
+                dx: -0.4 * crate::ui::content_wheel_step(800.0),
+                dy: 0.0,
+            },
+            Interaction::TrackpadScrolled { dx: 0.0, dy: step },
+        ]
+    );
+
+    viewer.set_wheel_zoom_default(true);
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(800.0, 600.0),
+        view(&viewer, Palette::DARK, None, |interaction| interaction),
+    );
+    ui.point_at(point);
+    ui.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+        delta: ScrollDelta::Lines { x: 0.0, y: -0.2 },
+    })]);
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [Interaction::TrackpadScrolled {
+            dx: 0.0,
+            dy: 0.2 * step,
+        }]
+    );
+
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(800.0, 600.0),
+        view(&viewer, Palette::DARK, None, |interaction| interaction),
+    );
+    ui.point_at(point);
+    ui.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+        delta: ScrollDelta::Lines { x: 0.0, y: -1.0 },
+    })]);
+    assert!(matches!(
+        ui.into_messages().next(),
+        Some(Interaction::Zoomed { .. })
+    ));
 
     // 1. Direct trackpad scrolling is 1:1 immediate in content, rubber-bands smoothly at top edge,
     //    and snaps back crisply on release.
